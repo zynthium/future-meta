@@ -582,15 +582,14 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-11-26:evening",
-    "started_at": "2026-11-26T10:50:19.182812+00:00",
-    "finished_at": "2026-11-26T10:53:33.461858+00:00",
-    "status": "failed",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/45804983989",
-    "run_id": "45804983989",
+    "slot": "2026-11-30:evening",
+    "started_at": "2026-11-30T10:50:17.581706+00:00",
+    "finished_at": null,
+    "status": "running",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/46403665034",
+    "run_id": "46403665034",
     "workflow_attempt": "1",
-    "source_commit": "56f62b563b0f6d619968e9f6cf58d93ef1d02ebd",
-    "error": "RuntimeError: Official collection incomplete: ValueError: Missing/conflicting approved specification: GFEX.li2706 2026-11-26"
+    "source_commit": "56f62b563b0f6d619968e9f6cf58d93ef1d02ebd"
   },
   "last_success_at": "2026-11-25T10:53:29.829805+00:00",
   "previous_release": "data-20261124T105028Z-b76041b55633",
