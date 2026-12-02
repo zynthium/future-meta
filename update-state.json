@@ -582,15 +582,14 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-01:evening",
-    "started_at": "2026-12-01T10:50:18.032159+00:00",
-    "finished_at": "2026-12-01T10:55:38.587095+00:00",
-    "status": "failed",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/46630509563",
-    "run_id": "46630509563",
+    "slot": "2026-12-02:evening",
+    "started_at": "2026-12-02T10:50:17.876143+00:00",
+    "finished_at": null,
+    "status": "running",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/46865153007",
+    "run_id": "46865153007",
     "workflow_attempt": "1",
-    "source_commit": "56f62b563b0f6d619968e9f6cf58d93ef1d02ebd",
-    "error": "RuntimeError: Official collection incomplete: TransportUnavailable: Official transport unavailable on macos-15-intel: http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList; HTTPError: Official HTTP 566; JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
+    "source_commit": "56f62b563b0f6d619968e9f6cf58d93ef1d02ebd"
   },
   "last_success_at": "2026-11-25T10:53:29.829805+00:00",
   "previous_release": "data-20261124T105028Z-b76041b55633",
