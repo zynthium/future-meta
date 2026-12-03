@@ -26,7 +26,7 @@ from official_documents import as_html
 from test_new_product_rules import CONTRACT, LAUNCH
 
 ROOT = Path(__file__).resolve().parents[1]
-SITE = "https://www.gfex.com.cn"
+SITE = discovery.ROOTS["GFEX"].rstrip("/")
 HOME, PRODUCT, NOTICE, DOC = (SITE + path for path in ("/", "/gfex/sspzaa/sspz.shtml", "/launch.html", "/contract.docx"))
 
 

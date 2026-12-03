@@ -35,6 +35,77 @@ class NewProductReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "launch batch"):
             self.bundle(notice=notice)
 
+    def test_global_navigation_cannot_fetch_another_products_blocked_attachment(self):
+        site = website()
+        other = HOME + 'other-contract.pdf'
+        site[HOME] += f'<a href="{other}">其他品种期货合约及规则设计说明</a>'.encode()
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            if url == other:
+                return b'<script>anti_bot_challenge()</script>'
+            return site[url]
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=fetch):
+                result = discovery.discover('GFEX', 'aa', '2026-11-26', collector.RawStore(Path(directory), None, False))
+        self.assertEqual(result['launch_date'], '2026-11-26')
+        self.assertNotIn(other, calls)
+
+    def test_direct_product_notice_does_not_expand_a_global_catalog_again(self):
+        site = website()
+        catalog = HOME + 'global-notices.html'
+        site[HOME] += f'<a href="{catalog}">通知公告</a>'.encode()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]) as fetch:
+                discovery.discover('GFEX', 'aa', '2026-11-26', collector.RawStore(Path(directory), None, False))
+        self.assertNotIn(catalog, [call.args[0] for call in fetch.call_args_list])
+
+    def test_global_notice_catalog_remains_available_when_product_has_no_launch_link(self):
+        site = website()
+        site[PRODUCT] = CONTRACT
+        catalog = HOME + 'global-notices.html'
+        site[HOME] += f'<a href="{catalog}">通知公告</a>'.encode()
+        site[catalog] = f'<div><a href="{NOTICE}">测试品种期货上市通知</a></div>'.encode()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]) as fetch:
+                result = discovery.discover('GFEX', 'aa', '2026-11-26', collector.RawStore(Path(directory), None, False))
+        self.assertEqual(result['launch_date'], '2026-11-26')
+        self.assertIn(catalog, [call.args[0] for call in fetch.call_args_list])
+
+    def test_explicit_product_code_link_survives_chinese_identity_scoping(self):
+        site = website()
+        site[PRODUCT] = CONTRACT + f'<a href="{NOTICE}">AA期货上市通知</a>'.encode()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]):
+                result = discovery.discover('GFEX', 'aa', '2026-11-26', collector.RawStore(Path(directory), None, False))
+        self.assertEqual(result['launch_date'], '2026-11-26')
+
+    def test_media_reprint_is_not_an_official_launch_source(self):
+        site = website()
+        media = HOME + 'media.html'
+        site[HOME] += f'<a href="{media}">期货日报｜测试品种期货上市首日</a>'.encode()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]) as fetch:
+                result = discovery.discover('GFEX', 'aa', '2026-11-26', collector.RawStore(Path(directory), None, False))
+        self.assertEqual(result['sources'][1]['url'], NOTICE)
+        self.assertNotIn(media, [call.args[0] for call in fetch.call_args_list])
+
+    def test_later_contract_listing_still_searches_global_notices_after_launch_discovery(self):
+        site = website()
+        catalog = HOME + 'global-notices.html'
+        site[HOME] += f'<a href="{catalog}">通知公告</a>'.encode()
+        site[catalog] = '<table><tr><th>合约代码</th><th>上市日期</th></tr><tr><td>aa2708</td><td>20261127</td></tr></table>'.encode()
+        bundle = self.bundle()
+        bundle['entrypoints'] = [HOME]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]):
+                listing, _, source = discovery.listing_date(bundle, 'GFEX.aa2708', '2026-11-27',
+                                                            collector.RawStore(Path(directory), None, False))
+        self.assertEqual(listing, '2026-11-27')
+        self.assertEqual(source['url'], catalog)
+
     def test_contract_delivery_month_scope_must_cover_the_launch_batch(self):
         body = CONTRACT.replace("1-12月".encode(), "6、12月".encode())
         with self.assertRaisesRegex(ValueError, "delivery month"):

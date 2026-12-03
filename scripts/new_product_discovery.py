@@ -15,8 +15,20 @@ from official_documents import as_html, visible_text
 from official_access import restrict_domains
 
 ROOTS = {exchange: "https://www." + domains[0] + "/" for exchange, domains in DOMAINS.items()}
+# GFEX publishes its reviewed contract originals and working navigation on this
+# origin. Do not disable TLS verification or silently downgrade a failed URL.
+ROOTS["GFEX"] = "http://www.gfex.com.cn/"
 MAX_DOCUMENTS = 32
 MAX_DEPTH = 4
+
+
+def other_product(label, names, product):
+    text = compact(label)
+    if (not names or any(name in text for name in names)
+            or re.search(r"(?<![A-Za-z])" + re.escape(product) + r"(?![A-Za-z])", label, re.I)):
+        return False
+    identities = re.findall(r"([\u3400-\u9fffA-Za-z0-9]+)期货", text)
+    return any(name not in ("新品种", "商品", "金融", "现行", "标准") for name in identities)
 
 
 def same_exchange(exchange, url):
@@ -50,17 +62,22 @@ def links(exchange, url, body):
     return result
 
 
-def walk(exchange, product, store, entrypoints):
+def walk(exchange, product, store, entrypoints, *, launch_only=False):
     """Use the same RawStore/transport ledger as daily files and runner handoff."""
     if (not isinstance(entrypoints, list) or not 1 <= len(entrypoints) <= 4
             or any(not isinstance(url, str) or not same_exchange(exchange, url) for url in entrypoints)):
         raise ValueError("Invalid official catalog entrypoints")
-    queue = deque((url, 0) for url in entrypoints)
+    queue = deque((url, 0, "") for url in entrypoints)
     scheduled = set(entrypoints)
     visited = set()
+    names = set()
+    direct_launch = False
     while queue:
-        url, depth = queue.popleft()
+        url, depth, label = queue.popleft()
         if url in visited:
+            continue
+        if other_product(label, names, product) or (launch_only and direct_launch and compact(label) in (
+                "上市品种", "交易品种", "通知公告", "产品讲堂")):
             continue
         if not same_exchange(exchange, url):
             raise ValueError("Unofficial new-product catalog entrypoint")
@@ -72,13 +89,29 @@ def walk(exchange, product, store, entrypoints):
             body = store.get(exchange, None, url, key=key, browser_fallback=True)
         official_source(exchange, url, body)
         html = as_html(body)
+        try:
+            fields = contract_fields(html, product)
+        except NotProductDocument:
+            pass
+        else:
+            name = fields.get("交易品种", fields.get("合约标的物", ""))
+            if name:
+                names.add(name)
         resolved = store.resolved_urls.get(url, url)
         if not same_exchange(exchange, resolved):
             raise ValueError("Cached original resolved to another exchange")
         outgoing = links(exchange, resolved, html)
+        if any(any(name in compact(label) for name in names)
+               and re.search(r"上市.*(?:通知|事项)|(?:通知|公告).*上市", label)
+               for _, label in outgoing):
+            direct_launch = True
         yield url, body, html, outgoing
         candidates = []
         for target, label in outgoing:
+            if other_product(label, names, product):
+                continue
+            if re.search(r"证券报|期货日报|新华财经|媒体聚焦", label):
+                continue
             path = urlparse(target).path.lower()
             code = bool(re.search(
                 r"(?:[/_]|sspz)" + re.escape(product.lower()) + r"(?:[/_.]|$)", path
@@ -87,18 +120,18 @@ def walk(exchange, product, store, entrypoints):
             if "期权" in label and "期货" not in label:
                 continue
             if (code or relevant) and target not in scheduled:
-                candidates.append((not code, target))
+                candidates.append((not code, target, label))
         if depth >= MAX_DEPTH and candidates:
             raise ValueError("Incomplete official navigation at depth limit")
-        for _, target in sorted(set(candidates)):
+        for _, target, label in sorted(set(candidates)):
             if target not in scheduled:
                 scheduled.add(target)
-                queue.append((target, depth + 1))
+                queue.append((target, depth + 1, label))
 
 
 def discover(exchange, product, observed, store, entrypoints=None):
     entrypoints = [ROOTS[exchange]] if entrypoints is None else entrypoints
-    documents = list(walk(exchange, product, store, entrypoints))
+    documents = list(walk(exchange, product, store, entrypoints, launch_only=True))
     specs = {}
     for url, body, html, outgoing in documents:
         try:

@@ -16,14 +16,14 @@ import collection_transport as transport
 from collect_settle_params import RawStore
 import data_branch as branch
 from new_product_admission import binding, expiry_date, validate
-from new_product_discovery import discover
+from new_product_discovery import discover, ROOTS
 import official_access
 from runner_update import write
 from update_schedule import access_deadline, decide
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = ROOT / 'config/official-rules.json'
-SMOKE_HOME = 'https://www.gfex.com.cn/'
+SMOKE_HOME = ROOTS['GFEX']
 SMOKE_NOTICE = SMOKE_HOME + '__offline_review__/launch.html'
 SMOKE_CONTRACT = SMOKE_HOME + '__offline_review__/contract.html'
 
