@@ -29,6 +29,7 @@ class VerifyNewProductTests(unittest.TestCase):
         patch.object(review.transport.Context, '_chrome', side_effect=AssertionError('Unmocked official Chrome')).start()
         self.gate = review.decide(datetime.fromisoformat('2026-12-04T18:30:00+08:00'))
         self.baseline = ['b' * 40, {'sha256': 'c' * 64}, {'last_attempt': {}}]
+        patch.object(review.branch, 'read', side_effect=lambda repo: tuple(copy.deepcopy(self.baseline))).start()
 
     def test_real_discovery_and_handoff_smoke_without_any_network_or_publication(self):
         review.prepare(self.work, True)

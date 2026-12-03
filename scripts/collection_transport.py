@@ -45,7 +45,8 @@ def failure_details(error):
         for reason, terms in (
             ('certificate', ('certificate',)),
             ('proxy', ('proxy',)),
-            ('dns', ('resolve host', 'name resolution', 'nodename nor servname', 'name or service not known')),
+            ('dns', ('resolve host', 'failed to resolve', 'name resolution', 'nameresolutionerror',
+                     'getaddrinfo failed', 'nodename nor servname', 'name or service not known')),
             ('tls', ('ssl', 'tls')),
             ('timeout', ('timeout', 'timed out', 'aborterror')),
             ('reset', ('reset',)),

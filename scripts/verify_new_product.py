@@ -68,7 +68,7 @@ def prepare(work, smoke):
         raise ValueError('Official review not admitted: ' + gate['reason'])
     deadline = ((datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
                 if smoke else access_deadline(gate))
-    baseline = None if smoke else list(branch.read(os.environ['GITHUB_REPOSITORY']))
+    baseline = list(branch.read(os.environ['GITHUB_REPOSITORY']))
     name = 'new-product-smoke-' + os.environ['GITHUB_RUN_ID'] if smoke else claim_name(gate)
     if not smoke:
         attempt = baseline[2].get('last_attempt') or {}
@@ -99,7 +99,7 @@ def load(work, smoke, *, check_window=True):
             if (not gate['should_update'] or access_deadline(gate) != session['deadline']
                     or claim_name(gate) != claim_name(session['gate'])):
                 raise ValueError('Review continuation has no matching official window')
-    if not smoke and list(branch.read(os.environ['GITHUB_REPOSITORY'])) != session['baseline']:
+    if list(branch.read(os.environ['GITHUB_REPOSITORY'])) != session['baseline']:
         raise ValueError('Production baseline changed during read-only review')
     return session
 
