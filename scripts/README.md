@@ -114,3 +114,9 @@ xvfb-run -a python3 scripts/update_official.py \
 `audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<日期>-<时段>/` 写出单独带时间的 `rule-audit.json`，不发布、不推进日更检查点。同一时段原子占用一次，运行中或失败后重复触发均跳过。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍受官方日历和访问窗口限制。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
 
 `migrate_archive_state.py` 是一次性本地迁移工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
+
+## 日更新品种自动接入
+
+`collect_interval` 在六所日度记录校验后调用 `new_product_admission.stage`。只对静态配置与已持久化规则都不存在的新品种执行官方目录发现；既有规则缺口、冲突或缺失的历史基线规则仍失败。解析支持 HTML、DOCX、PDF 和 DOC，PDF 使用 `pypdf>=7,<8`，DOC 使用 macOS `textutil` 或 Linux `antiword`。不支持的表格/生命周期语义停止整轮，不能回退到行情门户。
+
+小规则保存在 `source_versions.new_products`，原文仅留在本轮 RawStore/handoff。其绑定覆盖代码、规格、上市批次、生命周期和来源 URL/SHA。全部六所及 archive 验证通过后才发布，失败不写入候选规则。后续新合约须有官方上市日期；已有 archive 的明确生命周期和日历假设标签继续保留。默认从各所官网根目录按链接发现，也可用小配置 `new_product_catalogs` 指定各交易所官方入口 URL 列表；每次发现最多 32 份文档、4 层导航，不允许跨交易所或第三方跳转。

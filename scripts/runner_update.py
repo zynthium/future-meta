@@ -259,6 +259,11 @@ def finalize(args):
         update.daemon("update-archive", "--archive", args.work_dir / "baseline.fmeta.zst",
                       "--input", args.work_dir / "batch.json", "--out", source)
         report = json.loads((source / "update-report.json").read_text())
+        from new_product_admission import verify_publication
+
+        verify_publication(args.work_dir, json.loads(args.rules.read_text()),
+                           result["source_versions"], session["days"][-1], update.daemon,
+                           previous_versions=session["started"]["source_versions"], snapshots=result["snapshots"])
         state = branch.finish_attempt(session["started"], "changed" if report["changed"] else "unchanged",
                                       update.utcnow(), through=session["days"][-1])
         state.update(source_versions=result["source_versions"], exceptions=result["exceptions"], transport_health=health)

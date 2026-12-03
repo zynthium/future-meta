@@ -85,6 +85,13 @@ class SpecDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(rules["specifications"]), 1)
         self.assertEqual(rules["specifications"][0]["product"], "SO")
 
+    def test_portal_candidate_cannot_be_applied_as_an_official_rule(self):
+        entry = discovery.build_specification_entry(
+            "GFEX", "li", 1, 20, "2026-11-26", "https://finance.sina.com.cn/test"
+        )
+        with self.assertRaisesRegex(ValueError, "official evidence"):
+            discovery.apply_to_rules_file("must-not-be-opened.json", entry)
+
     @patch.object(discovery, "fetch_public_contract_spec")
     def test_incremental_inputs_specification_auto_discover(self, mock_fetch):
         mock_fetch.return_value = {
@@ -102,11 +109,10 @@ class SpecDiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing/conflicting approved specification"):
             inputs.specification(rules, "CZCE.SO705", "2026-11-12", auto_discover=False)
 
-        # With auto_discover=True, discovers and returns specification
-        spec = inputs.specification(rules, "CZCE.SO705", "2026-11-12", auto_discover=True)
-        self.assertEqual(spec["lot_size"], 20.0)
-        self.assertEqual(spec["tick_size"], 1.0)
-        self.assertEqual(len(rules["specifications"]), 1)
+        # Legacy flags must never authorize third-party data in production.
+        with self.assertRaisesRegex(ValueError, "Missing/conflicting approved specification"):
+            inputs.specification(rules, "CZCE.SO705", "2026-11-12", auto_discover=True)
+        mock_fetch.assert_not_called()
 
     @patch.object(discovery, "fetch_public_contract_spec")
     def test_midway_change_detection(self, mock_fetch):
@@ -141,10 +147,11 @@ class SpecDiscoveryTests(unittest.TestCase):
         old_spec = inputs.specification(rules, "DCE.fb1912", "2019-11-01", auto_discover=False)
         self.assertEqual(old_spec["lot_size"], 500.0)
 
-        # For new contract fb2001, old spec does not apply, auto_discover fetches new 10.0 spec
-        new_spec = inputs.specification(rules, "DCE.fb2001", "2019-12-02", auto_discover=True)
-        self.assertEqual(new_spec["lot_size"], 10.0)
-        self.assertEqual(new_spec["tick_size"], 0.5)
+        # A known product's uncovered interval cannot be overwritten by discovery.
+        with self.assertRaisesRegex(ValueError, "Missing/conflicting approved specification"):
+            inputs.specification(rules, "DCE.fb2001", "2019-12-02", auto_discover=True)
+        mock_fetch.assert_not_called()
+
 
 
 if __name__ == "__main__":

@@ -1,0 +1,21 @@
+{
+  "review_status": "pending_official_original_and_sha256",
+  "catalog_url": "https://www.gfex.com.cn/gfex/sspzli/sspz.shtml",
+  "specification": {
+    "exchange": "GFEX",
+    "product": "li",
+    "full_symbol": "",
+    "valid_from": "2026-11-26",
+    "valid_to": "",
+    "lot_size": 1.0,
+    "tick_size": 20.0,
+    "valid_from_phase": "date",
+    "valid_to_phase": "date",
+    "valid_from_trade_date": "2026-11-26",
+    "valid_to_trade_date": "",
+    "delivery_month_from": "2027-06",
+    "delivery_month_to": "",
+    "source_url": "",
+    "source_sha256": ""
+  }
+}

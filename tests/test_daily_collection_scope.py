@@ -158,7 +158,7 @@ class DailyCollectionScopeTests(unittest.TestCase):
             patch.object(
                 collector,
                 "fetch_shfe_ine",
-                side_effect=lambda day, ex, store: fetch(ex, day),
+                side_effect=lambda day, ex, store, **kwargs: fetch(ex, day),
             ),
             patch.object(
                 collector,

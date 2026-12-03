@@ -144,6 +144,10 @@ def update(args):
             source,
         )
         report = json.loads((source / "update-report.json").read_text())
+        from new_product_admission import verify_publication
+
+        verify_publication(args.work_dir, rules, versions, days[-1], daemon,
+                           previous_versions=started["source_versions"], snapshots=snapshots)
         state = branch.finish_attempt(
             started,
             "changed" if report["changed"] else "unchanged",

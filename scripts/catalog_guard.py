@@ -317,8 +317,9 @@ def extract_monitors(evidence, rules):
     candidates = defaultdict(dict)
     product_names = {}
     for manifest in Path(evidence).glob("dce-product-spec-*.tsv"):
-        for row in csv.DictReader(manifest.open(), delimiter="\t"):
-            product_names[row["variety_name"]] = row["product"]
+        with manifest.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle, delimiter="\t"):
+                product_names[row["variety_name"]] = row["product"]
     for path in Path(evidence).glob("*.ht*"):
         text = decode(path.read_bytes())
         parser = Links()
@@ -379,7 +380,7 @@ def extract_monitors(evidence, rules):
                 if prior is None or number > int(re.search(r"/list/(\d+)", prior)[1]):
                     candidates["DCE"][name] = urljoin("https://www.dce.com.cn", href)
     for source in rules["sources"]:
-        if source["exchange"] == "CFFEX":
+        if source.get("exchange") == "CFFEX":
             candidates["CFFEX"][source["url"]] = source["url"]
     czce = {
         "bl": "FG",
@@ -410,7 +411,10 @@ def extract_monitors(evidence, rules):
         "ycz": "RS",
         "zxd": "RI",
     }
-    gfex = {"gyeg": "si", "tsl": "lc", "djg": "ps", "sspzp": "pd", "sspzb": "pt"}
+    gfex = {
+        "gyeg": "si", "tsl": "lc", "djg": "ps",
+        "sspzp": "pd", "sspzb": "pt", "sspzli": "li",
+    }
     monitors = []
     for exchange, items in sorted(candidates.items()):
         for key, url in sorted(items.items()):

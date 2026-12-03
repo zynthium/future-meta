@@ -8,9 +8,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
 import json as jsonlib
+import logging
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -23,6 +25,37 @@ RUNNERS = ('ubuntu-latest', 'macos-15-intel')
 CLIENTS = ('requests', 'curl_cffi', 'chrome')
 HOSTS = ('shfe.com.cn', 'ine.cn', 'dce.com.cn', 'czce.com.cn', 'gfex.com.cn', 'cffex.com.cn')
 _ACTIVE = ContextVar('official_collection_transport', default=None)
+
+
+def failure_details(error):
+    """Keep bounded transport facts, never response bodies or exception URLs."""
+    detail = {'error_type': type(error).__name__[:64], 'reason': 'other'}
+    message = str(error).lower()
+    response = getattr(error, 'response', None)
+    status = getattr(response, 'status_code', None)
+    match = re.search(r'official (?:chrome )?http (\d{3})\b', message)
+    if type(status) is not int and match:
+        status = int(match[1])
+    if type(status) is int and 100 <= status <= 599:
+        detail.update(http_status=status, reason='http')
+    curl = re.search(r'curl:\s*\((\d{1,3})\)', message)
+    if curl:
+        detail['curl_code'] = int(curl[1])
+    if detail['reason'] != 'http':
+        for reason, terms in (
+            ('certificate', ('certificate',)),
+            ('proxy', ('proxy',)),
+            ('dns', ('resolve host', 'name resolution', 'nodename nor servname', 'name or service not known')),
+            ('tls', ('ssl', 'tls')),
+            ('timeout', ('timeout', 'timed out', 'aborterror')),
+            ('reset', ('reset',)),
+            ('refused', ('refused',)),
+            ('browser_fetch', ('failed to fetch',)),
+        ):
+            if any(term in message for term in terms):
+                detail['reason'] = reason
+                break
+    return detail
 
 
 class TransportUnavailable(RuntimeError):
@@ -180,8 +213,13 @@ class Context:
         started = time.monotonic()
         try:
             yield
-        except BaseException:
+        except BaseException as error:
             attempt['outcome'] = 'failure'
+            attempt.update(failure_details(error))
+            logging.getLogger(__name__).warning(
+                'Official transport failure: %s',
+                jsonlib.dumps(dict(host=host, **attempt), sort_keys=True),
+            )
             raise
         else:
             attempt['outcome'] = 'success'
@@ -213,6 +251,8 @@ class Context:
         host = _host(url)
         key = request_key(method, url, data=kwargs.get('data'), json=kwargs.get('json'))
         attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
+        if len(attempts) < 3 and any(item['outcome'] == 'success' for item in attempts):
+            raise ValueError('Official request already succeeded; original cache is required, refusing re-fetch')
         if self.stage == 'primary':
             used = {item['client'] for item in attempts}
             clients = [client for client in self._http_clients(host) if client not in used]
@@ -229,10 +269,10 @@ class Context:
                     if response.status_code != 200:
                         status = response.status_code
                         response.close()
-                        raise requests.HTTPError(f'Official HTTP {status}')
+                        raise requests.HTTPError(f'Official HTTP {status}', response=response)
                     return response
             except (requests.RequestException, ConnectionError, TimeoutError) as error:
-                last_error = f'{type(error).__name__}: {error}'
+                last_error = jsonlib.dumps(failure_details(error), sort_keys=True)
             attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
         raise TransportUnavailable(f'Official transport unavailable on {self.runner}: {url}; {last_error}')
 

@@ -33,7 +33,8 @@ let meta = future_meta::load_or_fetch(config).await?;
 - `archive_sha256`、`current_release`、`previous_release`：检查点对应的数据。
 - `exceptions`：既有未知、无观测合约及明确日历假设；不作为已确认历史补值。
 - `source_versions.cffex_snapshot`：已核对的有效中金所参数快照。
-- `source_versions.specifications`：规格采用 `approved_rules` 模式，记录配置 SHA、`approved_through` 和 `live_check_performed=false`。日更不会推进规格批准日期；独立规则审阅时间保存在本地 `rule-audit.json`。
+- `source_versions.new_products`：按需自动接入的官方新品种规则、原件 URL/SHA、明确上市批次、生命周期和绑定校验；不含原文，仅随六所完整批次成功推进。
+- `source_versions.specifications`：静态规格采用 `approved_rules` 模式，记录配置 SHA、`approved_through` 和 `live_check_performed=false`。日更不会推进规格批准日期；独立规则审阅时间保存在本地 `rule-audit.json`。
 - `retired_releases`：已被替换且待清理的旧数据版本，不包含未发布完成的上传。
 - `transport_health`：六所主机、两种 runner、三种客户端的有界成功/失败/耗时统计，仅用于后续选择，不保存响应正文、Cookie 或逐日观测。
 
@@ -47,9 +48,9 @@ let meta = future_meta::load_or_fetch(config).await?;
 2. 从 `data` 分支的同一 commit 读取 manifest 与状态，验证 SHA 绑定。无缺失交易日时提前跳过；同一时段已失败或中断且仍缺数据时直接报错，不重试采集。只有需要采集且执行代码已通过完整 CI 时才安装 Chrome、准备 Rust 并启动更新。
 3. 下载并验证上一版客户端 archive，以实际历史统计选择主、备用 GitHub 托管 runner。默认 Ubuntu 主、`macos-15-intel` 备。备用只在主机传输失败或确定尚未开始采集的环境准备失败后启动；无法恢复预算的硬中断直接失败。
 4. 主机串行获取六所参数及日期匹配的 CBI，普通请求尝试 `requests` 和 `curl_cffi`；传输失败时把本轮原件缓存及已消费预算交接给备用机，剩余尝试由 Chrome 完成。已成功文件不重新请求，尚未访问文件仍使用同一总预算。大商所复用浏览器会话并只接续未完成日期。两机只有读取源码/状态的权限，最终 Ubuntu 发布 job 统一校验和写入状态。
-5. 离线应用已批准的小规则配置。日更不请求全量规则文档或规格目录；乘数、最小变动价位和部分生命周期依赖独立维护的规则，并非每个交易日重新核验。新产品或规则不覆盖的合约仍停止整批。
+5. 离线应用已批准的小规则配置。日更不请求全量规则文档或规格目录；乘数、最小变动价位和部分生命周期依赖独立维护的规则，并非每个交易日重新核验。真正未知品种进入按需官方发现；已知品种的规则缺口或冲突仍停止整批。
 6. 中金所先核对官方目录及既有基准快照 SHA。只有确认发布状态后，才可将仍有效的参数规则延用到后续交易日；历史同日期原文修订需人工核对。
-7. 新合约仅使用明确适用的官方规格和生命周期规则；新产品、未知字段、冲突或不完整日表停止整批，不跳过合约、不用邻近值补齐。
+7. 新品种只在官方合约原件与上市通知完整一致时自动接入，候选规则先留在本轮私有内存，Rust 完整批次验证通过后才与检查点原子发布。首批合约使用通知的明确上市日期；以后的新合约要求官方上市元数据，不能猜日期。已有自动规则从 `source_versions.new_products` 复用，无新增品种/合约时不增加目录请求。未知字段、冲突、无法解析或不完整日表停止整批，不跳过合约、不用邻近值补齐。详见[新品种接入](design/automatic-new-products.md)。
 8. Rust `update-archive` 验证完整六所快照、生命周期、参数及区间，保留合约 ID 和既有业务历史。按真实变更追加版本，保留“变化后恢复”的中间记录。未知费率不当作零值。
 9. 无变化只更新状态，archive、SHA、manifest 和数据 Release 不变。有变化先上传不可变附件并公开读回验证，再一次提交切换 manifest 和成功检查点。
 10. 固定 raw 入口可能有 CDN 延迟。公开读回一致后，仅删除记录为已替换的受管旧数据版本；保留当前、上一版、未完成发布的上传及所有 SDK Release。

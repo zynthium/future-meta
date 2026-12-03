@@ -1,0 +1,194 @@
+# Temporary branch-only entrypoint using an already registered dispatch workflow.
+# Do not merge this file into main; the default branch has retired verify-cbi.
+name: verify-new-product-readonly
+run-name: Read-only new product review (${{ inputs.offline_smoke && 'offline smoke' || 'official originals' }})
+on:
+  workflow_dispatch:
+    inputs:
+      offline_smoke:
+        description: Use only synthetic documents; never contact exchanges
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: future-meta-production-official-update
+  cancel-in-progress: false
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
+jobs:
+  admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: python -m pip install requests
+      - name: Admit the window and bind this read-only attempt
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python scripts/verify_new_product.py --phase prepare --work-dir data/product-review "${args[@]}"
+      - name: Claim the slot before any official request (no originals)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.prepare.outputs.claim_name }}
+          path: data/product-review/claim.json
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: product-review-handoff-${{ github.run_id }}-${{ github.run_attempt }}-prepare
+          path: data/product-review/session.json
+          retention-days: 1
+          if-no-files-found: error
+
+  primary:
+    needs: admission
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      needs_backup: ${{ steps.collect.outputs.needs_backup }}
+      uploaded: ${{ steps.handoff.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        id: download
+        with:
+          name: product-review-handoff-${{ github.run_id }}-${{ github.run_attempt }}-prepare
+          path: data/product-review
+      - run: python -m pip install requests curl_cffi playwright 'pypdf>=7,<8'
+      - name: Recheck provenance and window
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python scripts/verify_new_product.py --phase check --work-dir data/product-review "${args[@]}"
+      - name: Install original attachment reader
+        if: inputs.offline_smoke != true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y antiword
+      - name: Discover and parse official originals with primary HTTP clients
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python -u scripts/verify_new_product.py --phase primary --work-dir data/product-review "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        id: handoff
+        if: always() && steps.download.outcome == 'success'
+        with:
+          name: product-review-handoff-${{ github.run_id }}-${{ github.run_attempt }}-primary
+          path: data/product-review/
+          retention-days: 1
+          if-no-files-found: error
+
+  backup:
+    needs: primary
+    if: needs.primary.outputs.needs_backup == 'true' && needs.primary.outputs.uploaded == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    outputs:
+      uploaded: ${{ steps.handoff.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        id: download
+        with:
+          name: product-review-handoff-${{ github.run_id }}-${{ github.run_attempt }}-primary
+          path: data/product-review
+      - run: python -m pip install requests curl_cffi playwright 'pypdf>=7,<8'
+      - name: Recheck provenance and window
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python scripts/verify_new_product.py --phase check --work-dir data/product-review "${args[@]}"
+      - name: Install remaining official browser client
+        if: inputs.offline_smoke != true
+        run: python -m playwright install chrome
+      - name: Resume cached originals and remaining request budgets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python -u scripts/verify_new_product.py --phase backup --work-dir data/product-review "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        id: handoff
+        if: always() && steps.download.outcome == 'success'
+        with:
+          name: product-review-handoff-${{ github.run_id }}-${{ github.run_attempt }}-backup
+          path: data/product-review/
+          retention-days: 1
+          if-no-files-found: error
+
+  report:
+    needs: [admission, primary, backup]
+    if: always() && needs.admission.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: python -m pip install requests
+      - uses: actions/download-artifact@v4
+        with:
+          name: product-review-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.backup.outputs.uploaded == 'true' && 'backup' || needs.primary.outputs.uploaded == 'true' && 'primary' || 'prepare' }}
+          path: data/product-review
+      - name: Require complete evidence and unchanged production baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python scripts/verify_new_product.py --phase finalize --work-dir data/product-review "${args[@]}"
+      - name: Retain small diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-review-report-${{ github.run_id }}
+          path: data/product-review/report.json
+          retention-days: 3
+          if-no-files-found: warn
+
+  cleanup:
+    needs: [admission, primary, backup, report]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {actions: write}
+    steps:
+      - name: Delete this attempt's temporary originals and handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PYTHON'
+          import json, os, subprocess
+          repo, run, attempt = os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
+          names = {f'product-review-handoff-{run}-{attempt}-{stage}' for stage in ('prepare', 'primary', 'backup')}
+          response = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/actions/runs/{run}/artifacts?per_page=100'], text=True))
+          for artifact in response['artifacts']:
+              if artifact['name'] in names:
+                  subprocess.run(['gh', 'api', '--method', 'DELETE', f'repos/{repo}/actions/artifacts/{artifact["id"]}'], check=True)
+          PYTHON

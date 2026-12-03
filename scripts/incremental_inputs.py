@@ -5,7 +5,6 @@ import csv
 import hashlib
 import json
 import math
-import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -64,25 +63,6 @@ def specification(rules, symbol, observed, *, auto_discover=None):
         ):
             matching.append(rule)
     if not matching or len({(r["lot_size"], r["tick_size"]) for r in matching}) != 1:
-        should_discover = (
-            auto_discover
-            if auto_discover is not None
-            else (
-                rules.get("auto_discover_specs", False)
-                or os.environ.get("FUTURE_META_AUTO_DISCOVER_SPECS") == "1"
-            )
-        )
-        if should_discover:
-            try:
-                import spec_discovery
-
-                discovered = spec_discovery.auto_register_specification(
-                    rules, symbol, observed
-                )
-                if discovered:
-                    return discovered
-            except Exception:
-                pass
         raise ValueError(
             f"Missing/conflicting approved specification: {symbol} {observed}"
         )
@@ -150,6 +130,9 @@ def expiry(rules, exchange, product, year, month):
 
 
 def new_lifecycle(rules, symbol, observed):
+    admitted = rules.get("new_product_lifecycles", {}).get(symbol)
+    if admitted is not None:
+        return tuple(admitted)
     exchange, contract = symbol.split(".")
     if exchange == "DCE" and contract.endswith("F"):
         from collect_contract_specs import symbol_parts
@@ -382,10 +365,14 @@ def collect_interval(archive, state, rules, days, work):
     lifecycle_by_day = {}
     for day in days:
         lifecycle_by_day[day] = {}
-        for exchange in ("SHFE", "INE", "CZCE", "GFEX"):
+        ine_rows = collector.validate_records(
+            collector.fetch_shfe_ine(day, "INE", store), "INE", day, True
+        )
+        records.extend(ine_rows)
+        ine_symbols = {row["symbol"] for row in ine_rows}
+        for exchange in ("SHFE", "CZCE", "GFEX"):
             fetch = {
-                "SHFE": lambda: collector.fetch_shfe_ine(day, "SHFE", store),
-                "INE": lambda: collector.fetch_shfe_ine(day, "INE", store),
+                "SHFE": lambda: collector.fetch_shfe_ine(day, "SHFE", store, ine_symbols=ine_symbols),
                 "CZCE": lambda: collector.fetch_czce(day, store),
                 "GFEX": lambda: collector.fetch_gfex_day(day, store),
             }[exchange]
@@ -400,7 +387,7 @@ def collect_interval(archive, state, rules, days, work):
             raw_body = cached_cbi(store, exchange, day, url)
             body = json.loads(raw_body)
             cbi_sources.append({'url': url, 'sha256': hashlib.sha256(raw_body).hexdigest()})
-            for symbol, values in cbi_lifecycles(body, exchange, day).items():
+            for symbol, values in cbi_lifecycles(body, exchange, day, ine_symbols=ine_symbols).items():
                 old = lifecycle_by_day[day].get(symbol)
                 if old is not None and old != values:
                     raise ValueError(f"Conflicting official CBI sources: {symbol}")
@@ -438,6 +425,13 @@ def collect_interval(archive, state, rules, days, work):
             }
     baseline = cffex_baseline(archive, previous)
     records.extend(cffex_daily(baseline, fresh, days, catalog_verified=True))
+    from new_product_admission import stage as stage_new_products
+
+    rules, new_products = stage_new_products(
+        archive, state, rules, records, lifecycle_by_day, store
+    )
+    if new_products["products"]:
+        source_versions["new_products"] = new_products
     exceptions = copy.deepcopy(state["exceptions"])
     snapshots = []
     for day in days:
@@ -485,7 +479,7 @@ def verify_cffex_anchor(store, anchor, catalog, through):
         )
 
 
-def cbi_lifecycles(body, exchange, day):
+def cbi_lifecycles(body, exchange, day, *, ine_symbols=None):
     """Validate the dated metadata response before merging any lifecycle fields."""
     from collect_contract_specs import symbol_parts
 
@@ -498,7 +492,9 @@ def cbi_lifecycles(body, exchange, day):
     for item in items:
         if iso_date(item.get("TRADINGDAY")) != day:
             raise ValueError("CBI record date mismatch")
-        parts = symbol_parts(exchange, item.get("INSTRUMENTID", ""))
+        contract = item.get("INSTRUMENTID", "")
+        owner = "INE" if ine_symbols is not None and contract in ine_symbols else exchange
+        parts = symbol_parts(owner, contract)
         if parts:
             symbol = f"{parts[0]}.{parts[1]}"
             values = (iso_date(item.get("OPENDATE")), iso_date(item.get("EXPIREDATE")))

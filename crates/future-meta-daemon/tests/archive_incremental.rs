@@ -394,3 +394,54 @@ fn explicit_next_trading_day_allows_a_verified_night_specification_boundary() {
         .unwrap();
     assert_eq!(spec.valid_from, "2026-11-02T21:00:00+08:00");
 }
+
+#[test]
+fn new_product_launch_preserves_ids_and_every_daily_fee_transition() {
+    let original = baseline();
+    let bytes = encode_archive_bytes(&original).unwrap();
+    let mut input = batch(&bytes, &["2026-10-30", "2026-11-02", "2026-11-03"]);
+    for snapshot in input["snapshots"].as_array_mut().unwrap() {
+        if snapshot["exchange"] != "GFEX" {
+            continue;
+        }
+        let mut row = snapshot["rows"][0].clone();
+        row["symbol"] = json!("GFEX.aa2706");
+        row["listing_date"] = json!("2026-10-30");
+        row["expiry_date"] = json!("2027-06-14");
+        row["lot_size"] = json!(1.0);
+        row["tick_size"] = json!(20.0);
+        row["spec_effective_at"] = json!("2026-10-30T00:00:00+08:00");
+        row["open_fee"]["value"] = json!(if snapshot["trade_date"] == "2026-11-02" {
+            2.0
+        } else {
+            1.0
+        });
+        snapshot["rows"].as_array_mut().unwrap().push(row);
+    }
+    let (_dir, out) = run(&input, &bytes, true);
+    let merged =
+        decode_archive_bytes(&std::fs::read(out.join("latest.fmeta.zst")).unwrap()).unwrap();
+    assert_eq!(&merged.contracts[..6], original.contracts.as_slice());
+    let new = &merged.contracts[6];
+    assert_eq!(new.id, 7);
+    assert_eq!(new.symbol, "GFEX.aa2706");
+    assert_eq!(new.listing_date.as_deref(), Some("20261030"));
+    assert_eq!((new.lot_size, new.tick_size), (1.0, 20.0));
+    let versions: Vec<_> = merged
+        .fee_versions
+        .iter()
+        .filter(|version| version.contract_id == new.id)
+        .collect();
+    assert_eq!(
+        versions
+            .iter()
+            .map(|v| v.open_fee.value)
+            .collect::<Vec<_>>(),
+        vec![Some(1.0), Some(2.0), Some(1.0)]
+    );
+    assert_eq!(versions[0].valid_from, "2026-10-30T00:00:00+08:00");
+    assert_eq!(
+        versions[0].valid_to.as_deref(),
+        Some("2026-11-02T00:00:00+08:00")
+    );
+}
