@@ -6,10 +6,18 @@
 
 | 表达式 (UTC) | 北京时间 | 业务作用 |
 | :--- | :--- | :--- |
-| `50 10 * * 1-5` | 18:50 | 夜盘前日度参数采集主窗口 |
-| `25 11 * * 1-5` | 19:25 | 夜盘前日度参数采集兜底窗口 |
-| `5 0 * * 1-5` | 08:05 | 法定节假日休市后首个早晨准入窗口 |
-| `17 12 * * 1-5` | 20:17 | 夜盘前只读健康检查 |
+| `50 10 * * MON-FRI` | 18:50 | 夜盘前日度参数采集主窗口 |
+| `25 11 * * MON-FRI` | 19:25 | 夜盘前日度参数采集兜底窗口 |
+| `5 0 * * MON-FRI` | 08:05 | 法定节假日休市后首个早晨准入窗口 |
+| `17 12 * * MON-FRI` | 20:17 | 夜盘前只读健康检查 |
+
+Cloudflare 的星期编号是 1=星期日、7=星期六，`1-5` 会遗漏星期五。使用明确的 `MON-FRI`；GitHub Actions 的 `1-5` 则是周一至周五，不能直接在两处复制数字范围。参见[官方 cron 语义](https://developers.cloudflare.com/workers/configuration/cron-triggers/#supported-cron-expressions)。
+
+离线回归使用 Node.js 22.18+，不需要 npm 依赖或网络；从仓库根目录执行：
+
+```bash
+node --experimental-strip-types --test infra/cron-dispatcher/tests/*.test.mjs
+```
 
 ## 配置与部署
 

@@ -64,9 +64,9 @@ let meta = future_meta::load_or_fetch(config).await?;
 
 主要由 Cloudflare Worker（`infra/cron-dispatcher`）在北京时间工作日 18:50、19:25、08:05（仅法定休市后首个早晨）以及 20:17（只读健康检查）准点触发；GitHub Actions 仅保留 20:17 只读健康检查 `schedule` 兜底，避免双套定时重复触发。离线官方日历仅准入夜盘前或法定休市后首个早晨；周末、普通早晨、调休工作周末和节前无夜盘均不采集。候选唤醒增加 GitHub 上的只读检查次数，不增加同一时段的采集轮次。
 
-工作日另在 08:37、20:17 唤醒只读健康检查；即使这些任务延迟至采集窗口，也不启动采集器。健康检查按官方日历寻找最近已结束至少十分钟的合法时段，并核对它应覆盖的交易日。假期前最后一日留待假期后首个早晨补齐，普通周一早晨只要求上周五检查点。无业务变化也以 `checked_through` 判断成功，不要求 archive 或 manifest 改变。漏更、失败或中断留下的旧检查点会使 Actions 报错并在步骤摘要中显示目标、实际截止日和最近尝试。
+Cloudflare cron 使用 `MON-FRI`：其星期数字 1 代表星期日，直接使用 GitHub 的 `1-5` 会漏掉星期五。工作日 20:17 唤醒只读健康检查；即使任务延迟至采集窗口，也不启动采集器。健康检查按官方日历寻找最近已结束至少十分钟的合法时段，并核对它应覆盖的交易日。假期前最后一日留待假期后首个早晨补齐，普通周一早晨只要求上周五检查点。无业务变化也以 `checked_through` 判断成功，不要求 archive 或 manifest 改变。漏更、失败或中断留下的旧检查点会使 Actions 报错并在步骤摘要中显示目标、实际截止日和最近尝试。
 
-[GitHub 的定时事件可能延迟甚至丢弃](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。以上方案完全使用 GitHub 托管资源，可降低漏触发概率、暴露漏更，但不能保证任一次候选或健康检查准时启动；全部唤醒均丢失时，要等下一次实际启动才能报告。不得为了补偿调度延迟而放宽交易所窗口。
+[GitHub 的定时事件可能延迟甚至丢弃](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。Cloudflare 调度与 GitHub 托管 runner 可降低漏触发概率、暴露漏更，但不能保证任一次候选或健康检查准时启动；全部唤醒均丢失时，要等下一次实际启动才能报告。不得为了补偿调度延迟而放宽交易所窗口。
 
 窗口为 18:30–20:00、08:00–08:20。每时段只启动一轮，主、备 job 属于同一轮，重复 cron 不访问交易所。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别，全轮最多三次，主机 `requests`、`curl_cffi` 各一次，备用机使用剩余 Chrome 尝试。客户端顺序及两种 runner 顺序在积累足够实际记录后按成功率、耗时选择，不额外探测。GitHub 分配出口，重新分配 VM 不保证新 IP，也不能指定公网 IP。截止后不开始官方请求，每次 HTTP 跳转和浏览器网络请求仍复核截止，备用环境准备后再次准入。一次更新仍包含多个文件、目录及必要浏览器资源。
 

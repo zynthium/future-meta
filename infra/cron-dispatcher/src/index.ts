@@ -12,7 +12,7 @@ export default {
     const scheduledTime = new Date(event.scheduledTime).toISOString();
     console.log(`[Cron Triggered] cron="${cron}" scheduledTime="${scheduledTime}"`);
 
-    const inputs = cron === "17 12 * * 1-5" ? { health_only: true } : undefined;
+    const inputs = cron === "17 12 * * MON-FRI" ? { health_only: true } : undefined;
     const result = await dispatchWorkflow(env, {
       reason: `Cloudflare Cron Trigger: ${cron}`,
       inputs,
@@ -40,10 +40,10 @@ export default {
             configured_ref: env.GITHUB_REF || "main",
             has_token: Boolean(env.GH_TOKEN),
             crons: [
-              "50 10 * * 1-5 (18:50 Asia/Shanghai)",
-              "25 11 * * 1-5 (19:25 Asia/Shanghai)",
-              "5 0 * * 1-5 (08:05 Asia/Shanghai)",
-              "17 12 * * 1-5 (20:17 Asia/Shanghai)",
+              "50 10 * * MON-FRI (18:50 Asia/Shanghai)",
+              "25 11 * * MON-FRI (19:25 Asia/Shanghai)",
+              "5 0 * * MON-FRI (08:05 Asia/Shanghai)",
+              "17 12 * * MON-FRI (20:17 Asia/Shanghai)",
             ],
           },
           null,
