@@ -50,6 +50,8 @@ def contract_fields(body, product):
         for row in table:
             for i in range(0, len(row) - 1, 2):
                 key, value = compact(row[i]), compact(row[i + 1])
+                if not key and not value:
+                    continue  # Responsive copies can contain empty layout cells.
                 fields.setdefault(key, set()).add(value)
         codes = fields.get("交易代码", fields.get("合约代码", set()))
         if product.lower() in {c.lower() for c in codes}:

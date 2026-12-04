@@ -99,6 +99,14 @@ class NewProductRulesTests(unittest.TestCase):
             parse_bundle(**dict(self.args, contract_body=CONTRACT + CONTRACT.replace(b"20", b"50")))
         self.assertEqual(self.args, original)
 
+    def test_repeated_contract_tables_ignore_only_fully_empty_layout_cells(self):
+        padded = CONTRACT.replace(b'</table>', b'<tr><td> </td><td>\t</td></tr></table>')
+        result = parse_bundle(**dict(self.args, contract_body=padded + CONTRACT))
+        self.assertEqual((result['lot_size'], result['tick_size']), (1, 20))
+        scoped = CONTRACT.replace(b'</table>', '<tr><td></td><td>仅适用于指定合约</td></tr></table>'.encode())
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            parse_bundle(**dict(self.args, contract_body=scoped + CONTRACT))
+
     def test_explicit_quote_denominators_and_exact_metric_conversion(self):
         from new_product_rules import specification_values
         cases = [
