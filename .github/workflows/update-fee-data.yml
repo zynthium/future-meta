@@ -110,7 +110,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python -m pip install requests playwright curl_cffi
+          python -m pip install requests playwright curl_cffi 'pypdf>=7,<8'
           args=()
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
           python scripts/update_official.py --phase check --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"}
@@ -118,6 +118,11 @@ jobs:
         if: inputs.offline_smoke != true
       - uses: Swatinem/rust-cache@v2
         if: inputs.offline_smoke != true
+      - name: Install official attachment reader
+        if: inputs.offline_smoke != true && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y antiword
       - name: Install official browser
         if: inputs.offline_smoke != true
         run: python -m playwright install --with-deps chrome
@@ -181,7 +186,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python -m pip install requests playwright curl_cffi
+          python -m pip install requests playwright curl_cffi 'pypdf>=7,<8'
           args=()
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
           python scripts/update_official.py --phase check --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"}
@@ -189,6 +194,11 @@ jobs:
         if: inputs.offline_smoke != true
       - uses: Swatinem/rust-cache@v2
         if: inputs.offline_smoke != true
+      - name: Install official attachment reader
+        if: inputs.offline_smoke != true && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y antiword
       - name: Install official browser
         if: inputs.offline_smoke != true
         run: python -m playwright install --with-deps chrome

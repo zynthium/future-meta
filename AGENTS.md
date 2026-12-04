@@ -21,7 +21,7 @@
 - archive 是已批准业务历史基线；保留合约 ID 和既有版本，仅在业务变化时追加/关闭区间。
 - 缺失交易日必须按顺序补齐，不能只比较最新截面而漏掉中间变化与恢复。
 - 新合约使用明确适用的官方规则，不能借用邻近合约或品种默认值。未知费率与零值严格区分。
-- 规格、生命周期及已授权假期假设必须保留标签。日更复用已批准规格，不声称当日重新核验；全量原件/规格目录由独立手动审阅入口核对，发现无法解释的变化时停止审阅，先在本地修订小规则配置。
+- 规格、生命周期及已授权假期假设必须保留标签。日更复用已批准规格，不声称全量当日重新核验；仅真正未知品种允许按需读取对应官方目录、合约原件和上市通知，完整确认规格、合约月份范围、适用合约和生命周期后自动接入；首批仍有效合约必须全数出现在日表。缺失、冲突或无法解析时整轮失败；不得覆盖已有品种规则缺口/冲突。全量原件/规格目录仍由独立手动审阅入口核对。
 - 中金所可在核对官方目录及现有快照 SHA 后延用有效参数；历史同日期原文修订不得忽略。
 - 原件正文与完整逐日观测不属于在线检查点。CI 原件只作本次临时输入，不作为长期 artifact 上传。
 
@@ -34,7 +34,8 @@
 - `checked_through`：六所日度参数完整核验到的交易日，原子推进。
 - `archive_sha256` 和当前/上一版 Release：检查点对应的业务基线。
 - `exceptions` / `source_versions`：必要未知、假设和当前来源版本。
-- `source_versions.specifications`：规则配置 SHA、批准截止日与 `live_check_performed=false`；独立规则审阅时间写在本地报告，不随日更推进。
+- `source_versions.specifications`：静态规则配置 SHA、批准截止日与 `live_check_performed=false`；独立规则审阅时间写在本地报告，不随日更推进。
+- `source_versions.new_products`：自动接入的小规则、官方来源 URL/SHA、上市批次、生命周期及绑定校验；仅随完整六所批次成功原子持久化，失败候选不进入检查点，不包含原文；复用及发布前均核对对应 archive，不允许 handoff 丢失规则或重写原始来源。
 
 无业务变化时 archive 字节、SHA、生成时间、manifest 和数据 Release 不变，只更新状态。失败只记录尝试，不推进成功检查点。`manifest.history_end` 不是核验截止日。
 
@@ -47,7 +48,9 @@
 - `scripts/collection_transport.py`：跨 runner 共享请求预算、客户端选择及有界健康统计。
 - `scripts/runner_smoke.py`：禁止官网访问和生产写入的跨 runner 故障转移烟测。
 - `scripts/incremental_inputs.py`：日期、规格、生命周期及官方采集适配。
-- `scripts/spec_discovery.py`：无认证公开合约文本解析（合约乘数、最小变动价位、交割月份）与中途规格变更合并。
+- `scripts/new_product_discovery.py`、`new_product_rules.py`、`new_product_admission.py`：未知品种按需官方目录发现、证据解析、私有候选规则与跨轮复用。
+- `scripts/official_documents.py`：HTML、DOCX、PDF、DOC 官方原件解析；原始字节 SHA 不因转换改变。
+- `scripts/spec_discovery.py`：历史行情门户候选工具，不参与生产日更新品种接入。
 - `scripts/audit_official_rules.py`：独立手动规则审阅，调用 `catalog_guard.py` 检查现行入口；不由日更触发，不发布，不推进日更检查点。不能用旧附件仍可访问证明没有新规则。
 - `scripts/official_access.py`：HTTP 重定向及浏览器逐请求截止控制。
 - `scripts/data_branch.py`：同一 commit 读取索引/状态，Git API 非强制提交。
@@ -72,7 +75,7 @@
 - 每次 HTTP 重定向和浏览器网络请求复核截止；不得通过手动日更绕过窗口。
 - 当前准入日历只涵盖 2026，缺少年份停止；生命周期假设不能当成采集日历。
 - 实际采集包含多份官方文件和浏览器资源，不能把一轮更新说成一个 HTTP 请求。
-- 日更不检查全量规则文档/规格目录；中金所日度参数目录及基准快照校验仍必需。独立手动规则审阅同样遵循日历和窗口门禁。
+- 日更不检查全量规则文档/规格目录；未知品种按需官方接入复用同一请求窗口、RawStore 和跨 runner 预算，后续轮次复用小规则；非首批新合约须有明确官方上市日期，不以首次观测日推算。中金所日度参数目录及基准快照校验仍必需。独立手动规则审阅同样遵循日历和窗口门禁。
 
 ## 常用检查
 
@@ -86,7 +89,7 @@ cargo build -p future-meta-py
 python3 -m unittest discover -s tests
 ```
 
-Python 官方采集测试需 `requests`、`playwright`、`curl_cffi`；Linux 在线大商所需要 Chrome 与 `xvfb-run`。普通 Rust 构建不依赖它们。
+Python 官方采集测试需 `requests`、`playwright`、`curl_cffi`、`pypdf>=7,<8`；DOC 解析使用 macOS `textutil` 或 Linux `antiword`；Linux 在线大商所需要 Chrome 与 `xvfb-run`。普通 Rust 构建不依赖它们。
 
 定向验证：
 

@@ -146,13 +146,14 @@ def fetch_with_retry(
 
 def fetch_with_browser_fallback(url: str, timeout: int = 15) -> bytes:
     """Read one official GET with two HTTP attempts and one Chrome fallback."""
-    from official_access import AccessWindowClosed, guard_browser, remaining
+    from official_access import AccessWindowClosed, guard_browser, remaining, note_response_url, response_url
 
     from collection_transport import current
     RawStore.check_url(url)
     if current() is not None:
         response = fetch_with_retry(url, timeout=timeout)
         try:
+            note_response_url(url, response.url or response_url(url) or url)
             return response.content
         finally:
             response.close()
@@ -160,6 +161,7 @@ def fetch_with_browser_fallback(url: str, timeout: int = 15) -> bytes:
         response = fetch_with_retry(url, timeout=timeout, max_retries=2)
         try:
             body = response.content
+            note_response_url(url, response.url or response_url(url) or url)
             logger.info("Official GET succeeded: transport=HTTP status=200 bytes=%s url=%s", len(body), url)
             return body
         finally:
@@ -201,6 +203,7 @@ def fetch_with_browser_fallback(url: str, timeout: int = 15) -> bytes:
                 if status != 200:
                     raise RuntimeError(f"Official browser request failed: {url} (HTTP {status})")
                 body = response.body()
+                note_response_url(url, url)  # Guarded Chrome navigation cannot redirect.
                 logger.info("Official GET succeeded: transport=Chrome status=200 bytes=%s url=%s", len(body), url)
                 return body
             finally:
@@ -349,6 +352,7 @@ class RawStore:
         self.index = {}
         self.provenance_dir = None
         self.sources = {}
+        self.resolved_urls = {}
         if evidence_dir and evidence_dir.exists():
             patterns = ("ine-dailydata-*.tsv", "czce-daily-params-*.tsv",
                         "cffex-calendar-*.tsv")
@@ -425,6 +429,7 @@ class RawStore:
             if stored_url and stored_url != url:
                 raise ValueError(f"Official raw URL mismatch: {path}: {stored_url}")
             body = self.unpack(wrapper, margin)
+            self.resolved_urls[url] = wrapper.get("response_url", url)
             # Legacy INE wrappers contain either its daily JSON or both sources.
             if margin and "o_cursor" not in json.loads(body):
                 raise ValueError(f"INE margin raw does not contain its daily response: {path}")
@@ -452,6 +457,12 @@ class RawStore:
             "sha256": hashlib.sha256(body).hexdigest(),
             "request": request or {"method": "GET"},
         }
+        from official_access import response_url
+
+        resolved = response_url(url)
+        self.resolved_urls[url] = resolved or url
+        if resolved is not None:
+            wrapper["response_url"] = resolved
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
                                          prefix=path.name + ".", delete=False) as handle:
             temporary = Path(handle.name)
@@ -467,7 +478,7 @@ class RawStore:
             browser_fallback: bool = False) -> bytes:
         from collection_transport import current
         context = current()
-        if not refresh or self.offline or (context is not None and context.stage == "backup"):
+        if not refresh or self.offline or context is not None:
             body = self.cached(exchange, day, url, key, margin)
             if body is not None:
                 return body
@@ -561,7 +572,7 @@ def validate_records(records: List[dict], exchange: str, day: str,
 # ----------------------------------------------------------------------
 # 1. SHFE & INE Fetcher
 # ----------------------------------------------------------------------
-def fetch_shfe_ine(date_str: str, exchange: str, store: RawStore) -> List[dict]:
+def fetch_shfe_ine(date_str: str, exchange: str, store: RawStore, *, ine_symbols=None) -> List[dict]:
     clean_date = date_str.replace("-", "")
     domain = "www.shfe.com.cn" if exchange == "SHFE" else "www.ine.cn"
     is_shfe = exchange == "SHFE"
@@ -589,8 +600,10 @@ def fetch_shfe_ine(date_str: str, exchange: str, store: RawStore) -> List[dict]:
         variety_match = re.match(r"([A-Za-z]+)", raw_symbol)
         variety = variety_match.group(1).lower() if variety_match else raw_prod
 
-        # The SHFE parameter files also contain all INE products.
-        if (variety in INE_PRODUCTS) != (exchange == "INE"):
+        # INE's own dated margin inventory identifies its contracts, including
+        # future products absent from a hard-coded variety list. Production
+        # supplies that inventory when splitting SHFE's combined fee response.
+        if is_shfe and (raw_symbol in ine_symbols if ine_symbols is not None else variety in INE_PRODUCTS):
             continue
         fee_item = fees_by_symbol.get(raw_symbol)
         if fee_item is None and exchange == "INE" and ("TRADEFEEUNIT" in item or "TRADEFEERATIO" in item):

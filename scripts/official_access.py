@@ -2,9 +2,39 @@
 
 import base64
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import requests
 from urllib.parse import urljoin, urlparse
+
+
+_ALLOWED_DOMAINS = ContextVar("official_request_domains", default=None)
+_RESPONSE_URLS = ContextVar("official_response_urls", default=None)
+
+
+@contextmanager
+def restrict_domains(domains):
+    """Keep every HTTP/browser redirect within a document's owning exchange."""
+    token = _ALLOWED_DOMAINS.set(tuple(domains))
+    responses = _RESPONSE_URLS.set({})
+    try:
+        yield
+    finally:
+        _RESPONSE_URLS.reset(responses)
+        _ALLOWED_DOMAINS.reset(token)
+
+
+def note_response_url(requested, resolved):
+    responses = _RESPONSE_URLS.get()
+    if responses is not None:
+        validate_url(resolved)
+        responses[requested] = resolved
+
+
+def response_url(requested):
+    responses = _RESPONSE_URLS.get()
+    return None if responses is None else responses.get(requested)
 
 
 class AccessWindowClosed(RuntimeError):
@@ -29,7 +59,7 @@ def remaining():
 
 
 def validate_url(url):
-    domains = (
+    domains = _ALLOWED_DOMAINS.get() or (
         "shfe.com.cn",
         "shfe.cn",
         "ine.cn",
@@ -47,6 +77,7 @@ def validate_url(url):
 
 
 def request(method, url, *, client="requests", **kwargs):
+    requested_url = url
     if client == "requests":
         send = requests.request
     elif client == "curl_cffi":
@@ -73,6 +104,7 @@ def request(method, url, *, client="requests", **kwargs):
         response = send(method, url, **options)
         status = getattr(response, "status_code", None)
         if status not in (301, 302, 303, 307, 308):
+            note_response_url(requested_url, url)
             return response
         destination = response.headers.get("Location")
         response.close()

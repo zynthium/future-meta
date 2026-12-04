@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Zero-authentication discovery and extraction of futures contract specifications.
+"""Legacy market-portal candidate exploration, never production rule admission.
 
-Automatically resolves lot_size, tick_size, quote_unit, and official metadata
-from public open exchange and market portals without requiring personal CTP accounts.
+Candidates from this tool lack official source evidence and cannot be applied to
+approved rules. Daily updates use new_product_admission instead.
 """
 
 import argparse
@@ -190,7 +190,12 @@ def auto_register_specification(rules, symbol, observed):
 
 
 def apply_to_rules_file(rules_path, entry):
-    """Persist the newly discovered specification entry to official-rules.json."""
+    """Refuse to promote market-portal candidates to official production rules."""
+    from new_product_discovery import same_exchange
+
+    if (not same_exchange(entry["exchange"], entry.get("source_url", ""))
+            or not re.fullmatch(r"[a-f0-9]{64}", entry.get("source_sha256", ""))):
+        raise ValueError("Applying specifications requires reviewed official evidence and SHA256")
     rules = json.loads(Path(rules_path).read_text(encoding="utf-8"))
     existing = [
         s
@@ -205,11 +210,6 @@ def apply_to_rules_file(rules_path, entry):
 
     clean_entry = {k: v for k, v in entry.items() if k != "auto_discovered"}
     rules.setdefault("specifications", []).append(clean_entry)
-    if entry.get("valid_from") and entry["valid_from"] > rules.get(
-        "approved_through", ""
-    ):
-        rules["approved_through"] = entry["valid_from"]
-
     Path(rules_path).write_text(
         json.dumps(rules, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )

@@ -66,6 +66,41 @@ class CollectionTransportTests(unittest.TestCase):
         self.assertEqual(http.call_count, 2)
         chrome.assert_called_once()
 
+    def test_each_failed_client_keeps_safe_diagnostics_across_handoff(self):
+        response = requests.Response()
+        response.status_code = 403
+        response.url = URL + '?token=secret'
+        errors = [requests.HTTPError('HTTP rejected token=secret', response=response),
+                  requests.ConnectionError('curl: (60) SSL certificate problem token=secret')]
+        with patch.object(access, 'request', side_effect=errors), self.activate():
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL)
+        with patch.object(self.transport.Context, '_chrome', side_effect=requests.ConnectionError(
+                'Page.evaluate: TypeError: Failed to fetch token=secret')), self.activate('backup', 'macos-15-intel') as context:
+            with self.assertRaises(self.transport.TransportUnavailable) as error:
+                collector.fetch_with_retry(URL)
+            self.assertNotIn('secret', str(error.exception))
+            health = context.health()
+        ledger = json.loads(self.path.read_text())
+        attempts = next(iter(ledger['requests'].values()))['attempts']
+        self.assertEqual([a['reason'] for a in attempts], ['http', 'certificate', 'browser_fetch'])
+        self.assertEqual(attempts[0]['http_status'], 403)
+        self.assertEqual(attempts[1]['curl_code'], 60)
+        self.assertNotIn('secret', json.dumps(ledger))
+        self.assertNotIn('error_type', json.dumps(health))
+
+    def test_non_200_response_preserves_status_and_chrome_http_is_classified(self):
+        response = requests.Response()
+        response.status_code = 429
+        response._content_consumed = True
+        with patch.object(access, 'request', return_value=response), self.activate():
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL)
+        attempts = next(iter(json.loads(self.path.read_text())['requests'].values()))['attempts']
+        self.assertEqual([a['http_status'] for a in attempts], [429, 429])
+        self.assertEqual(self.transport.failure_details(requests.HTTPError('Official Chrome HTTP 503')),
+                         {'error_type': 'HTTPError', 'http_status': 503, 'reason': 'http'})
+
     def test_deadline_and_source_errors_are_hard_failures(self):
         for error in (access.AccessWindowClosed('closed'), ValueError('source rejected')):
             with self.subTest(error=error), patch.object(access, 'request', side_effect=error) as http, self.activate():
