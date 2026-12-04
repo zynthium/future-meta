@@ -1,14 +1,14 @@
 {
-  "archive_sha256": "8722c288e70d11329841c0d88c7d3f40887101be738ffb7784d073b9fd994e4e",
+  "archive_sha256": "20a266cb2b51493b076d95eb9dae9135a184ccf9adb28395431d3a384229b608",
   "checked_through": {
-    "CFFEX": "2026-11-25",
-    "CZCE": "2026-11-25",
-    "DCE": "2026-11-25",
-    "GFEX": "2026-11-25",
-    "INE": "2026-11-25",
-    "SHFE": "2026-11-25"
+    "CFFEX": "2026-12-04",
+    "CZCE": "2026-12-04",
+    "DCE": "2026-12-04",
+    "GFEX": "2026-12-04",
+    "INE": "2026-12-04",
+    "SHFE": "2026-12-04"
   },
-  "current_release": "data-20261125T105016Z-8722c288e70d",
+  "current_release": "data-20261204T105109Z-20a266cb2b51",
   "exceptions": {
     "assumed_expiry": {
       "CFFEX.IC2701": "calendar-c81a8f124ba4",
@@ -302,6 +302,7 @@
       "DCE.bz2708": "calendar-c81a8f124ba4",
       "DCE.bz2709": "calendar-c81a8f124ba4",
       "DCE.bz2710": "calendar-c81a8f124ba4",
+      "DCE.bz2711": "calendar-c81a8f124ba4",
       "DCE.c2701": "calendar-c81a8f124ba4",
       "DCE.c2703": "calendar-c81a8f124ba4",
       "DCE.c2705": "calendar-c81a8f124ba4",
@@ -324,6 +325,7 @@
       "DCE.eb2708": "calendar-c81a8f124ba4",
       "DCE.eb2709": "calendar-c81a8f124ba4",
       "DCE.eb2710": "calendar-c81a8f124ba4",
+      "DCE.eb2711": "calendar-c81a8f124ba4",
       "DCE.eg2701": "calendar-c81a8f124ba4",
       "DCE.eg2702": "calendar-c81a8f124ba4",
       "DCE.eg2703": "calendar-c81a8f124ba4",
@@ -334,6 +336,7 @@
       "DCE.eg2708": "calendar-c81a8f124ba4",
       "DCE.eg2709": "calendar-c81a8f124ba4",
       "DCE.eg2710": "calendar-c81a8f124ba4",
+      "DCE.eg2711": "calendar-c81a8f124ba4",
       "DCE.fb2701": "calendar-c81a8f124ba4",
       "DCE.fb2702": "calendar-c81a8f124ba4",
       "DCE.fb2703": "calendar-c81a8f124ba4",
@@ -377,6 +380,7 @@
       "DCE.jd2708": "calendar-c81a8f124ba4",
       "DCE.jd2709": "calendar-c81a8f124ba4",
       "DCE.jd2710": "calendar-c81a8f124ba4",
+      "DCE.jd2711": "calendar-c81a8f124ba4",
       "DCE.jm2701": "calendar-c81a8f124ba4",
       "DCE.jm2702": "calendar-c81a8f124ba4",
       "DCE.jm2703": "calendar-c81a8f124ba4",
@@ -398,6 +402,7 @@
       "DCE.l2705": "calendar-c81a8f124ba4",
       "DCE.l2705F": "calendar-c81a8f124ba4",
       "DCE.l2706": "calendar-c81a8f124ba4",
+      "DCE.l2706F": "calendar-c81a8f124ba4",
       "DCE.l2707": "calendar-c81a8f124ba4",
       "DCE.l2708": "calendar-c81a8f124ba4",
       "DCE.l2709": "calendar-c81a8f124ba4",
@@ -408,11 +413,13 @@
       "DCE.lg2705": "calendar-c81a8f124ba4",
       "DCE.lg2707": "calendar-c81a8f124ba4",
       "DCE.lg2709": "calendar-c81a8f124ba4",
+      "DCE.lg2711": "calendar-c81a8f124ba4",
       "DCE.lh2701": "calendar-c81a8f124ba4",
       "DCE.lh2703": "calendar-c81a8f124ba4",
       "DCE.lh2705": "calendar-c81a8f124ba4",
       "DCE.lh2707": "calendar-c81a8f124ba4",
       "DCE.lh2709": "calendar-c81a8f124ba4",
+      "DCE.lh2711": "calendar-c81a8f124ba4",
       "DCE.m2701": "calendar-c81a8f124ba4",
       "DCE.m2703": "calendar-c81a8f124ba4",
       "DCE.m2705": "calendar-c81a8f124ba4",
@@ -441,6 +448,7 @@
       "DCE.pg2708": "calendar-c81a8f124ba4",
       "DCE.pg2709": "calendar-c81a8f124ba4",
       "DCE.pg2710": "calendar-c81a8f124ba4",
+      "DCE.pg2711": "calendar-c81a8f124ba4",
       "DCE.pp2701": "calendar-c81a8f124ba4",
       "DCE.pp2702": "calendar-c81a8f124ba4",
       "DCE.pp2702F": "calendar-c81a8f124ba4",
@@ -451,6 +459,7 @@
       "DCE.pp2705": "calendar-c81a8f124ba4",
       "DCE.pp2705F": "calendar-c81a8f124ba4",
       "DCE.pp2706": "calendar-c81a8f124ba4",
+      "DCE.pp2706F": "calendar-c81a8f124ba4",
       "DCE.pp2707": "calendar-c81a8f124ba4",
       "DCE.pp2708": "calendar-c81a8f124ba4",
       "DCE.pp2709": "calendar-c81a8f124ba4",
@@ -477,6 +486,7 @@
       "DCE.v2705": "calendar-c81a8f124ba4",
       "DCE.v2705F": "calendar-c81a8f124ba4",
       "DCE.v2706": "calendar-c81a8f124ba4",
+      "DCE.v2706F": "calendar-c81a8f124ba4",
       "DCE.v2707": "calendar-c81a8f124ba4",
       "DCE.v2708": "calendar-c81a8f124ba4",
       "DCE.v2709": "calendar-c81a8f124ba4",
@@ -500,6 +510,12 @@
       "GFEX.lc2709": "calendar-c81a8f124ba4",
       "GFEX.lc2710": "calendar-c81a8f124ba4",
       "GFEX.lc2711": "calendar-c81a8f124ba4",
+      "GFEX.li2706": "calendar-c81a8f124ba4",
+      "GFEX.li2707": "calendar-c81a8f124ba4",
+      "GFEX.li2708": "calendar-c81a8f124ba4",
+      "GFEX.li2709": "calendar-c81a8f124ba4",
+      "GFEX.li2710": "calendar-c81a8f124ba4",
+      "GFEX.li2711": "calendar-c81a8f124ba4",
       "GFEX.pd2702": "calendar-c81a8f124ba4",
       "GFEX.pd2704": "calendar-c81a8f124ba4",
       "GFEX.pd2706": "calendar-c81a8f124ba4",
@@ -582,31 +598,33 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-04:evening",
-    "started_at": "2026-12-04T10:51:09.870550+00:00",
-    "finished_at": null,
-    "status": "running",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/47319744724",
+    "finished_at": "2026-12-04T10:56:46.586780+00:00",
     "run_id": "47319744724",
-    "workflow_attempt": "1",
-    "source_commit": "38a499c18ac716b8a9c6d932fca56177465960fa"
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/47319744724",
+    "slot": "2026-12-04:evening",
+    "source_commit": "38a499c18ac716b8a9c6d932fca56177465960fa",
+    "started_at": "2026-12-04T10:51:09.870550+00:00",
+    "status": "changed",
+    "workflow_attempt": "1"
   },
-  "last_success_at": "2026-11-25T10:53:29.829805+00:00",
-  "previous_release": "data-20261124T105028Z-b76041b55633",
-  "retired_releases": [],
+  "last_success_at": "2026-12-04T10:56:46.586780+00:00",
+  "previous_release": "data-20261125T105016Z-8722c288e70d",
+  "retired_releases": [
+    "data-20261124T105028Z-b76041b55633"
+  ],
   "schema": 1,
   "source_versions": {
     "cffex_snapshot": {
-      "date": "2026-11-23",
-      "sha256": "50092afa098140dbccb4cbe5f63405ea7cc9ce721dd51142dc553ba0dc5d80a9",
-      "url": "http://www.cffex.com.cn/sj/jscs/202611/23/20261123_1.csv"
+      "date": "2026-11-27",
+      "sha256": "53ce39df15ab31f21b4c63a81ac9393e50f3ddeebf94c9acfa986b30a41ae04c",
+      "url": "http://www.cffex.com.cn/sj/jscs/202611/27/20261127_1.csv"
     },
     "contract_base_info": {
-      "report_date": "2026-11-25",
+      "report_date": "2026-12-04",
       "sources": [
         {
-          "sha256": "3fcdbcd3206c45108ca4131f05aa9587f58648203d09444ba6accbec2e5d197e",
-          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261125.dat"
+          "sha256": "738cf447abea27c618c0993f3662b05e40e69eb54837f82368c6f3c010e3ea0c",
+          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261204.dat"
         }
       ]
     },
@@ -618,6 +636,68 @@
       "minimum_sdk": "0.7.0",
       "observations": 4176,
       "through": "2026-10-30"
+    },
+    "new_products": {
+      "products": {
+        "GFEX.li": {
+          "binding_sha256": "b273e08a6b2975cd251cabef05c677746d857ff8814359b1b01fa69d9de2d8fb",
+          "contract_publication": {
+            "published_on": "2026-11-06",
+            "source": {
+              "exchange": "GFEX",
+              "sha256": "0de5528d7a16d64b2be184387792e4569fbe66c915939c17db55eaf487e238d4",
+              "url": "http://www.gfex.com.cn/gfex/tzts/202611/5c4fec984c6a4f6b8fb642c071c41915.shtml"
+            }
+          },
+          "delivery_months": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12
+          ],
+          "entrypoints": [
+            "http://www.gfex.com.cn/"
+          ],
+          "exchange": "GFEX",
+          "expiry_rule": {
+            "kind": "nth_trading_day",
+            "ordinal": 10
+          },
+          "launch_date": "2026-11-26",
+          "launch_symbols": [
+            "GFEX.li2706",
+            "GFEX.li2707",
+            "GFEX.li2708",
+            "GFEX.li2709",
+            "GFEX.li2710",
+            "GFEX.li2711"
+          ],
+          "lot_size": 1.0,
+          "product": "li",
+          "sources": [
+            {
+              "exchange": "GFEX",
+              "sha256": "995386ed8e057772f6706869f225fbaba9e12a66de5489b85644c8a0bb96b57b",
+              "url": "http://www.gfex.com.cn/gfex/tzts/202611/5c4fec984c6a4f6b8fb642c071c41915/files/广期所公告〔2026〕66号附件1：广州期货交易所氢氧化锂期货合约.docx"
+            },
+            {
+              "exchange": "GFEX",
+              "sha256": "00096a02487b150f1bb9e2ee7323e0ff63c409ccd166ebc221e10ea8e6915c24",
+              "url": "http://www.gfex.com.cn/gfex/tzts/202611/95c7d06853534fb1b136fc1111621d1d.shtml"
+            }
+          ],
+          "tick_size": 20.0
+        }
+      },
+      "schema": 1
     },
     "specifications": {
       "approved_through": "2026-11-12",
@@ -633,17 +713,17 @@
         "host": "cffex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 31,
+        "success": 35,
         "failure": 0,
-        "duration_seconds": 11.950883
+        "duration_seconds": 13.295077
       },
       {
         "host": "czce.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 37,
+        "success": 44,
         "failure": 0,
-        "duration_seconds": 46.326755
+        "duration_seconds": 56.367752
       },
       {
         "host": "czce.com.cn",
@@ -657,9 +737,9 @@
         "host": "dce.com.cn",
         "runner": "macos-15-intel",
         "client": "chrome",
-        "success": 44,
+        "success": 52,
         "failure": 0,
-        "duration_seconds": 326.916391
+        "duration_seconds": 358.897398
       },
       {
         "host": "gfex.com.cn",
@@ -681,9 +761,9 @@
         "host": "gfex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 35,
+        "success": 57,
         "failure": 2,
-        "duration_seconds": 123.830704
+        "duration_seconds": 166.928085
       },
       {
         "host": "gfex.com.cn",
@@ -713,9 +793,9 @@
         "host": "ine.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 36,
+        "success": 43,
         "failure": 0,
-        "duration_seconds": 27.564521
+        "duration_seconds": 32.002984
       },
       {
         "host": "ine.cn",
@@ -737,9 +817,9 @@
         "host": "shfe.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 71,
+        "success": 85,
         "failure": 0,
-        "duration_seconds": 48.532229
+        "duration_seconds": 57.052933
       },
       {
         "host": "shfe.com.cn",
