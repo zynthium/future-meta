@@ -67,6 +67,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install requests playwright curl_cffi 'pypdf>=7,<8'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Check Cloudflare cron and dispatch behavior without network access
+        run: node --experimental-strip-types --test infra/cron-dispatcher/tests/*.test.mjs
       - name: Check Rust and run offline tests
         run: |
           cargo fmt --all -- --check
