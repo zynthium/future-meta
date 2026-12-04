@@ -11,7 +11,7 @@ from collect_contract_specs import symbol_parts
 from new_product_discovery import discover, listing_date, same_exchange
 
 FIELDS = {"exchange", "product", "launch_date", "launch_symbols", "delivery_months", "lot_size", "tick_size",
-          "expiry_rule", "sources", "entrypoints", "latest_listing_source", "binding_sha256"}
+          "expiry_rule", "sources", "entrypoints", "latest_listing_source", "binding_sha256", "contract_publication"}
 
 
 def binding(bundle):
@@ -62,6 +62,12 @@ def validate(key, bundle, through):
     sources = list(bundle["sources"])
     if len(sources) != 2:
         raise ValueError("New-product checkpoint lacks original evidence bindings")
+    publication = bundle.get("contract_publication")
+    if publication is not None:
+        if (not isinstance(publication, dict) or set(publication) != {"published_on", "source"}
+                or date.fromisoformat(publication["published_on"]) > date.fromisoformat(bundle["launch_date"])):
+            raise ValueError("Invalid original contract publication applicability")
+        sources.append(publication["source"])
     if bundle.get("latest_listing_source"):
         sources.append(bundle["latest_listing_source"])
     for source in sources:

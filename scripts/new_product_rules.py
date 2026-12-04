@@ -41,6 +41,18 @@ def official_source(exchange, url, body):
     return {"exchange": exchange, "url": url, "sha256": hashlib.sha256(body).hexdigest()}
 
 
+def contract_publication(body, name):
+    """An explicit publication/effectivity declaration, never a page timestamp."""
+    text = compact(visible_text(body))
+    if name + "期货" not in text or "现予以发布,自发布之日起实施" not in text:
+        return None
+    dates = {date(int(y), int(m), int(d)).isoformat()
+             for y, m, d in re.findall(r"(\d{4})年(\d{1,2})月(\d{1,2})日", text)}
+    if len(dates) != 1:
+        raise ValueError("Missing/ambiguous official contract publication date")
+    return dates.pop()
+
+
 def contract_fields(body, product):
     parser = TableText()
     parser.feed(decode(as_html(body)))
