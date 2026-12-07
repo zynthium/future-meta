@@ -598,14 +598,14 @@
     ]
   },
   "last_attempt": {
-    "finished_at": "2026-12-04T10:56:46.586780+00:00",
-    "run_id": "47319744724",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/47319744724",
-    "slot": "2026-12-04:evening",
-    "source_commit": "38a499c18ac716b8a9c6d932fca56177465960fa",
-    "started_at": "2026-12-04T10:51:09.870550+00:00",
-    "status": "changed",
-    "workflow_attempt": "1"
+    "slot": "2026-12-07:evening",
+    "started_at": "2026-12-07T10:50:34.856625+00:00",
+    "finished_at": null,
+    "status": "running",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/47804097307",
+    "run_id": "47804097307",
+    "workflow_attempt": "1",
+    "source_commit": "22a61589be02cf1b63af13a53e984f223a1acd15"
   },
   "last_success_at": "2026-12-04T10:56:46.586780+00:00",
   "previous_release": "data-20261125T105016Z-8722c288e70d",
