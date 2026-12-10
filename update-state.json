@@ -1,14 +1,14 @@
 {
-  "archive_sha256": "76284352a517c974bfd4031e8c5b9c8e9b02f437b00da5ed3059c69be3ee162e",
+  "archive_sha256": "ff71c90be31cf51caf5e0d35bd24b7abcb2219dc42094679629edb00bf95c6a2",
   "checked_through": {
-    "CFFEX": "2026-12-09",
-    "CZCE": "2026-12-09",
-    "DCE": "2026-12-09",
-    "GFEX": "2026-12-09",
-    "INE": "2026-12-09",
-    "SHFE": "2026-12-09"
+    "CFFEX": "2026-12-10",
+    "CZCE": "2026-12-10",
+    "DCE": "2026-12-10",
+    "GFEX": "2026-12-10",
+    "INE": "2026-12-10",
+    "SHFE": "2026-12-10"
   },
-  "current_release": "data-20261208T105038Z-76284352a517",
+  "current_release": "data-20261210T105043Z-ff71c90be31c",
   "exceptions": {
     "assumed_expiry": {
       "CFFEX.IC2701": "calendar-c81a8f124ba4",
@@ -599,18 +599,20 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-10:evening",
-    "started_at": "2026-12-10T10:50:43.459459+00:00",
-    "finished_at": null,
-    "status": "running",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/48529175230",
+    "finished_at": "2026-12-10T10:55:10.194498+00:00",
     "run_id": "48529175230",
-    "workflow_attempt": "1",
-    "source_commit": "22a61589be02cf1b63af13a53e984f223a1acd15"
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/48529175230",
+    "slot": "2026-12-10:evening",
+    "source_commit": "22a61589be02cf1b63af13a53e984f223a1acd15",
+    "started_at": "2026-12-10T10:50:43.459459+00:00",
+    "status": "changed",
+    "workflow_attempt": "1"
   },
-  "last_success_at": "2026-12-09T10:55:13.633783+00:00",
-  "previous_release": "data-20261207T105034Z-7546e41c7a5c",
-  "retired_releases": [],
+  "last_success_at": "2026-12-10T10:55:10.194498+00:00",
+  "previous_release": "data-20261208T105038Z-76284352a517",
+  "retired_releases": [
+    "data-20261207T105034Z-7546e41c7a5c"
+  ],
   "schema": 1,
   "source_versions": {
     "cffex_snapshot": {
@@ -619,11 +621,11 @@
       "url": "http://www.cffex.com.cn/sj/jscs/202611/27/20261127_1.csv"
     },
     "contract_base_info": {
-      "report_date": "2026-12-09",
+      "report_date": "2026-12-10",
       "sources": [
         {
-          "sha256": "200dc3e1e1d58d709038d98e9f87413b363f2f9aafded7ed67f1fee5ffeffd6d",
-          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261209.dat"
+          "sha256": "d4d851fe594926558c4fc1e855b5ac69ae26f656211487ca8910c9394321aedb",
+          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261210.dat"
         }
       ]
     },
@@ -712,17 +714,17 @@
         "host": "cffex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 41,
+        "success": 43,
         "failure": 0,
-        "duration_seconds": 17.047676
+        "duration_seconds": 17.973219
       },
       {
         "host": "czce.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 47,
+        "success": 48,
         "failure": 0,
-        "duration_seconds": 60.264981
+        "duration_seconds": 62.290076
       },
       {
         "host": "czce.com.cn",
@@ -736,9 +738,9 @@
         "host": "dce.com.cn",
         "runner": "macos-15-intel",
         "client": "chrome",
-        "success": 58,
+        "success": 60,
         "failure": 0,
-        "duration_seconds": 420.529173
+        "duration_seconds": 439.612501
       },
       {
         "host": "gfex.com.cn",
@@ -760,9 +762,9 @@
         "host": "gfex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 60,
+        "success": 61,
         "failure": 2,
-        "duration_seconds": 169.252529
+        "duration_seconds": 171.486191
       },
       {
         "host": "gfex.com.cn",
@@ -792,9 +794,9 @@
         "host": "ine.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 46,
+        "success": 47,
         "failure": 0,
-        "duration_seconds": 35.174717
+        "duration_seconds": 36.43702
       },
       {
         "host": "ine.cn",
@@ -816,9 +818,9 @@
         "host": "shfe.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 91,
+        "success": 93,
         "failure": 0,
-        "duration_seconds": 62.149382
+        "duration_seconds": 64.097138
       },
       {
         "host": "shfe.com.cn",
