@@ -601,12 +601,13 @@
   "last_attempt": {
     "slot": "2026-12-11:evening",
     "started_at": "2026-12-11T10:50:39.816358+00:00",
-    "finished_at": null,
-    "status": "running",
+    "finished_at": "2026-12-11T10:55:54.768119+00:00",
+    "status": "failed",
     "run_url": "https://github.com/zynthium/future-meta/actions/runs/48767454580",
     "run_id": "48767454580",
     "workflow_attempt": "1",
-    "source_commit": "22a61589be02cf1b63af13a53e984f223a1acd15"
+    "source_commit": "22a61589be02cf1b63af13a53e984f223a1acd15",
+    "error": "RuntimeError: Official collection incomplete: TransportUnavailable: Official transport unavailable on macos-15-intel: http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList; {\"error_type\": \"HTTPError\", \"http_status\": 566, \"reason\": \"http\"}; JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
   },
   "last_success_at": "2026-12-10T10:55:10.194498+00:00",
   "previous_release": "data-20261208T105038Z-76284352a517",
@@ -720,9 +721,9 @@
         "host": "czce.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 48,
+        "success": 49,
         "failure": 0,
-        "duration_seconds": 62.290076
+        "duration_seconds": 64.349596
       },
       {
         "host": "czce.com.cn",
@@ -753,24 +754,24 @@
         "runner": "macos-15-intel",
         "client": "curl_cffi",
         "success": 0,
-        "failure": 2,
-        "duration_seconds": 0.949778
+        "failure": 3,
+        "duration_seconds": 1.373218
       },
       {
         "host": "gfex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
         "success": 61,
-        "failure": 2,
-        "duration_seconds": 171.486191
+        "failure": 3,
+        "duration_seconds": 186.894841
       },
       {
         "host": "gfex.com.cn",
         "runner": "ubuntu-latest",
         "client": "chrome",
-        "success": 1,
+        "success": 2,
         "failure": 0,
-        "duration_seconds": 1.684513
+        "duration_seconds": 3.426677
       },
       {
         "host": "gfex.com.cn",
@@ -792,9 +793,9 @@
         "host": "ine.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 47,
+        "success": 48,
         "failure": 0,
-        "duration_seconds": 36.43702
+        "duration_seconds": 38.275675
       },
       {
         "host": "ine.cn",
@@ -816,9 +817,9 @@
         "host": "shfe.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 93,
+        "success": 94,
         "failure": 0,
-        "duration_seconds": 64.097138
+        "duration_seconds": 64.977863
       },
       {
         "host": "shfe.com.cn",
