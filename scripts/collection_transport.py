@@ -52,6 +52,7 @@ def failure_details(error):
             ('reset', ('reset',)),
             ('refused', ('refused',)),
             ('browser_fetch', ('failed to fetch',)),
+            ('invalid_body', ('body validation failed',)),
         ):
             if any(term in message for term in terms):
                 detail['reason'] = reason
@@ -248,7 +249,18 @@ class Context:
         response._content = fetch_chrome(url, method=method, **kwargs)
         return response
 
-    def fetch(self, method, url, **kwargs):
+    # Pause between clients of one logical request: origin timeouts (for
+    # example an HTTP 524) and fast WAF rejects are often transient, and the
+    # next client is a different fingerprint that should not be spent instantly.
+    RETRY_DELAYS = (10.0, 30.0)
+
+    def _wait_between_attempts(self, attempts):
+        delay = self.RETRY_DELAYS[min(attempts - 1, len(self.RETRY_DELAYS) - 1)]
+        seconds = official_access.remaining()
+        if seconds is None or seconds > delay:
+            time.sleep(delay)
+
+    def fetch(self, method, url, body_validator=None, **kwargs):
         host = _host(url)
         key = request_key(method, url, data=kwargs.get('data'), json=kwargs.get('json'))
         attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
@@ -260,7 +272,7 @@ class Context:
         else:
             clients = ['chrome'] if attempts else self._http_clients(host) + ['chrome']
         last_error = 'request budget already consumed'
-        for client in clients:
+        for index, client in enumerate(clients):
             if len(attempts) >= 3:
                 break
             try:
@@ -271,10 +283,23 @@ class Context:
                         status = response.status_code
                         response.close()
                         raise requests.HTTPError(f'Official HTTP {status}', response=response)
+                    if body_validator is not None:
+                        # A 200 anti-bot/maintenance page is a transport
+                        # failure, not a success: recording it as success
+                        # would burn the logical request and block the
+                        # backup runner's remaining client.
+                        try:
+                            body_validator(response.content)
+                        except Exception as error:
+                            response.close()
+                            raise requests.ConnectionError(
+                                f'Official response body validation failed: {type(error).__name__}') from error
                     return response
             except (requests.RequestException, ConnectionError, TimeoutError) as error:
                 last_error = jsonlib.dumps(failure_details(error), sort_keys=True)
             attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
+            if len(attempts) < 3 and index < len(clients) - 1:
+                self._wait_between_attempts(len(attempts))
         raise TransportUnavailable(f'Official transport unavailable on {self.runner}: {url}; {last_error}')
 
 

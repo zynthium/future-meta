@@ -94,6 +94,19 @@ class OfficialPostTransportTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(retained['body_base64']), body)
             self.assertEqual(retained['sha256'], hashlib.sha256(body).hexdigest())
 
+    def test_gfex_html_200_is_retried_not_cached(self):
+        url = 'http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList'
+        body = b'{"code":"0","param":{"trade_date":["20261030"]},"data":[]}'
+        responses = [Mock(status_code=200, content=b'<html><title>blocked</title></html>'),
+                     Mock(status_code=200, content=body)]
+        with tempfile.TemporaryDirectory() as temp:
+            store = collector.RawStore(Path(temp), None, False)
+            with patch.object(collector.requests, 'request', side_effect=responses) as request, patch.object(collector.time, 'sleep'):
+                self.assertEqual(collector.fetch_gfex_day('2026-10-30', store), [])
+            self.assertEqual(request.call_count, 2)
+            retained = json.loads((Path(temp)/'gfex/2026-10-30.json').read_text())
+            self.assertEqual(base64.b64decode(retained['body_base64']), body)
+
     def test_exhausted_post_does_not_create_a_cached_original(self):
         url = 'http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList'
         with tempfile.TemporaryDirectory() as temp:

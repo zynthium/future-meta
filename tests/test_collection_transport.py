@@ -24,6 +24,7 @@ class CollectionTransportTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / 'transport.json'
         self.remaining = patch.object(access, 'remaining', return_value=None).start()
+        self.sleep = patch.object(self.transport.time, 'sleep').start()
         self.addCleanup(patch.stopall)
 
     def activate(self, stage='primary', runner='ubuntu-latest', **kwargs):
@@ -100,6 +101,54 @@ class CollectionTransportTests(unittest.TestCase):
         self.assertEqual([a['http_status'] for a in attempts], [429, 429])
         self.assertEqual(self.transport.failure_details(requests.HTTPError('Official Chrome HTTP 503')),
                          {'error_type': 'HTTPError', 'http_status': 503, 'reason': 'http'})
+
+    def _ok_response(self, body):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = body
+        return response
+
+    def test_html_200_is_transport_failure_and_next_client_is_tried(self):
+        responses = [self._ok_response(b'<html><title>blocked</title></html>'),
+                     self._ok_response(b'{"code":"0","data":[]}')]
+        with patch.object(access, 'request', side_effect=responses), self.activate():
+            fetched = collector.fetch_with_retry(URL, body_validator=collector.require_json_object)
+        self.assertEqual(fetched.content, b'{"code":"0","data":[]}')
+        attempts = next(iter(json.loads(self.path.read_text())['requests'].values()))['attempts']
+        self.assertEqual([(a['client'], a['outcome']) for a in attempts],
+                         [('requests', 'failure'), ('curl_cffi', 'success')])
+        self.assertEqual(attempts[0]['reason'], 'invalid_body')
+        self.sleep.assert_called_once_with(10.0)
+
+    def test_primary_html_pages_do_not_block_backup_chrome(self):
+        html = self._ok_response(b'<html>challenge</html>')
+        with patch.object(access, 'request', return_value=html), self.activate():
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL, body_validator=collector.require_json_object)
+        valid = self._ok_response(b'{"code":"0","data":[]}')
+        with patch.object(self.transport.Context, '_chrome', return_value=valid) as chrome, patch.object(access, 'request') as http, self.activate('backup', 'macos-15-intel'):
+            self.assertEqual(collector.fetch_with_retry(URL, body_validator=collector.require_json_object).content,
+                             b'{"code":"0","data":[]}')
+            chrome.assert_called_once()
+            http.assert_not_called()
+        attempts = next(iter(json.loads(self.path.read_text())['requests'].values()))['attempts']
+        self.assertEqual([a['outcome'] for a in attempts], ['failure', 'failure', 'success'])
+        self.assertEqual([a['reason'] for a in attempts[:2]], ['invalid_body', 'invalid_body'])
+
+    def test_backup_chrome_html_exhausts_budget_as_transport_failure(self):
+        with patch.object(access, 'request', side_effect=requests.ConnectionError('reset')), self.activate():
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL, body_validator=collector.require_json_object)
+        html = self._ok_response(b'<html>maintenance</html>')
+        with patch.object(self.transport.Context, '_chrome', return_value=html), self.activate('backup', 'macos-15-intel') as context:
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL, body_validator=collector.require_json_object)
+            health = context.health()
+        attempts = next(iter(json.loads(self.path.read_text())['requests'].values()))['attempts']
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(attempts[-1]['reason'], 'invalid_body')
+        chrome = next(b for b in health['buckets'] if b['host'] == 'shfe.com.cn' and b['client'] == 'chrome')
+        self.assertEqual((chrome['success'], chrome['failure']), (0, 1))
 
     def test_deadline_and_source_errors_are_hard_failures(self):
         for error in (access.AccessWindowClosed('closed'), ValueError('source rejected')):

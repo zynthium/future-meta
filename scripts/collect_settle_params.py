@@ -104,6 +104,12 @@ def clean_num(val: any) -> Optional[float]:
     return number
 
 
+def require_json_object(body: bytes) -> None:
+    """Transport-level shape check: a 200 HTML/empty page is not a JSON success."""
+    if not isinstance(json.loads(body), dict):
+        raise ValueError("Official response is not a JSON object")
+
+
 def fetch_with_retry(
     url: str,
     method: str = "GET",
@@ -112,6 +118,7 @@ def fetch_with_retry(
     max_retries: int = 3,
     backoff: float = 1.0,
     data: Optional[dict] = None,
+    body_validator: Optional[object] = None,
 ) -> requests.Response:
     from official_access import request, AccessWindowClosed
     from collection_transport import current
@@ -121,13 +128,20 @@ def fetch_with_retry(
 
     context = current()
     if context is not None:
-        return context.fetch(method, url, headers=hdr, timeout=timeout, data=data)
+        return context.fetch(method, url, body_validator=body_validator, headers=hdr, timeout=timeout, data=data)
 
     last_error = "no HTTP attempt"
     for attempt in range(1, max_retries + 1):
         try:
             r = request(method, url, headers=hdr, timeout=timeout, data=data)
             if r.status_code == 200:
+                if body_validator is not None:
+                    try:
+                        body_validator(r.content)
+                    except Exception as error:
+                        r.close()
+                        raise requests.ConnectionError(
+                            f"Official response body validation failed: {type(error).__name__}") from error
                 return r
             else:
                 last_error = f"HTTP {r.status_code}"
@@ -144,21 +158,22 @@ def fetch_with_retry(
     raise RuntimeError(f"Official request failed after {max_retries} attempts: {url}; last error: {last_error}")
 
 
-def fetch_with_browser_fallback(url: str, timeout: int = 15) -> bytes:
+def fetch_with_browser_fallback(url: str, timeout: int = 15, body_validator: Optional[object] = None) -> bytes:
     """Read one official GET with two HTTP attempts and one Chrome fallback."""
     from official_access import AccessWindowClosed, guard_browser, remaining, note_response_url, response_url
 
     from collection_transport import current
     RawStore.check_url(url)
+    validator = {} if body_validator is None else {"body_validator": body_validator}
     if current() is not None:
-        response = fetch_with_retry(url, timeout=timeout)
+        response = fetch_with_retry(url, timeout=timeout, **validator)
         try:
             note_response_url(url, response.url or response_url(url) or url)
             return response.content
         finally:
             response.close()
     try:
-        response = fetch_with_retry(url, timeout=timeout, max_retries=2)
+        response = fetch_with_retry(url, timeout=timeout, max_retries=2, **validator)
         try:
             body = response.content
             note_response_url(url, response.url or response_url(url) or url)
@@ -203,6 +218,8 @@ def fetch_with_browser_fallback(url: str, timeout: int = 15) -> bytes:
                 if status != 200:
                     raise RuntimeError(f"Official browser request failed: {url} (HTTP {status})")
                 body = response.body()
+                if body_validator is not None:
+                    body_validator(body)
                 note_response_url(url, url)  # Guarded Chrome navigation cannot redirect.
                 logger.info("Official GET succeeded: transport=Chrome status=200 bytes=%s url=%s", len(body), url)
                 return body
@@ -475,7 +492,7 @@ class RawStore:
     def get(self, exchange: str, day: Optional[str], url: str,
             key: Optional[str] = None, margin: bool = False,
             refresh: bool = False, form: Optional[dict] = None,
-            browser_fallback: bool = False) -> bytes:
+            browser_fallback: bool = False, body_validator: Optional[object] = None) -> bytes:
         from collection_transport import current
         context = current()
         if not refresh or self.offline or context is not None:
@@ -485,14 +502,15 @@ class RawStore:
         if self.offline:
             raise FileNotFoundError(f"Offline official raw missing: {exchange} {day or key}: {url}")
         self.check_url(url)
+        validator = {} if body_validator is None else {"body_validator": body_validator}
         if form is None and browser_fallback:
-            body = fetch_with_browser_fallback(url)
+            body = fetch_with_browser_fallback(url, **validator)
         else:
             if form is None:
-                response = fetch_with_retry(url)
+                response = fetch_with_retry(url, **validator)
             else:
                 # Requests data, including trade_date, is retained with the exact response.
-                response = fetch_with_retry(url, method="POST", data=form, timeout=30)
+                response = fetch_with_retry(url, method="POST", data=form, timeout=30, **validator)
             body = response.content
         save_key = key
         # Do not overwrite the legacy combined INE wrapper while adding its daily raw.
@@ -1062,7 +1080,11 @@ def parse_dce_gfex(data: dict, day: str, exchange: str) -> List[dict]:
 
 def fetch_gfex_day(day: str, store: RawStore) -> List[dict]:
     url = "http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList"
-    body = store.get("GFEX", day, url, form={"trade_date": day.replace("-", ""), "variety": ""})
+    # GFEX intermittently answers 524/566 or a 200 HTML challenge page from
+    # datacenter runners. Validate JSON inside the transport attempt so a
+    # non-JSON 200 spends the next client instead of being cached as success.
+    body = store.get("GFEX", day, url, form={"trade_date": day.replace("-", ""), "variety": ""},
+                     body_validator=require_json_object)
     return parse_dce_gfex(json.loads(body), day, "GFEX")
 
 
