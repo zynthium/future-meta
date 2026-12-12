@@ -4463,7 +4463,7 @@ fn insert_official_fixture_rows(
         let status = match row.trading_status {
             future_meta::model::TradingStatus::Trading => "Trading",
             future_meta::model::TradingStatus::NotTrading => "NotTrading",
-            future_meta::model::TradingStatus::Unknown => "Unknown",
+            _ => "Unknown",
         };
         conn.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'official',?11,?12,null,?13,?13)",params![contract,row_rule_hash(row),row.buy_margin_rate,row.sell_margin_rate,serde_json::to_string(&row.open_fee)?,serde_json::to_string(&row.close_yesterday_fee)?,serde_json::to_string(&row.close_today_fee)?,row.intraday_open_fee.as_ref().map(serde_json::to_string).transpose()?,status,i64::from(row.is_main_contract),row.source_updated_at,from,observed])?;
     }

@@ -618,7 +618,7 @@ fn validate_fee(fee: &FeeSpec) -> Result<()> {
                 bail!("zero official fee must have numeric value zero");
             }
         }
-        FeeKind::Unknown => bail!("unknown fee units cannot be staged as official evidence"),
+        _ => bail!("unknown fee units cannot be staged as official evidence"),
     }
     if matches!(fee.raw_text.as_deref(), Some(text) if text.trim().is_empty()) {
         bail!("official fee raw text cannot be blank");

@@ -20,11 +20,15 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct DownloadConfig {
     /// URL of the manifest JSON file.
     pub manifest_url: String,
-    /// Directory used to cache downloaded artifacts.
+    /// Directory used to cache downloaded artifacts. [`Default`] honors the
+    /// `FUTURE_META_CACHE_DIR` environment variable when it is set.
     pub cache_dir: PathBuf,
 }
 
 impl Default for DownloadConfig {
+    /// Defaults to the published manifest URL and a cache directory from
+    /// `FUTURE_META_CACHE_DIR`, falling back to `future-meta-cache` under the
+    /// system temporary directory.
     fn default() -> Self {
         let cache_dir = std::env::var_os("FUTURE_META_CACHE_DIR").map_or_else(
             || std::env::temp_dir().join("future-meta-cache"),
@@ -59,8 +63,7 @@ impl DownloadClient {
     pub async fn load(config: DownloadConfig) -> Result<Self, FutureMetaError> {
         let client = reqwest::Client::builder()
             .timeout(DOWNLOAD_TIMEOUT)
-            .build()
-            .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))?;
+            .build()?;
         let (manifest, etag) = fetch_manifest(&client, &config.manifest_url, None).await?;
         let manifest = manifest.ok_or_else(|| {
             FutureMetaError::DownloadFailed("initial manifest returned no content".to_owned())
@@ -151,11 +154,11 @@ async fn load_manifest_archive(
     if tokio::fs::try_exists(&artifact_path).await? {
         let bytes = tokio::fs::read(&artifact_path).await?;
         if checksum_matches(&bytes, &manifest.sha256) {
-            return FutureMeta::from_compressed_bytes(bytes).await;
+            return FutureMeta::from_compressed_bytes_async(bytes).await;
         }
     }
     let bytes = fetch_artifact(client, manifest).await?;
-    let meta = FutureMeta::from_compressed_bytes(bytes.clone()).await?;
+    let meta = FutureMeta::from_compressed_bytes_async(bytes.clone()).await?;
     write_cache_file(&artifact_path, &bytes).await?;
     Ok(meta)
 }
@@ -191,7 +194,7 @@ async fn fetch_artifact(
             Ok(bytes) if checksum_matches(&bytes, &manifest.sha256) => return Ok(bytes),
             Ok(bytes) => {
                 last_error = Some(FutureMetaError::ChecksumMismatch {
-                    path: artifact_url.clone(),
+                    artifact_url: artifact_url.clone(),
                     expected: manifest.sha256.clone(),
                     actual: sha256_hex(&bytes),
                 });
@@ -215,12 +218,7 @@ async fn fetch_manifest(
     if let Some(etag) = etag {
         request = request.header(IF_NONE_MATCH, etag);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))?
-        .error_for_status()
-        .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))?;
+    let response = request.send().await?.error_for_status()?;
     let next_etag = response.headers().get(ETAG).cloned();
     if response.status() == StatusCode::NOT_MODIFIED {
         if etag.is_none() {
@@ -230,25 +228,19 @@ async fn fetch_manifest(
         }
         return Ok((None, next_etag));
     }
-    let text = response
-        .text()
-        .await
-        .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))?;
+    let text = response.text().await?;
     Ok((Some(serde_json::from_str(&text)?), next_etag))
 }
 
 async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, FutureMetaError> {
-    client
+    let bytes = client
         .get(url)
         .send()
-        .await
-        .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))?
-        .error_for_status()
-        .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))?
+        .await?
+        .error_for_status()?
         .bytes()
-        .await
-        .map_err(|err| FutureMetaError::DownloadFailed(err.to_string()))
-        .map(|bytes| bytes.to_vec())
+        .await?;
+    Ok(bytes.to_vec())
 }
 
 fn checksum_matches(bytes: &[u8], expected: &str) -> bool {

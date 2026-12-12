@@ -79,7 +79,7 @@ const fn fee_kind_str(kind: &RustFeeKind) -> &'static str {
         RustFeeKind::CnyPerLot => "CnyPerLot",
         RustFeeKind::TurnoverRatePerTenThousand => "TurnoverRatePerTenThousand",
         RustFeeKind::Zero => "Zero",
-        RustFeeKind::Unknown => "Unknown",
+        _ => "Unknown",
     }
 }
 
@@ -87,7 +87,7 @@ const fn trading_status_str(status: &RustTradingStatus) -> &'static str {
     match status {
         RustTradingStatus::Trading => "Trading",
         RustTradingStatus::NotTrading => "NotTrading",
-        RustTradingStatus::Unknown => "Unknown",
+        _ => "Unknown",
     }
 }
 
@@ -98,7 +98,7 @@ const fn symbol_kind_str(kind: &RustSymbolKind) -> &'static str {
         RustSymbolKind::Index => "Index",
         RustSymbolKind::Option => "Option",
         RustSymbolKind::Spread => "Spread",
-        RustSymbolKind::Unsupported => "Unsupported",
+        _ => "Unsupported",
     }
 }
 

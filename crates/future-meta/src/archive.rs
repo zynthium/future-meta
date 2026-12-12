@@ -8,6 +8,24 @@ use crate::model::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+mod private {
+    pub trait Sealed {}
+}
+
+/// Payloads that [`encode_archive_bytes`] accepts.
+///
+/// Sealed: only the published archive payload types implement this trait, so
+/// arbitrary serializable values cannot be mistaken for archives.
+pub trait ArchivePayload: Serialize + private::Sealed {}
+
+impl ArchivePayload for FeeArchiveV1 {}
+impl ArchivePayload for FeeArchiveV2 {}
+impl ArchivePayload for FeeArchiveV3 {}
+
+impl private::Sealed for FeeArchiveV1 {}
+impl private::Sealed for FeeArchiveV2 {}
+impl private::Sealed for FeeArchiveV3 {}
+
 /// Encodes an archive payload into compressed artifact bytes.
 ///
 /// Current materialized payloads are packed into schema 4. Legacy payloads with
@@ -17,23 +35,22 @@ use sha2::{Digest, Sha256};
 ///
 /// Returns [`FutureMetaError::CorruptArchive`] if bincode serialization or zstd
 /// compression fails.
-pub fn encode_archive_bytes(archive: &impl Serialize) -> Result<Vec<u8>, FutureMetaError> {
+pub fn encode_archive_bytes(archive: &impl ArchivePayload) -> Result<Vec<u8>, FutureMetaError> {
     let encoded = bincode::serde::encode_to_vec(archive, bincode::config::standard())
-        .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))?;
+        .map_err(FutureMetaError::from_source)?;
     let (schema, _): (u32, usize) =
         bincode::serde::decode_from_slice(&encoded, bincode::config::standard())
-            .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))?;
+            .map_err(FutureMetaError::from_source)?;
     let encoded = if schema == SCHEMA_VERSION {
         let logical = decode_exact::<FeeArchiveV3>(&encoded)?;
         let compact = crate::compact_archive::CompactArchive::pack(&logical)?;
         bincode::serde::encode_to_vec(&compact, bincode::config::standard())
-            .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))?
+            .map_err(FutureMetaError::from_source)?
     } else {
         encoded
     };
 
-    zstd::stream::encode_all(encoded.as_slice(), 19)
-        .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))
+    zstd::stream::encode_all(encoded.as_slice(), 19).map_err(FutureMetaError::from_source)
 }
 
 /// Decodes compressed artifact bytes into an archive payload.
@@ -44,11 +61,10 @@ pub fn encode_archive_bytes(archive: &impl Serialize) -> Result<Vec<u8>, FutureM
 /// deserialization fails. Returns [`FutureMetaError::UnsupportedSchemaVersion`]
 /// when the archive schema is not supported by this client.
 pub fn decode_archive_bytes(bytes: &[u8]) -> Result<FeeArchiveV3, FutureMetaError> {
-    let decoded = zstd::stream::decode_all(bytes)
-        .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))?;
+    let decoded = zstd::stream::decode_all(bytes).map_err(FutureMetaError::from_source)?;
     let (schema_version, _): (u32, usize) =
         bincode::serde::decode_from_slice(&decoded, bincode::config::standard())
-            .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))?;
+            .map_err(FutureMetaError::from_source)?;
     match schema_version {
         LEGACY_SCHEMA_VERSION => decode_exact::<FeeArchiveV1>(&decoded).map(Into::into),
         SPEC_SCHEMA_VERSION => decode_exact::<FeeArchiveV2>(&decoded).map(Into::into),
@@ -73,7 +89,7 @@ where
 {
     let (archive, consumed): (T, usize) =
         bincode::serde::decode_from_slice(decoded, bincode::config::standard())
-            .map_err(|err| FutureMetaError::CorruptArchive(err.to_string()))?;
+            .map_err(FutureMetaError::from_source)?;
     if consumed != decoded.len() {
         return Err(FutureMetaError::CorruptArchive(
             "archive contains trailing bytes".to_owned(),
