@@ -45,10 +45,10 @@ pub enum FutureMetaError {
         supported: u32,
     },
     /// Archive checksum validation failed.
-    #[error("checksum mismatch for {path}: expected {expected}, actual {actual}")]
+    #[error("checksum mismatch for {artifact_url}: expected {expected}, actual {actual}")]
     ChecksumMismatch {
-        /// Path whose contents failed checksum validation.
-        path: String,
+        /// Artifact URL whose contents failed checksum validation.
+        artifact_url: String,
         /// Expected checksum value.
         expected: String,
         /// Actual checksum value.
@@ -57,9 +57,16 @@ pub enum FutureMetaError {
     /// Archive data is malformed or incomplete.
     #[error("corrupt archive: {0}")]
     CorruptArchive(String),
+    /// Archive codec failure retaining the underlying bincode/zstd source.
+    #[error("corrupt archive: {0}")]
+    ArchiveSource(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Download failed.
     #[error("download failed: {0}")]
     DownloadFailed(String),
+    /// HTTP transport failure retaining the reqwest source.
+    #[cfg(feature = "download")]
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
     /// Archive processing worker was cancelled or panicked.
     #[error("archive processing task failed: {0}")]
     ArchiveTaskFailed(String),
@@ -69,6 +76,15 @@ pub enum FutureMetaError {
     /// JSON serialization or deserialization failure.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+impl FutureMetaError {
+    pub(crate) fn from_source<E>(err: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self::ArchiveSource(Box::new(err))
+    }
 }
 
 /// Error type returned by as-of queries.

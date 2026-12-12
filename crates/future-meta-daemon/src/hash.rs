@@ -98,7 +98,7 @@ fn canonical_fee(fee: &FeeSpec) -> CanonicalFee {
             FeeKind::CnyPerLot => "CnyPerLot",
             FeeKind::TurnoverRatePerTenThousand => "TurnoverRatePerTenThousand",
             FeeKind::Zero => "Zero",
-            FeeKind::Unknown => "Unknown",
+            _ => "Unknown",
         },
         value_bits: fee.value.map(f64::to_bits),
     }

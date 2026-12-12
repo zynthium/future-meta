@@ -241,6 +241,7 @@ pub struct ContractFee {
 
 /// Trading availability status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TradingStatus {
     /// The contract is trading.
     Trading,
@@ -263,6 +264,7 @@ pub struct FeeSpec {
 
 /// Supported fee units.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FeeKind {
     /// Fixed CNY amount per lot.
     CnyPerLot,

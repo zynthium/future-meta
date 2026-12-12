@@ -2960,7 +2960,7 @@ fn trading_status_text(status: &TradingStatus) -> &'static str {
     match status {
         TradingStatus::Trading => "Trading",
         TradingStatus::NotTrading => "NotTrading",
-        TradingStatus::Unknown => "Unknown",
+        _ => "Unknown",
     }
 }
 

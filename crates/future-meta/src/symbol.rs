@@ -6,6 +6,7 @@ use crate::error::FutureMetaError;
 
 /// Parsed `TqSdk` symbol category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SymbolKind {
     /// A concrete futures contract.
     Futures,

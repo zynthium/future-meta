@@ -92,6 +92,34 @@ fn current_archive_roundtrips_with_spec_history() {
 }
 
 #[test]
+fn sync_constructors_load_compressed_bytes_and_files() {
+    let archive = FeeArchiveV3::from(sample_archive());
+    let bytes = encode_archive_bytes(&archive).unwrap();
+
+    let meta = FutureMeta::from_compressed_bytes(&bytes).unwrap();
+    assert_eq!(meta.contracts().len(), 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.fmeta.zst");
+    std::fs::write(&path, &bytes).unwrap();
+    let meta = FutureMeta::from_compressed_file(&path).unwrap();
+    let fee = meta
+        .contract_fee_asof("SHFE.cu2607", "2026-06-04T12:00:00+08:00")
+        .unwrap();
+    assert_amount(fee.open_fee.value.unwrap(), 0.1);
+}
+
+#[test]
+fn decode_failure_retains_codec_source() {
+    let err = decode_archive_bytes(b"not a zstd archive").unwrap_err();
+    assert!(
+        matches!(err, FutureMetaError::ArchiveSource(_)),
+        "expected ArchiveSource, got {err:?}"
+    );
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+#[test]
 fn monthly_average_and_regular_contracts_keep_separate_rules_and_query_handles() {
     let mut archive = FeeArchiveV3::from(sample_archive());
     archive.contracts[0].symbol = "DCE.l2607".into();

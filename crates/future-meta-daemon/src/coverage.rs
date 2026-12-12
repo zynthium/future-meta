@@ -679,7 +679,7 @@ fn valid_fee_json(json: &str) -> bool {
             value.is_finite() && value >= 0.0
         }
         (FeeKind::Zero, Some(value)) => value == 0.0,
-        (FeeKind::Unknown, _) | (_, None) => false,
+        _ => false,
     }
 }
 

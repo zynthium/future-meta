@@ -62,7 +62,6 @@ impl ContractHandle {
 /// Fixed CNY-per-lot fees set `price_rate` to zero; turnover-rate fees set
 /// `fixed_per_lot` to zero and pre-multiply the contract lot size.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[repr(C)]
 pub struct PreparedFee {
     lot_size: f64,
     open_fixed_per_lot: f64,
@@ -539,17 +538,38 @@ impl FutureMeta {
     #[cfg(feature = "download")]
     pub async fn load_file(path: impl AsRef<std::path::Path>) -> Result<Self, FutureMetaError> {
         let bytes = tokio::fs::read(path).await?;
-        Self::from_compressed_bytes(bytes).await
+        Self::from_compressed_bytes_async(bytes).await
+    }
+
+    /// Build an indexed query client from encoded (compressed) archive bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the bytes cannot be decoded or indexed.
+    pub fn from_compressed_bytes(bytes: &[u8]) -> Result<Self, FutureMetaError> {
+        let archive = crate::archive::decode_archive_bytes(bytes)?;
+        Self::from_archive(archive)
+    }
+
+    /// Build an indexed query client from an encoded archive file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read, decoded, or indexed.
+    pub fn from_compressed_file(
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, FutureMetaError> {
+        let bytes = std::fs::read(path)?;
+        Self::from_compressed_bytes(&bytes)
     }
 
     #[cfg(feature = "download")]
-    pub(crate) async fn from_compressed_bytes(bytes: Vec<u8>) -> Result<Self, FutureMetaError> {
-        tokio::task::spawn_blocking(move || {
-            let archive = crate::archive::decode_archive_bytes(&bytes)?;
-            Self::from_archive(archive)
-        })
-        .await
-        .map_err(|err| FutureMetaError::ArchiveTaskFailed(err.to_string()))?
+    pub(crate) async fn from_compressed_bytes_async(
+        bytes: Vec<u8>,
+    ) -> Result<Self, FutureMetaError> {
+        tokio::task::spawn_blocking(move || Self::from_compressed_bytes(&bytes))
+            .await
+            .map_err(|err| FutureMetaError::ArchiveTaskFailed(err.to_string()))?
     }
 
     /// Return the fee rule for a concrete contract at the requested time.
