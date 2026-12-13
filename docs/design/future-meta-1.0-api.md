@@ -1,6 +1,6 @@
 # future-meta 1.0 公开接口设计（无向后兼容）
 
-状态：2026-12-13 设计提案，未实现。结论已经用户确认的前提：**新版本不做任何向后兼容**（含 archive schema 旧版本）、API 继续收敛、以同步 API 为唯一形态。本设计取代 PR #8（公共接口收敛）的大部分表面变更；PR #8 中同步构造入口、非穷举枚举、文档与测试等可迁移部分在 1.0 实施时吸收，其余（`ArchivePayload` 密封 trait、async loader、`AsOfError` 别名等）由本设计直接取代，建议关闭 PR #8 而非合并后再次 breaking。
+状态：2026-12-13 设计提案，未实现（同日按审查意见修订：双维度区间与到期截止、历史转码交易日历、游标含 spec 边界、瞬时历史下界、错误类型去第三方化等）。结论已经用户确认的前提：**新版本不做任何向后兼容**（含 archive schema 旧版本）、API 继续收敛、以同步 API 为唯一形态。本设计取代 PR #8（公共接口收敛）的大部分表面变更；PR #8 中同步构造入口、非穷举枚举、文档与测试等可迁移部分在 1.0 实施时吸收，其余（`ArchivePayload` 密封 trait、async loader、`AsOfError` 别名等）由本设计直接取代，建议关闭 PR #8 而非合并后再次 breaking。
 
 ## 1. 证据与场景划分
 
@@ -22,7 +22,8 @@
 - **删除 schema 1–4 的公开解码路径**：公开 wire 只剩 `pack(FeeArchive) / unpack() -> FeeArchive` 一对，legacy DTO（`FeeArchiveV1/V2/V3`、`LegacyContractFee`）与 `From` 转换链从公开面全部移除；内部 v4 仅解码路径按下一条分阶段迁移暂留，首个 schema 5 基线发布后删除。旧 fixture 字节仅用于离线等价验证，解码能力不再公开承诺。
 - compact 池化打包保留在私有 wire 层（控制发布体积），schema 常量沉入私有模块，不再是公开 API。
 - **生产基线迁移（分阶段，不一步删光）**：daemon 日更的基线是上一版已发布的 schema 4 archive。1.0 首版 daemon 在内部（非公开面）保留 schema 4 **仅解码**路径，一次性把当前已发布基线转码为 schema 5 并发布；首个 schema 5 基线发布后，后续版本再删除内部 v4 解码。同步修改 `scripts/data_branch.py` 中 `manifest["schema_version"] != 4` 的校验为接受 5（注意它同时校验的 `state["schema"] != 1` 是检查点格式版本，与 archive schema 无关，不要混改）。
-- `FeeArchive::validate()` 作为唯一校验收口，`encode` 与 `from_archive` 共用：lot/tick 为正且有限、区间有序、contract_id 存在、symbol 可解析。
+- `FeeArchive::validate()` 作为唯一校验收口，`encode` 与 `from_archive` 共用：lot/tick 为正且有限、区间有序、contract_id 存在、symbol 可解析、`FeeSpec` 为规范形（见 §3）。
+- **发布顺序与旧客户端行为**：0.9.x 在 manifest 校验处即以 `UnsupportedSchemaVersion` 失败——长驻 `DownloadClient::refresh` 报错并保留已加载快照，新进程的 `load_or_fetch` 直接失败。固定索引 URL 不变、不另设 v4 冻结索引（无向后兼容已确认），因此必须**先**发布 SDK 1.0（crates.io/PyPI/GitHub Release 全部可用），**后**切换数据分支 manifest 到 schema 5；发版说明须写明该时序与旧客户端症状。
 
 ## 3. 领域类型（强类型、字段公开、校验收口、根目录平铺）
 
@@ -32,6 +33,7 @@
 pub struct FeeArchive {
     pub generated_at: OffsetDateTime,
     pub history_start: TradingDate, pub history_end: TradingDate,
+    pub history_start_instant: OffsetDateTime,   // history_start 的上一交易日 21:00，瞬时查询的历史下界（见 §4）
     pub contracts: Vec<Contract>, pub specs: Vec<ContractSpec>, pub fees: Vec<ContractFee>,
 }
 impl FeeArchive {
@@ -41,26 +43,28 @@ impl FeeArchive {
 }
 
 pub struct Contract {          // 注意：不再有 lot_size/tick_size 冗余副本（见 §7）
-    id: ContractId, symbol: ContractSymbol,
-    listing_date: Option<TradingDate>, expiry_date: Option<TradingDate>, active: bool,
+    pub id: ContractId, pub symbol: ContractSymbol,
+    pub listing_date: Option<TradingDate>, pub expiry_date: Option<TradingDate>, pub active: bool,
 }
 pub struct ContractSpec {      // 取代 ContractSpecVersion：区间本身即版本语义
-    contract_id: ContractId, lot_size: f64, tick_size: f64,
-    trading_date: TradingDate,              // 官方生效交易日，spec_on 的键
-    effective_from: OffsetDateTime,         // 官方生效时刻，spec_at 的键
-    effective_to: Option<OffsetDateTime>,
+    pub contract_id: ContractId, pub lot_size: f64, pub tick_size: f64,
+    pub trading_date: TradingDate,              // 官方生效交易日（含），spec_on 的键
+    pub trading_date_to: Option<TradingDate>,   // 结束交易日（不含）；None = 开放
+    pub effective_from: OffsetDateTime,         // 官方生效时刻（含），spec_at/游标的键
+    pub effective_to: Option<OffsetDateTime>,   // 结束时刻（不含）
 }
 impl ContractSpec { pub fn tick_value(&self) -> f64; }
 pub struct ContractFee {
-    contract_id: ContractId, rule_hash: String,
-    buy_margin_rate: Option<f64>, sell_margin_rate: Option<f64>,
-    open_fee: FeeSpec, close_yesterday_fee: FeeSpec, close_today_fee: FeeSpec,
-    intraday_open_fee: Option<FeeSpec>,           // None = 未知，不是零
-    trading_status: TradingStatus, is_main_contract: bool,
-    source_updated_at: Option<OffsetDateTime>,
-    trading_date: TradingDate,              // 本版本所属交易日，fee_on 的键
-    effective_from: OffsetDateTime,         // 上一交易日 21:00（生产端写入），瞬时查询/游标的键
-    effective_to: Option<OffsetDateTime>,
+    pub contract_id: ContractId, pub rule_hash: String,
+    pub buy_margin_rate: Option<f64>, pub sell_margin_rate: Option<f64>,
+    pub open_fee: FeeSpec, pub close_yesterday_fee: FeeSpec, pub close_today_fee: FeeSpec,
+    pub intraday_open_fee: Option<FeeSpec>,     // None = 来源未公布该腿；公布但无法解析为 Some(FeeSpec::Unknown)
+    pub trading_status: TradingStatus, pub is_main_contract: bool,
+    pub source_updated_at: Option<OffsetDateTime>,
+    pub trading_date: TradingDate,              // 本版本首个交易日（含），fee_on 的键
+    pub trading_date_to: Option<TradingDate>,   // 结束交易日（不含）；None = 开放
+    pub effective_from: OffsetDateTime,         // 上一交易日 21:00（生产端写入），游标的键
+    pub effective_to: Option<OffsetDateTime>,   // 结束时刻（不含）
 }
 pub enum FeeSpec {             // 非法 kind/value 组合不可表示
     CnyPerLot { amount: f64 },
@@ -70,17 +74,21 @@ pub enum FeeSpec {             // 非法 kind/value 组合不可表示
 }
 ```
 
-构造不设唯一路径：领域记录（`Contract`/`ContractSpec`/`ContractFee`）与 `FeeArchive` 字段公开（强类型），因为 daemon 的真实工作流是解码基线后**原地关闭上一版本、追加新版本**（`archive_update.rs` 对 `valid_to`/`effective_to` 与合约规格字段的原地修改），builder 无法表达这种增量语义。`FeeArchive::builder()` 只作为测试与 archive 工具的整表构建便利入口。合法性统一在 `validate()` 边界收口（`encode` 与 `from_archive` 共用）：数值有限且为正、区间有序、contract_id 存在、symbol 可解析。`trading_date` 与 `effective_from` 之间**不做等式校验**（周五 21:00 对周一交易日、spec 盘中生效等情形都合法），只校验各自维度内区间有序（`effective_from < effective_to`、相邻版本 `trading_date` 递增不重叠）。`encode_archive_bytes`、`sha256_hex`、`archive` 模块整体删除；sha256 由 daemon 侧自备。公开返回类型不另设精简 DTO：`ContractFee` 全字段公开（`rule_hash` 等字段的消费者是 daemon 的等值合并与 Python 绑定，另设 `FeeQuote` 精简层收益小、双类型维护成本高，列为 1.0 后可选优化）。
+**区间双维度**：每个版本同时持有交易日区间 `[trading_date, trading_date_to)` 与时刻区间 `[effective_from, effective_to)`，两个维度都由存储显式给出，查询不做相互换算。daemon 关闭旧版本时**同时**写两个结束字段；合约到期截止沿用现行 `after_expiry`：`trading_date_to = 到期日次日`、`effective_to = 到期日次日 00:00+08:00`（到期合约无当晚夜盘，该时刻落在无交易间隙内）。缺少 `trading_date_to` 会让到期后的 `fee_on` 持续返回最后版本，因此不能只靠相邻版本推断区间。
 
-`Manifest` 是唯一例外，仍公开：它是 daemon 写入、客户端下载读取的共享 JSON 契约，改名并注明其 wire DTO 身份，字段保持字符串。字符串格式契约保持不变：时间戳类字段维持 `YYYY-MM-DDTHH:MM:SS+08:00` 形态（daemon 在导出边界把 `TradingDate` 格式化为当日 00:00+08:00，脚本侧的字典序比较不受影响），`schema_version` 随 wire 升为 5。
+**`FeeSpec` 规范形**：零值只有 `Zero` 一种写法——`CnyPerLot { amount: 0.0 }`、`TurnoverRatePerTenThousand { rate: 0.0 }` 在构造辅助函数中规范化为 `Zero`，`validate()` 拒绝非规范零值；非零数值须有限且为正。这与现行 `equal_fee`“任意已知单位值为 0 即视为零”的等值语义一致，保证 daemon 等值合并与 `rule_hash` 不因表示差异漂移。已知单位不再保留 `raw_text`（现行 `FeeSpec.raw_text` 对已知单位仅为展示冗余），转码时丢弃并在迁移说明中写明；`rule_hash` 由 daemon 基于规范形计算。
+
+构造不设唯一路径：领域记录（`Contract`/`ContractSpec`/`ContractFee`）与 `FeeArchive` 字段公开（强类型），因为 daemon 的真实工作流是解码基线后**原地关闭上一版本、追加新版本**（`archive_update.rs` 对 `valid_to`/`effective_to` 与合约规格字段的原地修改），builder 无法表达这种增量语义。`FeeArchive::builder()` 只作为测试与 archive 工具的整表构建便利入口。合法性统一在 `validate()` 边界收口（`encode` 与 `from_archive` 共用）：数值有限且为正、`FeeSpec` 规范形、区间有序、contract_id 存在、symbol 可解析。`trading_date` 与 `effective_from` 之间**不做等式校验**（周五 21:00 对周一交易日、spec 盘中生效等情形都合法），只校验各自维度内区间有序：`trading_date < trading_date_to`、`effective_from < effective_to`，同一合约相邻版本在两个维度上都递增且不重叠（允许不相接的空档，如停牌后恢复）。`encode_archive_bytes`、`sha256_hex`、`archive` 模块整体删除；sha256 由 daemon 侧自备。公开返回类型不另设精简 DTO：`ContractFee` 全字段公开（`rule_hash` 等字段的消费者是 daemon 的等值合并与 Python 绑定，另设 `FeeQuote` 精简层收益小、双类型维护成本高，列为 1.0 后可选优化）。
+
+`Manifest` 是唯一例外，仍公开：它是 daemon 写入、客户端下载读取的共享 JSON 契约，改名并注明其 wire DTO 身份，字段保持字符串。字符串格式契约保持不变：时间戳类字段维持 `YYYY-MM-DDTHH:MM:SS+08:00` 形态（daemon 在导出边界把 `TradingDate` 格式化为当日 00:00+08:00，脚本侧的字典序比较不受影响），`schema_version` 随 wire 升为 5。`fee_effective_from` 保留（现有 daemon 导出、客户端与 Python 绑定测试均引用），语义明确为“最新已批准费率所属**交易日**”，按上述规则格式化为当日 00:00+08:00，不改为 21:00 的 `effective_from` 时刻，避免同名字段语义在升级间漂移。
 
 ### 日期与时刻类型
 
 经过 `time` / `chrono` / `jiff` 对比后定为：
 
 - 继续使用 **`time` crate**：已是依赖（workspace 开启 formatting/parsing/serde），py crate 也直接使用；`OffsetDateTime` 正合固定 +08:00 偏移的领域（无夏令时、无多时区），jiff 的 IANA 时区数据库优势用不上，且其 `Zoned` 序列化（`…+08:00[Asia/Shanghai]`）与现有 wire/Python 字符串格式冲突。chrono 的生态优势不足以抵消给全员用户新增依赖与绑定层 churn。
-- **Instant 直接用库类型** `OffsetDateTime`，从 crate root re-export（连同 `Date` 作为日历算术的逃生口），不造 wrapper。
-- **TradingDate 做薄 wrapper**（`time::Date` 之上）：它是领域概念而非库概念。提供 `parse`（ISO）、`midnight_instant`、`to_date`、`From<Date>`、`Display`。**不提供 instant→TradingDate 的自动推导**：+08 日历日期 ≠ 交易日期（夜盘归属次一交易日，见 §4 夜盘一节），此类推导需要交易日历与品种时段表，由调用方行情源给出交易日。将来若换库，只换内部一行，`*_on(TradingDate)` 签名不变。
+- **Instant 直接用库类型** `OffsetDateTime`，从 crate root re-export（连同 `Date` 作为日历算术的逃生口），不造 wrapper。**代价须明确接受**：`time` 由此成为 1.0 的公开依赖，而 `time` 自身仍是 0.3.x；若将来 `time` 发布不兼容的 0.4/1.0，跟进即是 future-meta 的破坏性升级（2.0）。在 `time` 稳定之前不跟进其不兼容大版本。
+- **TradingDate 做薄 wrapper**（`time::Date` 之上）：它是领域概念而非库概念。提供 `parse`（ISO）、`midnight_instant`、`to_date`、`From<Date>`、`Display`。**不提供 instant→TradingDate 的自动推导**：+08 日历日期 ≠ 交易日期（夜盘归属次一交易日，见 §4 夜盘一节），此类推导需要交易日历与品种时段表，由调用方行情源给出交易日。wrapper 只保证 `*_on(TradingDate)` 签名在换库时不变；瞬时类签名直接暴露 `OffsetDateTime`，不享受该隔离。
 - `parse_instant(&str) -> Result<OffsetDateTime>` 是唯一公开的字符串→时刻转换函数。
 
 ### Symbol 类型
@@ -88,7 +96,7 @@ pub enum FeeSpec {             // 非法 kind/value 组合不可表示
 ```rust
 pub enum Symbol {
     Contract(ContractSymbol), MainContinuous(MainContinuousSymbol),
-    Index(IndexSymbol), Option(OptionSymbol), Spread(SpreadSymbol), Unsupported(String),
+    Index(IndexSymbol), OptionContract(OptionSymbol), Spread(SpreadSymbol), Unsupported(String),
 }
 pub struct ContractSymbol(String);                       // 已校验具体合约，Deref<str>
 pub struct ProductSymbol { exchange: Exchange, code: String }  // 如 SHFE.cu
@@ -96,16 +104,18 @@ pub enum Exchange { SHFE, INE, DCE, CZCE, GFEX, CFFEX }
 pub struct ContractId(u32);
 ```
 
-`resolve` 只接受具体合约，`KQ.m@…`/`KQ.i@…` 在编译期传不进来，不再靠运行时报错。删除自由函数 `normalize_futures_symbol` 与 `derive_underlying_symbol`：统一为 `Symbol::parse` 与 `symbol.product()`。daemon 约 17 处 `derive_underlying_symbol` 调用点机械迁移。`Exchange` 标 `#[non_exhaustive]`（未知交易所走解析错误）。各所合约格式校验（CZCE 老式三位月份、DCE 月均价 F 后缀、GFEX 等）整体迁移现行 `symbol.rs` 的规则与测试向量，不重新设计规则：公开 `parse_instant` 之外，symbol 解析的合法性矩阵以现有测试为规范。
+变体不叫 `Option`，避免 `use Symbol::*` 遮蔽 `std::option::Option`。`resolve` 为便利接受字符串，内部 `Symbol::parse` 后只放行 `Symbol::Contract`；`KQ.m@…`/`KQ.i@…` 等非具体合约在**运行时**以 `NotConcreteContract(Symbol)` 明确拒绝（类型化错误，不再是字符串）。需要编译期保证的调用方使用 `resolve_symbol(&ContractSymbol)`：`ContractSymbol` 只能经解析得到，持有即代表已校验的具体合约。删除自由函数 `normalize_futures_symbol` 与 `derive_underlying_symbol`：统一为 `Symbol::parse` 与 `symbol.product()`。daemon 约 17 处 `derive_underlying_symbol` 调用点机械迁移。`Exchange` 标 `#[non_exhaustive]`（未知交易所走解析错误）。各所合约格式校验（CZCE 老式三位月份、DCE 月均价 F 后缀、GFEX 等）整体迁移现行 `symbol.rs` 的规则与测试向量，不重新设计规则：公开 `parse_instant` 之外，symbol 解析的合法性矩阵以现有测试为规范。
 
 ## 4. 查询 API（扁平化，删除投影重复）
 
 ```rust
 impl FutureMeta {
     pub fn resolve(&self, symbol: impl AsRef<str>) -> Result<ContractHandle, FutureMetaError>;
+    pub fn resolve_symbol(&self, symbol: &ContractSymbol) -> Result<ContractHandle, FutureMetaError>;
     pub fn contract(&self, handle: ContractHandle) -> Result<&Contract, FutureMetaError>;
     pub fn contracts(&self) -> &[Contract];
     pub fn history_start(&self) -> TradingDate;
+    pub fn history_start_instant(&self) -> OffsetDateTime;
 
     pub fn fee_on(&self, handle: ContractHandle, date: TradingDate) -> Result<&ContractFee, FutureMetaError>;
     pub fn fee_on_by_symbol(&self, symbol: impl AsRef<str>, date: TradingDate) -> Result<&ContractFee, FutureMetaError>;
@@ -134,9 +144,13 @@ impl FutureMeta {
 
 | 方法 | 粒度 | 语义 |
 | --- | --- | --- |
-| `fee_on` | 交易日（本质） | 按版本 `trading_date` 区间查找（区间由相邻版本的 `trading_date` 界定） |
+| `fee_on` | 交易日（本质） | `trading_date ≤ date < trading_date_to`（`None` 为开放） |
 | `spec_at` | 瞬时（本质） | `effective_from ≤ instant < effective_to`（OffsetDateTime 比较） |
-| `spec_on` | 交易日 | 按版本 `trading_date` 区间查找；与 `spec_at` 的差别仅在变更当日的盘中时段 |
+| `spec_on` | 交易日 | `trading_date ≤ date < trading_date_to`；与 `spec_at` 的差别仅在变更当日的盘中时段 |
+| `prepare_fees` | 交易日 | `fee_on(date)` 的费率 × `spec_on(date)` 的 lot_size |
+| 游标 | 瞬时 | fee 与 spec 均按 `effective_from` 定位，金额系数由二者共同决定 |
+
+**历史下界**：日期查询与 `history_start` 比较；瞬时查询（`spec_at`、游标）与 `history_start_instant` 比较。后者是 `history_start` 的上一交易日 21:00，由 daemon 写入 archive——若用 `history_start` 当日午夜比较，首个交易日前一晚的合法夜盘 tick 会被误判为 `BeforeHistory`，重新引入本设计要消除的夜盘错位。
 
 查询参数粒度与数据粒度对齐，不强行统一：fee 是按日发布的结算参数，公开面只有日期入口；spec 官方生效带时刻，保留日期与时刻两个入口；游标是 tick 流，用时刻/nanos。把所有查询都改成时刻会给日频用户引入“选哪个时刻”的新错误空间（午夜、21:00、正午语义各不相同），存储层统一为时刻不等于查询层也要统一。
 
@@ -144,11 +158,11 @@ impl FutureMeta {
 
 夜盘归属**下一个交易日**：交易日 D 的完整时段为 D−1 日历日晚间夜盘、D 日历日凌晨至 15:00 的日盘；周五夜盘归属周一，长假前夜盘归属节后首个交易日。现行代码按 +08 日历日期推导（`exchange_date`）会在 21:00–23:59 段错位一天，游标的午夜边界校验会直接拒绝合法的夜盘 tick。处理规则：
 
-- **变更点双存，生产端定时刻**：fee/spec 版本同时保存 `trading_date` 与 `effective_from`。fee 的 `effective_from` 由 daemon 在生产时按**上一交易日 21:00**写入；spec 有官方生效时刻时用官方时刻，无官方时刻（规则合成）时同样用上一交易日 21:00（现行 daemon spec 默认边界是合成午夜，夜盘时段 `spec_at` 会错位，必须同步改）。“上一交易日”在归并循环中可得：增量区间内取前一快照的交易日，区间首日取检查点 `previous_through`（本身即上一交易日）；合约首个版本落在历史起点之前时，该边界只需早于全部可查 tick，前一自然日 21:00 等同可用。长假情形下上一交易日 21:00 仍落在“上一交易日收盘后至本交易日夜盘开始前”的无交易间隙内（实际夜盘开始更晚也无碍，间隙内任何边界对真实 tick 等价）。无夜盘品种同理成立。SDK 内不做 instant→交易日推导，不硬编码夜盘时段表（存在性、收盘时刻、历史变更都不可靠）。
-- **查询各用其键**：`fee_on`/`spec_on` 按 `trading_date`；`spec_at` 按 `effective_from`；游标以 `effective_from` 为切换边界、仅以单调性与交易日变化（调用方传入）触发重建，不再用午夜边界校验。tick 的交易日以行情源给出的 `trading_day` 为准。
-- daemon 现有两处合成午夜边界（`archive_update.rs` 的 fee/spec `valid_from` 生成）改为上述规则；SDK 侧删除 `exchange_date` 的一切索引期推导，`valid_from_date` 一律改由存储字段直接提供。
+- **变更点双存，生产端定时刻**：fee/spec 版本同时保存交易日区间与时刻区间。fee 的 `effective_from` 由 daemon 在生产时按**上一交易日 21:00**写入；spec 有官方生效时刻时用官方时刻，无官方时刻（规则合成）时同样用上一交易日 21:00（现行 daemon spec 默认边界是合成午夜，夜盘时段 `spec_at` 会错位，必须同步改）。日更中“上一交易日”在归并循环中可得：增量区间内取前一快照的交易日，区间首日取检查点 `previous_through`（本身即上一交易日）。**历史版本在迁移桥接中一次性转码**，所需交易日历见 §10 第 0 步；转码不得以“前一自然日 21:00”代替——变更点落在周一时边界会变成周日 21:00，周五夜盘 tick 将命中旧版本。合约首个版本落在历史起点之前时，其 `effective_from` 只需不晚于 `history_start_instant`。长假情形下上一交易日 21:00 仍落在“上一交易日收盘后至本交易日夜盘开始前”的无交易间隙内（实际夜盘开始更晚也无碍，间隙内任何边界对真实 tick 等价）。无夜盘品种同理成立。SDK 内不做 instant→交易日推导，不硬编码夜盘时段表（存在性、收盘时刻、历史变更都不可靠）。
+- **查询各用其键**：`fee_on`/`spec_on` 按交易日区间；`spec_at` 按时刻区间；游标以 fee 与 spec 的 `effective_from` 为切换边界，只校验单调性，不接收交易日参数、不做午夜边界校验。tick 的交易日以行情源给出的 `trading_day` 为准，只在调用方自身需要日频查询时使用。
+- daemon 现有合成午夜边界（`archive_update.rs` 的 fee/spec `valid_from` 生成）改为上述规则，关闭旧版本时同步写 `trading_date_to` 与 `effective_to`；SDK 侧删除 `exchange_date` 的一切索引期推导，交易日区间一律改由存储字段直接提供。
 
-验收场景：周五 21:30、周六 01:00 命中周一版本；周二 01:00 命中周二版本、21:30 命中周三版本；长假前夜盘命中节后首个交易日版本；无夜盘品种次日 09:00 命中当日版本；游标在 21:00 而非午夜切换且不拒绝跨午夜 tick。
+验收场景：周五 21:30、周六 01:00 命中周一版本；周二 01:00 命中周二版本、21:30 命中周三版本；长假前夜盘命中节后首个交易日版本；无夜盘品种次日 09:00 命中当日版本；游标在 21:00 而非午夜切换且不拒绝跨午夜 tick；首个交易日前一晚夜盘 tick 不报 `BeforeHistory`；到期合约在到期日次日的 `fee_on`/`spec_on` 返回 `NoVersionAt`；仅 spec 变更（fee 不变）时游标在 spec `effective_from` 切换金额。
 
 `fees_on` 语义沿用现行 `underlying_fees_*`：排除 `TradingStatus::NotTrading`、保留 `Unknown`；某品种集合包含普通合约与该品种月均价_F 合约（如 `DCE.l` 含 `lxxxxF`）。
 
@@ -167,13 +181,13 @@ impl FeeCursors<'_> {
 }
 ```
 
-状态机：`advance_*` 在 `at < next_change` 时只做单调性校验后返回当前槽位；越过边界时对全部槽位按 `effective_from` 二分定位当前版本并重建系数（各合约版本生效日不同，按槽位逐个定位，不存在全局“交易日”概念）。`next_change` 为所有槽位下一次 `effective_from` 的最小值；全部槽位均无下一版本时返回 `None`（热循环只查单调性）。删除现行 `current_trading_date()`：tick 的交易日由行情源提供，游标不再持有全局交易日概念。删除 `(Date, i64)` 双参的 `advance_to` / `advance_and_get`（双参数必须自洽是冗余状态）。`PreparedFee` 保持私有字段 + 四个 amount 方法（场景 B 的真实热路径）；`fee_on` 可正常返回但 `prepare_fees` 拒绝编译的规则（如 `FeeSpec::Unknown` 腿）以 `UnsupportedFeeRule` 报错，该不对称性在文档中明示。
+状态机：`advance_*` 在 `at < next_change` 时只做单调性校验后返回当前槽位；越过边界时对全部槽位分别按 fee 与 spec 的 `effective_from` 二分定位当前版本并重建系数（`PreparedFee` 已乘入 lot_size，故 spec 变更同样改变金额；各合约版本生效时刻不同，按槽位逐个定位，不存在全局“交易日”概念）。`next_change` 为所有槽位下一次 fee `effective_from`、下一次 spec `effective_from` 以及当前版本 `effective_to`（到期截止）中的最小值；越过某槽位的 `effective_to` 且无后续版本时，该槽位的 `current`/`advance_and_get_*` 返回 `NoVersionAt`，其余槽位不受影响；全部槽位均无下一边界时返回 `None`（热循环只查单调性）。游标构造与推进对 `at < history_start_instant` 报 `BeforeHistory`。删除现行 `current_trading_date()`：tick 的交易日由行情源提供，游标不再持有全局交易日概念。删除 `(Date, i64)` 双参的 `advance_to` / `advance_and_get`（双参数必须自洽是冗余状态）。`PreparedFee` 保持私有字段 + 四个 amount 方法（场景 B 的真实热路径）；`fee_on` 可正常返回但 `prepare_fees` 拒绝编译的规则（如 `FeeSpec::Unknown` 腿）以 `UnsupportedFeeRule` 报错，该不对称性在文档中明示。
 
 ## 5. 同步 API 与下载
 
 - crate **不再有任何 `async fn`，不依赖 tokio**。`from_archive` / `from_encoded_bytes` / `from_encoded_file` 全部同步且无条件可用（std::fs）。
 - download 改用 **`ureq` 同步 blocking** 客户端（ETag 条件请求足够），删掉 reqwest/tokio。保留唯一 feature `download`（TLS 依赖栈对纯离线用户是负担），开启后接口仍全同步。async 用户用 `tokio::task::spawn_blocking` 包一层，文档给出示例。**实施前先验证 ureq 的三项**：GitHub Release 资产的 302 跳转与默认重定向次数、rustls 证书源、是否支持 `HTTPS_PROXY` 环境变量（现行 reqwest 支持）；任一不满足则退回 `reqwest::blocking`（公开 API 不变，仅依赖变重），不因单项不合而改接口形态。
-- 入口只剩两个：自由函数 `load(config) -> Result<FutureMeta>`（一次性）与长驻 `Client`（`load` / `snapshot() -> FutureMeta` / `refresh(&self) -> bool`，内部 `RwLock` 快照，`Arc<Client>` 可共享；`refresh` 内部以 Mutex 串行化，防并发重复下载）。删除 `load_or_fetch`、`load_file`（async）、`DownloadClient::meta()`（被 `snapshot()` 取代）。
+- 入口只剩两个：自由函数 `load(config) -> Result<FutureMeta>`（一次性）与长驻 `Client`（`load` / `snapshot() -> FutureMeta` / `refresh(&self) -> Result<bool, FutureMetaError>`，内部 `RwLock` 快照，`Arc<Client>` 可共享；`refresh` 内部以 Mutex 串行化，防并发重复下载）。`refresh` 返回 `Ok(true)` 表示已切换新快照、`Ok(false)` 表示无变化；网络、校验和解码失败返回 `Err` 且保留旧快照，不吞错误。删除 `load_or_fetch`、`load_file`（async）、`DownloadClient::meta()`（被 `snapshot()` 取代）。
 - `DownloadConfig`：`#[non_exhaustive]` + builder 方法（`manifest_url()` / `cache_dir()` / `timeout()`）；`Default` 读 `FUTURE_META_CACHE_DIR` 的行为写入文档。
 
 ## 6. 错误类型
@@ -184,6 +198,7 @@ impl FeeCursors<'_> {
 #[non_exhaustive]
 pub enum FutureMetaError {
     ParseSymbol(ParseSymbolError),                    // Empty / UnknownExchange / Malformed
+    NotConcreteContract(Symbol),                      // resolve 收到 KQ.m@/KQ.i@/期权/价差等
     UnknownContract(ContractSymbol),
     InvalidHandle,
     InvalidFeeSlot(usize),
@@ -193,13 +208,15 @@ pub enum FutureMetaError {
     UnsupportedFeeRule { contract: ContractId, reason: String },
     InvalidArchive(String),                           // 领域校验（encode/from_archive 边界）
     CorruptArchive(#[source] Box<dyn Error + Send + Sync>),
-    #[cfg(feature = "download")] Download(#[source] ureq::Error),
+    InvalidManifest(#[source] Box<dyn Error + Send + Sync>),   // JSON 解析或字段校验失败
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
+    ChecksumMismatch { expected: String, actual: String },
+    #[cfg(feature = "download")] Download(#[source] Box<dyn Error + Send + Sync>),
     Io(#[from] std::io::Error),
-    Json(#[from] serde_json::Error),
 }
 ```
 
-删除 `AsOfError` 别名，错误只有一个名字。
+删除 `AsOfError` 别名，错误只有一个名字。第三方错误类型（`ureq`/`reqwest`、`serde_json`）一律装箱为 `#[source]`，不进入公开类型签名：保证 §5 的 `reqwest::blocking` 回退与后续依赖升级不构成 SemVer 破坏。调用方如需具体类型可 `downcast_ref`，但该类型不属于稳定契约。
 
 ## 7. `Contract.lot_size/tick_size` 删除（采纳激进项）
 
@@ -208,7 +225,7 @@ pub enum FutureMetaError {
 ## 8. Python 绑定
 
 - 删除全局 tokio runtime（同步化后不再需要）；
-- 日期返回真正的 `datetime.date` 对象（`listing_date`、`trading_date` 等），时刻返回 `datetime.datetime`（`effective_from` 等；现 `valid_from` 字符串属性拆为此二者，迁移清单列入 PR 描述），保留字符串入口参数在绑定内解析；查询参数同时接受 `date` 与 `datetime`，绑定内按类型分发到日期/时刻查询。**naive `datetime` 按 Asia/Shanghai 墙上时间解释**（与 +08 固定偏移一致），aware `datetime` 按其自身偏移换算；tz 解释不一致是 Python 侧最常见的误用，必须在 pyi docstring 写死；
+- 日期返回真正的 `datetime.date` 对象（`listing_date`、`trading_date` 等），时刻返回 `datetime.datetime`（`effective_from` 等；现 `valid_from` 字符串属性拆为此二者，迁移清单列入 PR 描述），保留字符串入口参数在绑定内解析；查询参数同时接受 `date` 与 `datetime`，绑定内按类型分发到日期/时刻查询。**分发须先判 `datetime` 再判 `date`**（Python 中 `datetime` 是 `date` 的子类，反序会把时刻静默截断为日历日期）。仅有日期语义的入口（`fee_on`、`fees_on`、`prepare_fees`）收到 `datetime` 时抛 `TypeError`，提示传入行情源的交易日；不得取其 `.date()`（夜盘时段会错位一天）。spec 查询按类型分发到 `spec_on`/`spec_at`。**naive `datetime` 按 Asia/Shanghai 墙上时间解释**（与 +08 固定偏移一致），aware `datetime` 按其自身偏移换算；tz 解释不一致是 Python 侧最常见的误用，必须在 pyi docstring 写死；
 - Rust 侧 `FeeKind` 已被 `FeeSpec` 枚举吸收、不再是公开类型；Python 侧 `FeeSpec.kind` 由变体名派生为字符串 enum，`TradingStatus` 改为 Python enum；
 - 删除 `TradingDayMeta`/`PreparedFeeBook` 镜像，pyi 目标从约 105 个定义缩减到实际场景集（一次性查询、游标、Client refresh、symbol 解析）；
 - `test_python_bindings.py` 按场景重写，不再逐方法镜像。
@@ -219,15 +236,17 @@ pub enum FutureMetaError {
 
 ## 10. 迁移与验收
 
-0. 迁移桥接（首版专属）：daemon 内保留 schema 4 仅解码路径，把当前已发布基线转码为 schema 5 发布（同步改 `scripts/data_branch.py` 的 manifest schema 断言为 5）；该内部解码路径在首个 schema 5 基线发布后的后续版本删除；
+0. 迁移桥接（首版专属）：daemon 内保留 schema 4 仅解码路径，把当前已发布基线转码为 schema 5 发布（同步改 `scripts/data_branch.py` 的 manifest schema 断言为 5）；该内部解码路径在首个 schema 5 基线发布后的后续版本删除。**转码所需交易日历**：现有版本边界均为合成午夜，换算为“上一交易日 21:00”必须知道 `history_start` 至今每个变更点的上一交易日，而 archive 只在业务变化时追加版本、`config/update-calendar.json` 只覆盖 2026。为此新增经审阅的小配置 `config/trading-days.json`（`history_start` 前一交易日至当前 `checked_through` 的完整交易日列表，约数千行）：在本地由完整逐日观测记录导出，并与各所官方休市安排交叉核对后提交，性质同 `config/official-rules.json`（不引入线上 SQLite）。转码规则：午夜边界 `D 00:00` → `trading_date = D`、`effective_from = prev_trading_day(D) 21:00`；官方非午夜 spec 时刻保持原时刻，`trading_date` 取日历日若时刻不晚于当日日盘收盘、否则取下一交易日，此类条目逐条列入转码报告；到期截止 `after_expiry` 生成 `trading_date_to = 到期日次日`；`history_start_instant = prev_trading_day(history_start) 21:00`。任一边界日期不在交易日历中、或缺少上一交易日即整轮失败。转码不得新增/删除/合并版本（版本数、contract_id 一一对应），仅允许边界字段换算、`FeeSpec` 规范化与已知单位 `raw_text` 丢弃；交易日历 SHA 写入 `source_versions`。此后日更仍用批次 `previous_through`/`trading_days` 定上一交易日，并把新交易日追加校验（不要求每日提交该配置）。
 1. crate：领域类型 → wire v5 单路径 → 查询扁平化 → 同步下载（ureq，先验证重定向/证书/代理，不行退 reqwest::blocking）；
-2. daemon：`load_archive` 边界解析文本日期/JSON（`FeeSpec` 新枚举形状，存量 SQLite JSON 需一次性迁移或重建）、导出改用 `FeeArchive::encode()`、约 17 处 `derive_underlying_symbol` 迁移、两处合成午夜边界改为上一交易日 21:00 的 `effective_from`（依据采集交易日列表定上一交易日）；
+2. daemon：`load_archive` 边界解析文本日期/JSON（`FeeSpec` 新枚举形状，存量 SQLite JSON 需一次性迁移或重建）、导出改用 `FeeArchive::encode()`、约 17 处 `derive_underlying_symbol` 迁移、两处合成午夜边界改为上一交易日 21:00 的 `effective_from`（依据采集交易日列表定上一交易日）、关闭版本时同步写 `trading_date_to`、导出 `history_start_instant`；
 3. py 绑定按 §8 适配；
-4. 测试：旧 fixture 字节解码等价性（离线验证后删除 fixture)、新编码 roundtrip、fee/spec 语义表逐行用例、游标跨日与单调性、Client refresh 句柄语义、Python 场景测试，以及夜盘验收场景（周五 21:30/周六 01:00 归周一版本、长假前夜盘归节后首个交易日、无夜盘品种次日 09:00 归当日、游标在 21:00 切换且不拒绝跨午夜 tick）；
-5. README 与 `docs/client-api.md` 按新 API 重写，发版说明点名“须升级 SDK 一次读 schema 5”。
+4. 测试：旧 fixture 字节解码等价性（离线验证后删除 fixture)、新编码 roundtrip、fee/spec 语义表逐行用例、游标跨日与单调性、Client refresh 句柄语义、Python 场景测试，以及夜盘验收场景（周五 21:30/周六 01:00 归周一版本、长假前夜盘归节后首个交易日、无夜盘品种次日 09:00 归当日、游标在 21:00 切换且不拒绝跨午夜 tick）、到期截止、仅 spec 变更时游标切换、首日前夜盘不报 `BeforeHistory`、`FeeSpec` 零值规范化与转码版本数一一对应；
+5. README、`docs/client-api.md`、`docs/archive-format.md`、`docs/deployment.md`、`docs/releasing.md` 与 `AGENTS.md`（“wire schema 保持 4”“当前 0.x 阶段”等条款）按新 API 与版本策略重写；发版说明点名“须升级 SDK 一次读 schema 5”并写明“先发 SDK、后切数据”的时序。
 
 ## 11. 风险
 
 - ureq 是新依赖（换来删除 tokio+reqwest，依赖树净变小），其重定向/证书/代理行为须实施前实测，不合要求时以 `reqwest::blocking` 替代（接口不变）；同步调用在 async 上下文必须 `spawn_blocking`，属文档责任；
 - 无外部用户遥测：删除项依据仓库内四类场景原型，crates.io 下游用户若存在需在 1.0 发布说明中逐项给出迁移写法（§4 每项均有等价替代）；
-- daemon 存量 SQLite 中 `FeeSpec` JSON 是唯一的落盘格式迁移点，旧库不可直接读。
+- daemon 存量 SQLite 中 `FeeSpec` JSON 是唯一的落盘格式迁移点，旧库不可直接读；
+- 历史转码的正确性完全取决于 `config/trading-days.json`：漏收或多收一个交易日会使对应变更点的夜盘归属错位，必须与官方休市安排交叉核对，并在转码报告中抽样比对周一与节后首日的变更点；
+- `time` 0.3 成为 1.0 的公开依赖（见 §3），其不兼容大版本只能随 future-meta 2.0 跟进。
