@@ -1,11 +1,10 @@
 //! Import retained INE daily parameters paired with reviewed close-today rules.
 
 use crate::db;
-use crate::model::{AllowedRow, ContractStaticMetadata};
+use crate::model::{AllowedRow, ContractStaticMetadata, derive_product_symbol};
 use crate::official::validate_official_canonical_url;
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-use future_meta::symbol::derive_underlying_symbol;
+use future_meta::{FeeSpec, TradingStatus};
 use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -295,7 +294,7 @@ fn materialize_rows(
             }
             existing
         } else {
-            let product = derive_underlying_symbol(&first.symbol)?;
+            let product = derive_product_symbol(&first.symbol)?;
             let official_candidates =
                 official_product_metadata_at(connection, &product, &first.valid_from)?;
             let candidates = if official_candidates.is_empty() {
@@ -412,25 +411,14 @@ fn parse_general_fee(ratio: f64, unit: f64) -> Result<FeeSpec> {
         bail!("INE general fee cannot contain both ratio and unit");
     }
     if ratio > 0.0 {
-        let value = ratio * 10.0;
-        return Ok(FeeSpec {
-            kind: FeeKind::TurnoverRatePerTenThousand,
-            value: Some(value),
-            raw_text: Some(format!("TRADEFEERATIO={ratio}")),
-        });
+        return FeeSpec::turnover_rate_per_ten_thousand(ratio * 10.0)
+            .ok_or_else(|| anyhow!("invalid INE TRADEFEERATIO={ratio}"));
     }
     if unit > 0.0 {
-        return Ok(FeeSpec {
-            kind: FeeKind::CnyPerLot,
-            value: Some(unit),
-            raw_text: Some(format!("TRADEFEEUNIT={unit}")),
-        });
+        return FeeSpec::cny_per_lot(unit)
+            .ok_or_else(|| anyhow!("invalid INE TRADEFEEUNIT={unit}"));
     }
-    Ok(FeeSpec {
-        kind: FeeKind::Zero,
-        value: Some(0.0),
-        raw_text: Some("TRADEFEERATIO=0;TRADEFEEUNIT=0".to_owned()),
-    })
+    Ok(FeeSpec::zero())
 }
 
 fn parse_close_today_fee(row: &CloseTodayRuleRow) -> Result<CloseTodayFee> {
@@ -445,26 +433,20 @@ fn parse_close_today_fee(row: &CloseTodayRuleRow) -> Result<CloseTodayFee> {
             if row.close_today_value.is_some_and(|value| value != 0.0) {
                 bail!("INE zero close-today rule has a non-zero value");
             }
-            Ok(CloseTodayFee::Explicit(FeeSpec {
-                kind: FeeKind::Zero,
-                value: Some(0.0),
-                raw_text: Some("reviewed official close-today zero".to_owned()),
-            }))
+            Ok(CloseTodayFee::Explicit(FeeSpec::zero()))
         }
         "CnyPerLot" | "TurnoverRatePerTenThousand" => {
             let value = row
                 .close_today_value
                 .filter(|value| value.is_finite() && *value > 0.0)
                 .ok_or_else(|| anyhow!("INE explicit close-today rule needs a positive value"))?;
-            Ok(CloseTodayFee::Explicit(FeeSpec {
-                kind: if row.close_today_kind == "CnyPerLot" {
-                    FeeKind::CnyPerLot
-                } else {
-                    FeeKind::TurnoverRatePerTenThousand
-                },
-                value: Some(value),
-                raw_text: Some("reviewed official close-today rule".to_owned()),
-            }))
+            let spec = if row.close_today_kind == "CnyPerLot" {
+                FeeSpec::cny_per_lot(value)
+            } else {
+                FeeSpec::turnover_rate_per_ten_thousand(value)
+            }
+            .ok_or_else(|| anyhow!("invalid INE close-today fee {value}"))?;
+            Ok(CloseTodayFee::Explicit(spec))
         }
         other => bail!("unknown INE close-today rule kind {other}"),
     }

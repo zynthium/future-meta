@@ -14,134 +14,18 @@ BRANCH = "data"
 MANIFEST_URL = (
     "https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json"
 )
-EXCEPTION_KEY_PATTERN = re.compile(
+EXCEPTION_KEY_RE = re.compile(
     r"^(CFFEX|CZCE|DCE|GFEX|INE|SHFE)\.[A-Za-z0-9]+@(\d{4}-\d{2}-\d{2})$"
 )
-
-
-def iso_date(value):
-    if not isinstance(value, str):
-        raise ValueError(f"Expected date string, got {value!r}")
-    if len(value) == 8 and value.isdigit():
-        return datetime.strptime(value, "%Y%m%d").date().isoformat()
-    parsed = date.fromisoformat(value)
-    if parsed.isoformat() != value:
-        raise ValueError(f"Expected YYYY-MM-DD date string, got {value!r}")
-    return value
-
-
-def validate_exception_key(key):
-    if not isinstance(key, str):
-        raise ValueError(f"Invalid schema 2 exception key: {key!r}")
-    match = EXCEPTION_KEY_PATTERN.fullmatch(key)
-    if match is None:
-        raise ValueError(f"Invalid schema 2 exception key: {key!r}")
-    day_str = match.group(2)
-    try:
-        parsed = date.fromisoformat(day_str)
-    except ValueError as exc:
-        raise ValueError(f"Invalid schema 2 exception key: {key!r}") from exc
-    if parsed.isoformat() != day_str:
-        raise ValueError(f"Invalid schema 2 exception key: {key!r}")
-    return key
-
-
-def exception_key(symbol, listing_date):
-    if not isinstance(symbol, str):
-        raise ValueError(f"Invalid symbol for exception key: {symbol!r}")
-    return validate_exception_key(f"{symbol}@{iso_date(listing_date)}")
-
-
-def validate_exceptions_schema2(exceptions):
-    if not isinstance(exceptions, dict):
-        raise ValueError("Invalid schema 2 exceptions container")
-    assumptions = exceptions.get("assumptions")
-    if assumptions is not None and not isinstance(assumptions, dict):
-        raise ValueError("Invalid schema 2 assumptions map")
-    assumed_expiry = exceptions.get("assumed_expiry")
-    if assumed_expiry is not None:
-        if not isinstance(assumed_expiry, dict):
-            raise ValueError("Invalid schema 2 assumed_expiry map")
-        for key, assumption_key in assumed_expiry.items():
-            validate_exception_key(key)
-            if not isinstance(assumption_key, str) or not assumption_key.strip():
-                raise ValueError(f"Invalid assumption reference for {key!r}")
-            if isinstance(assumptions, dict) and assumption_key not in assumptions:
-                raise ValueError(
-                    f"Missing assumption definition {assumption_key!r} for {key!r}"
-                )
-    without_observations = exceptions.get("without_observations")
-    if without_observations is not None:
-        if not isinstance(without_observations, list):
-            raise ValueError("Invalid schema 2 without_observations list")
-        seen = set()
-        for key in without_observations:
-            validate_exception_key(key)
-            if key in seen:
-                raise ValueError(
-                    f"Duplicate schema 2 without_observations key: {key!r}"
-                )
-            seen.add(key)
-
-
-def upgrade_state_to_schema2(state, archive):
-    if state.get("schema") != 1:
-        raise ValueError("Can only upgrade update-state.json from schema 1")
-    by_symbol = {}
-    for contract in archive.get("contracts") or []:
-        by_symbol.setdefault(contract["symbol"], []).append(contract)
-
-    def resolve(raw_symbol):
-        if not isinstance(raw_symbol, str) or "@" in raw_symbol:
-            raise ValueError(
-                f"Expected bare symbol in schema 1 exceptions: {raw_symbol!r}"
-            )
-        matches = by_symbol.get(raw_symbol, [])
-        if len(matches) != 1:
-            raise ValueError(
-                f"Cannot uniquely resolve contract identity for {raw_symbol!r} (matches={len(matches)})"
-            )
-        return exception_key(raw_symbol, matches[0].get("listing_date"))
-
-    upgraded = copy.deepcopy(state)
-    upgraded["schema"] = 2
-    if upgraded.get("exceptions") is None:
-        upgraded["exceptions"] = {}
-    exceptions = upgraded["exceptions"]
-    if not isinstance(exceptions, dict):
-        raise ValueError("Invalid schema 1 exceptions container")
-
-    if "assumed_expiry" in exceptions and exceptions["assumed_expiry"] is not None:
-        old_assumed = exceptions["assumed_expiry"]
-        if not isinstance(old_assumed, dict):
-            raise ValueError("Invalid schema 1 assumed_expiry map")
-        new_assumed = {}
-        for sym, assumption_key in old_assumed.items():
-            upgraded_key = resolve(sym)
-            if upgraded_key in new_assumed:
-                raise ValueError(
-                    f"Duplicate upgraded assumed_expiry key: {upgraded_key!r}"
-                )
-            new_assumed[upgraded_key] = assumption_key
-        exceptions["assumed_expiry"] = {
-            k: new_assumed[k] for k in sorted(new_assumed)
-        }
-
-    if (
-        "without_observations" in exceptions
-        and exceptions["without_observations"] is not None
-    ):
-        old_without = exceptions["without_observations"]
-        if not isinstance(old_without, list) or len(old_without) != len(
-            set(old_without)
-        ):
-            raise ValueError("Invalid schema 1 without_observations list")
-        exceptions["without_observations"] = sorted(
-            resolve(sym) for sym in old_without
-        )
-
-    validate_exceptions_schema2(exceptions)
-    return upgraded
+CUTOVER_PRESERVED_STATE_FIELDS = (
+    "schema",
+    "last_attempt",
+    "last_success_at",
+    "checked_through",
+    "exceptions",
+    "source_versions",
+    "transport_health",
+)
 
 
 def api(repository, endpoint, method="GET", body=None):
@@ -160,52 +44,216 @@ def api(repository, endpoint, method="GET", body=None):
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
-def validate(manifest, state):
-    if state.get("schema") not in (1, 2) or manifest.get("schema_version") != 4:
+def _validate_exception_key(key):
+    if not isinstance(key, str):
+        raise ValueError("Exception identity key must be a string")
+    match = EXCEPTION_KEY_RE.fullmatch(key)
+    if not match:
+        raise ValueError(f"Invalid exception identity key: {key!r}")
+    date.fromisoformat(match.group(2))
+
+
+def _validate_exceptions(state):
+    exceptions = state.get("exceptions")
+    if not isinstance(exceptions, dict):
+        raise ValueError("Invalid exceptions payload")
+    assumptions = exceptions.get("assumptions")
+    if not isinstance(assumptions, dict):
+        raise ValueError("Invalid exception assumptions map")
+    assumed_expiry = exceptions.get("assumed_expiry")
+    if not isinstance(assumed_expiry, dict):
+        raise ValueError("Invalid assumed_expiry map")
+    for key, assumption_key in assumed_expiry.items():
+        _validate_exception_key(key)
+        if not isinstance(assumption_key, str) or assumption_key not in assumptions:
+            raise ValueError(f"Missing assumption reference for {key}")
+    without_obs = exceptions.get("without_observations")
+    if not isinstance(without_obs, list):
+        raise ValueError("Invalid without_observations list")
+    for key in without_obs:
+        _validate_exception_key(key)
+    if without_obs != sorted(set(without_obs)):
+        raise ValueError("without_observations must be sorted and unique")
+
+
+def _validate_manifest_date(raw, field):
+    if not isinstance(raw, str) or not raw.endswith("T00:00:00+08:00"):
+        raise ValueError(f"Manifest {field} must use YYYY-MM-DDT00:00:00+08:00 format")
+    date.fromisoformat(raw[:10])
+    return raw[:10]
+
+
+def _validate_shared(manifest, state, *, schema_version, state_schema):
+    if state.get("schema") != state_schema or manifest.get("schema_version") != schema_version:
         raise ValueError("Unsupported publication schema")
     if (
-        not re.fullmatch(r"[a-f0-9]{64}", manifest["sha256"])
-        or manifest["sha256"] != state["archive_sha256"]
+        not re.fullmatch(r"[a-f0-9]{64}", str(manifest.get("sha256", "")))
+        or manifest["sha256"] != state.get("archive_sha256")
     ):
         raise ValueError("Manifest/checkpoint SHA mismatch")
     if (
-        manifest["artifact"] != "latest.fmeta.zst"
-        or not isinstance(manifest["size"], int)
+        manifest.get("artifact") != "latest.fmeta.zst"
+        or type(manifest.get("size")) is not int
         or manifest["size"] <= 0
     ):
         raise ValueError("Invalid client artifact metadata")
-    checkpoints = state["checked_through"]
-    if set(checkpoints) != set(EXCHANGES) or len(set(checkpoints.values())) != 1:
+    generated = datetime.fromisoformat(str(manifest.get("generated_at", "")))
+    if generated.tzinfo is None:
+        raise ValueError("Manifest generation time requires a timezone")
+    start_day = _validate_manifest_date(manifest.get("history_start"), "history_start")
+    end_day = _validate_manifest_date(manifest.get("history_end"), "history_end")
+    if start_day > end_day:
+        raise ValueError("Invalid manifest history range")
+    checkpoints = state.get("checked_through")
+    if (
+        not isinstance(checkpoints, dict)
+        or set(checkpoints) != set(EXCHANGES)
+        or len(set(checkpoints.values())) != 1
+    ):
         raise ValueError("Six-exchange checkpoint is not atomic")
     for value in checkpoints.values():
         date.fromisoformat(value)
     pattern = r"data-\d{8}T\d{6}Z-[a-f0-9]{12}"
-    if not re.fullmatch(pattern, state["current_release"]):
+    if not re.fullmatch(pattern, str(state.get("current_release", ""))):
         raise ValueError("Invalid current data Release")
     previous = state.get("previous_release")
     if previous and (
         not re.fullmatch(pattern, previous) or previous == state["current_release"]
     ):
         raise ValueError("Invalid previous data Release")
-    if len(manifest["mirrors"]) != 1 or not manifest["mirrors"][0].endswith(
-        f"/releases/download/{state['current_release']}/latest.fmeta.zst"
+    mirrors = manifest.get("mirrors")
+    if (
+        not isinstance(mirrors, list)
+        or len(mirrors) != 1
+        or not str(mirrors[0]).endswith(
+            f"/releases/download/{state['current_release']}/latest.fmeta.zst"
+        )
     ):
         raise ValueError("Manifest and Release tag differ")
-    if state["schema"] == 2:
-        validate_exceptions_schema2(state.get("exceptions"))
+    _validate_exceptions(state)
 
 
-def read(repository):
-    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+def validate(manifest, state):
+    _validate_shared(manifest, state, schema_version=5, state_schema=2)
+    if "fee_effective_from" in manifest:
+        raise ValueError("Schema 5 manifest must not contain fee_effective_from")
+
+
+def _read_at_commit(repository, commit_sha):
     documents = []
     for name in ("manifest.json", "update-state.json"):
         blob = api(repository, f"contents/{name}?ref={commit_sha}")
         if blob["encoding"] != "base64":
             raise ValueError("Expected a small JSON blob")
         documents.append(json.loads(base64.b64decode(blob["content"])))
-    manifest, state = documents
+    return documents[0], documents[1]
+
+
+def read(repository):
+    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+    manifest, state = _read_at_commit(repository, commit_sha)
     validate(manifest, state)
     return commit_sha, manifest, state
+
+
+def _read_validated_v4(repository, commit_sha, expected_v4_sha256, *, context=""):
+    manifest, state = _read_at_commit(repository, commit_sha)
+    _validate_shared(manifest, state, schema_version=4, state_schema=2)
+    if manifest["sha256"] != expected_v4_sha256:
+        suffix = f" {context}" if context else ""
+        raise ValueError(
+            f"Locked v4 SHA mismatch{suffix}: expected {expected_v4_sha256}, "
+            f"got {manifest['sha256']}"
+        )
+    return manifest, state
+
+
+def read_locked_v4_for_migration(repository, expected_data_commit, expected_v4_sha256):
+    """Read-only admission/migration loader for the locked pre-cutover Schema 4 + state schema 2 baseline."""
+    if not re.fullmatch(r"[a-f0-9]{40}", str(expected_data_commit or "")):
+        raise ValueError("expected_data_commit must be a 40-char lowercase git SHA")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(expected_v4_sha256 or "")):
+        raise ValueError("expected_v4_sha256 must be a 64-char lowercase SHA-256")
+    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+    if commit_sha != expected_data_commit:
+        raise ValueError(
+            f"Locked data commit drifted: expected {expected_data_commit}, got {commit_sha}"
+        )
+    manifest, state = _read_validated_v4(repository, commit_sha, expected_v4_sha256)
+    return commit_sha, manifest, state
+
+
+def inspect_cutover_state(
+    repository,
+    expected_data_commit,
+    expected_v4_sha256,
+    candidate_release_tag,
+    candidate_v5_sha256,
+):
+    """Inspect `data` HEAD to distinguish locked v4 readiness from idempotent v5 readback recovery."""
+    if not re.fullmatch(r"[a-f0-9]{40}", str(expected_data_commit or "")):
+        raise ValueError("expected_data_commit must be a 40-char lowercase git SHA")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(expected_v4_sha256 or "")):
+        raise ValueError("expected_v4_sha256 must be a 64-char lowercase SHA-256")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(candidate_v5_sha256 or "")):
+        raise ValueError("candidate_v5_sha256 must be a 64-char lowercase SHA-256")
+    if not isinstance(candidate_release_tag, str) or not candidate_release_tag:
+        raise ValueError("candidate_release_tag must be a non-empty string")
+    if candidate_v5_sha256 == expected_v4_sha256:
+        raise ValueError("candidate_v5_sha256 cannot equal expected_v4_sha256")
+
+    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+    if commit_sha == expected_data_commit:
+        manifest, state = _read_validated_v4(repository, commit_sha, expected_v4_sha256)
+        return "ready_v4", commit_sha, manifest, state
+
+    commit_obj = api(repository, f"git/commits/{commit_sha}")
+    parents = [parent.get("sha") for parent in (commit_obj or {}).get("parents", [])]
+    if parents != [expected_data_commit]:
+        raise ValueError(
+            f"Locked data commit drifted: expected {expected_data_commit}, "
+            f"got {commit_sha} (parents={parents})"
+        )
+
+    new_manifest, new_state = _read_at_commit(repository, commit_sha)
+    validate(new_manifest, new_state)
+    if new_manifest["sha256"] != candidate_v5_sha256:
+        raise ValueError(
+            f"Target v5 SHA mismatch on data branch: expected {candidate_v5_sha256}, "
+            f"got {new_manifest['sha256']}"
+        )
+    if new_state.get("current_release") != candidate_release_tag:
+        raise ValueError(
+            f"Target v5 current_release mismatch: expected {candidate_release_tag}, "
+            f"got {new_state.get('current_release')}"
+        )
+
+    _, old_state = _read_validated_v4(
+        repository,
+        expected_data_commit,
+        expected_v4_sha256,
+        context="on parent commit",
+    )
+    if candidate_release_tag == old_state["current_release"]:
+        raise ValueError("Candidate Release tag equals current v4 Release")
+    if new_state.get("previous_release") != old_state["current_release"]:
+        raise ValueError(
+            f"Target v5 previous_release drifted: expected {old_state['current_release']}, "
+            f"got {new_state.get('previous_release')}"
+        )
+    expected_retired = set(old_state.get("retired_releases", []))
+    if old_state.get("previous_release"):
+        expected_retired.add(old_state["previous_release"])
+    if new_state.get("retired_releases", []) != sorted(expected_retired):
+        raise ValueError("Target v5 retired_releases drifted from locked v4 baseline")
+    if (set(new_state) | {"retired_releases"}) != (
+        set(old_state) | {"retired_releases"}
+    ):
+        raise ValueError("Target v5 state keys drifted from locked v4 baseline")
+    for field in CUTOVER_PRESERVED_STATE_FIELDS:
+        if new_state.get(field) != old_state.get(field):
+            raise ValueError(f"Target v5 mutated preserved state field `{field}`")
+    return "already_target_v5", commit_sha, new_manifest, new_state
 
 
 def commit(repository, parent, manifest, state, message):

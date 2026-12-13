@@ -48,14 +48,25 @@ class DailyCollectionScopeTests(unittest.TestCase):
         archive = {
             "contracts": [
                 {
+                    "id": idx,
                     "symbol": f"{ex}.{symbol}",
-                    "listing_date": "20260101",
-                    "expiry_date": "20270115",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2027-01-15",
+                }
+                for idx, (ex, symbol) in enumerate(symbols.items(), start=1)
+            ],
+            "specs": [
+                {
+                    "contract_id": idx,
                     "lot_size": 10.0,
                     "tick_size": 1.0,
+                    "trading_date": "2026-01-01",
+                    "trading_date_to": "2027-01-16",
+                    "effective_from": "2026-01-01T00:00:00+08:00",
+                    "effective_to": "2027-01-15T21:00:00+08:00",
                 }
-                for ex, symbol in symbols.items()
-            ]
+                for idx in range(1, len(symbols) + 1)
+            ],
         }
         rules = {
             "approved_through": "2026-10-28",
@@ -76,7 +87,6 @@ class DailyCollectionScopeTests(unittest.TestCase):
             "sha256": hashlib.sha256(b"approved").hexdigest(),
         }
         state = {
-            "schema": 2,
             "checked_through": {ex: "2026-10-28" for ex in symbols},
             "source_versions": {
                 "cffex_snapshot": anchor,
@@ -185,9 +195,10 @@ class DailyCollectionScopeTests(unittest.TestCase):
                 inputs, "cffex_baseline", return_value=[record("CFFEX", "2026-10-28")]
             ),
         ):
-            snapshots, versions, _ = inputs.collect_interval(
+            snapshots, versions, _, expiry_revisions = inputs.collect_interval(
                 archive, state, rules, days, temp
             )
+        self.assertEqual(expiry_revisions, [])
         self.assertEqual(len(snapshots), 12)
         self.assertTrue(all(len(s["rows"]) == 1 for s in snapshots))
         self.assertEqual(

@@ -3,7 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -99,8 +99,14 @@ class OfficialScheduleTests(unittest.TestCase):
                 self.assertEqual(schedule.collection_target(datetime.fromisoformat(at)), target)
 
     def test_health_checks_also_fail_closed_on_missing_calendar_year(self):
-        with self.assertRaisesRegex(ValueError, '2027'):
-            schedule.latest_completed_slot(datetime.fromisoformat('2027-01-04T20:17+08:00'))
+        missing_year = max(int(y) for y in schedule.load_calendar()['years']) + 1
+        probe = date(missing_year, 1, 1)
+        while probe.weekday() >= 5:
+            probe += timedelta(days=1)
+        with self.assertRaisesRegex(ValueError, str(missing_year)):
+            schedule.latest_completed_slot(
+                datetime.fromisoformat(f'{probe.isoformat()}T20:17+08:00')
+            )
 
     def test_runtime_recheck_skips_before_reading_branch_or_collecting(self):
         args=type('Args',(),{'republish_current':False})()

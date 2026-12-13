@@ -1,10 +1,9 @@
 //! Import retained CZCE daily clearing parameters as complete fee tuples.
 
 use crate::db;
-use crate::model::AllowedRow;
+use crate::model::{AllowedRow, derive_product_symbol};
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-use future_meta::symbol::derive_underlying_symbol;
+use future_meta::{FeeSpec, TradingStatus};
 use reqwest::Url;
 use rusqlite::OptionalExtension;
 use scraper::{Html, Selector};
@@ -130,7 +129,7 @@ pub fn import_daily_parameters(
             }
             metadata
         } else {
-            let product = derive_underlying_symbol(&first.symbol)?;
+            let product = derive_product_symbol(&first.symbol)?;
             let candidates = product_metadata
                 .get(&product)
                 .ok_or_else(|| anyhow!("CZCE contract metadata missing for {}", first.symbol))?;
@@ -335,22 +334,14 @@ fn parse_fee(value: Option<&String>, mode: &str) -> Result<FeeSpec> {
         bail!("CZCE parameter fee must be finite and non-negative");
     }
     if number == 0.0 {
-        return Ok(FeeSpec {
-            kind: FeeKind::Zero,
-            value: Some(0.0),
-            raw_text: Some(raw.to_owned()),
-        });
+        return Ok(FeeSpec::zero());
     }
-    let kind = match mode.trim() {
-        "" | "绝对值" => FeeKind::CnyPerLot,
-        "比例值" => FeeKind::TurnoverRatePerTenThousand,
+    match mode.trim() {
+        "" | "绝对值" => FeeSpec::cny_per_lot(number),
+        "比例值" => FeeSpec::turnover_rate_per_ten_thousand(number),
         other => bail!("unknown CZCE fee collection mode {other}"),
-    };
-    Ok(FeeSpec {
-        kind,
-        value: Some(number),
-        raw_text: Some(raw.to_owned()),
-    })
+    }
+    .ok_or_else(|| anyhow!("invalid CZCE fee {raw}"))
 }
 
 fn is_czce_instrument(value: &str) -> bool {

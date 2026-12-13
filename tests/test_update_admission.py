@@ -189,37 +189,225 @@ class AdmissionTests(unittest.TestCase):
         self.read.assert_not_called()
         self.ci.assert_not_called()
 
-    def test_schema1_blocks_due_collection_but_still_allows_health_checks(self):
-        self.state["schema"] = 1
-        blocked = admission.assess("repo", at("2026-11-03T18:35"))
-        self.assertFalse(blocked["ok"])
-        self.assertFalse(blocked["should_update"])
-        self.assertEqual(blocked["reason"], "state_schema_upgrade_required")
-        self.ci.assert_not_called()
-        self.write.assert_not_called()
-
-        healthy = admission.assess("repo", at("2026-10-30T20:17"), health_only=True)
-        self.assertTrue(healthy["ok"])
-        self.assertEqual(healthy["reason"], "checkpoint_verified")
-
-    def test_explicit_state_schema_upgrade_requires_verified_ci_only(self):
+    def test_resolve_mode_enforces_one_of_six_and_migration_gates(self):
         with (
-            patch.object(sys, "argv", ["admission", "--repo", "repo", "--upgrade-state-schema2"]),
-            patch.dict(os.environ, {}, clear=True),
-            contextlib.redirect_stdout(io.StringIO()) as stream,
+            patch.object(admission.branch, "read_locked_v4_for_migration") as locked,
+            patch.object(admission.branch, "inspect_cutover_state") as inspect_cutover,
         ):
-            admission.main()
-        payload = json.loads(stream.getvalue())
-        self.assertTrue(payload["ok"])
-        self.assertFalse(payload["should_update"])
-        self.assertEqual(payload["reason"], "explicit_state_schema_upgrade")
-        self.read.assert_not_called()
-        self.ci.assert_called_once_with("repo")
+            locked.return_value = ("1" * 40, {"schema_version": 4}, self.state)
+            inspect_cutover.return_value = (
+                "ready_v4",
+                "1" * 40,
+                {"schema_version": 4},
+                self.state,
+            )
 
-        self.ci.return_value = None
-        denied = admission.admit_state_schema_upgrade("repo")
-        self.assertFalse(denied["ok"])
-        self.assertEqual(denied["reason"], "ci_not_verified")
+            # Conflicting boolean flags
+            conflict = admission.resolve_mode(
+                "repo",
+                stage_schema5_candidate=True,
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(conflict["ok"])
+            self.assertEqual(conflict["reason"], "conflicting_modes")
+
+            # Stray migration inputs in normal/other modes
+            stray = admission.resolve_mode(
+                "repo",
+                republish_current=True,
+                expected_data_commit="1" * 40,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stray["ok"])
+            self.assertEqual(stray["reason"], "unexpected_migration_inputs")
+
+            # Non-main branch ref rejected for migration
+            non_main = admission.resolve_mode(
+                "repo",
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/feat",
+            )
+            self.assertFalse(non_main["ok"])
+            self.assertEqual(non_main["reason"], "migration_requires_main_ref")
+
+            # Migration bypasses weekend early-return and requires verified_ci
+            self.ci.return_value = None
+            no_ci = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(no_ci["ok"])
+            self.assertEqual(no_ci["reason"], "ci_not_verified")
+            locked.assert_not_called()
+
+            # Valid candidate staging & cutover admission on weekend
+            self.ci.return_value = "https://github.com/full-ci"
+            staged = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertTrue(staged["ok"])
+            self.assertFalse(staged["should_update"])
+            self.assertEqual(staged["mode"], "stage_schema5_candidate")
+            self.assertEqual(staged["reason"], "stage_schema5_candidate_admitted")
+
+            cutover = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertTrue(cutover["ok"])
+            self.assertFalse(cutover["should_update"])
+            self.assertEqual(cutover["mode"], "migrate_schema5")
+            self.assertEqual(cutover["reason"], "migrate_schema5_admitted")
+            self.assertEqual(cutover["sdk_version"], "0.10.0")
+            self.read.assert_not_called()
+            self.write.assert_not_called()
+
+            for ver in ("0.10.0", "1.0.0"):
+                with self.subTest(ver=ver):
+                    explicit = admission.resolve_mode(
+                        "repo",
+                        now=at("2027-01-03T18:35"),
+                        migrate_schema5=True,
+                        expected_data_commit="1" * 40,
+                        expected_v4_sha256="a" * 64,
+                        candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                        candidate_v5_sha256="b" * 64,
+                        sdk_version=ver,
+                        ref="refs/heads/main",
+                    )
+                    self.assertTrue(explicit["ok"])
+                    self.assertEqual(explicit["sdk_version"], ver)
+
+            for bad_ver in ("0.9.1", "v0.10.0", "0.010.0"):
+                with self.subTest(bad_ver=bad_ver):
+                    bad_sdk = admission.resolve_mode(
+                        "repo",
+                        now=at("2027-01-03T18:35"),
+                        migrate_schema5=True,
+                        expected_data_commit="1" * 40,
+                        expected_v4_sha256="a" * 64,
+                        candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                        candidate_v5_sha256="b" * 64,
+                        sdk_version=bad_ver,
+                        ref="refs/heads/main",
+                    )
+                    self.assertFalse(bad_sdk["ok"])
+                    self.assertEqual(bad_sdk["reason"], "invalid_migration_inputs")
+
+            stray_stage = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                sdk_version="0.10.0",
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stray_stage["ok"])
+            self.assertEqual(stray_stage["reason"], "unexpected_migration_inputs")
+
+            stray_repub = admission.resolve_mode(
+                "repo",
+                republish_current=True,
+                sdk_version="0.10.0",
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stray_repub["ok"])
+            self.assertEqual(stray_repub["reason"], "unexpected_migration_inputs")
+
+            # Ready v4 matching current release is rejected even via inspect_cutover_state
+            same_release = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag=self.state["current_release"],
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(same_release["ok"])
+            self.assertEqual(same_release["reason"], "candidate_matches_current_release")
+
+            # Readback-only resume admitted for migrate_schema5, rejected for stage_schema5_candidate
+            inspect_cutover.return_value = (
+                "already_target_v5",
+                "2" * 40,
+                {"schema_version": 5, "sha256": "b" * 64},
+                dict(
+                    self.state,
+                    archive_sha256="b" * 64,
+                    current_release="data-20261210T105043Z-bbbbbbbbbbbb",
+                    previous_release=self.state["current_release"],
+                ),
+            )
+            resume = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertTrue(resume["ok"])
+            self.assertFalse(resume["should_update"])
+            self.assertEqual(resume["reason"], "migrate_schema5_readback_resume")
+            self.assertEqual(resume["data_commit"], "2" * 40)
+
+            locked.side_effect = ValueError("Unsupported publication schema")
+            stage_after_v5 = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stage_after_v5["ok"])
+            self.assertEqual(stage_after_v5["reason"], "baseline_mismatch")
+
+            inspect_cutover.side_effect = ValueError("Locked data commit drifted")
+            cutover_drifted = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(cutover_drifted["ok"])
+            self.assertEqual(cutover_drifted["reason"], "baseline_mismatch")
+
+            # emit writes mode output
+            with tempfile.TemporaryDirectory() as temp:
+                out = Path(temp) / "gh-out"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    admission.emit(cutover, out)
+                self.assertIn("mode=migrate_schema5\n", out.read_text())
 
 
 class FullCiTests(unittest.TestCase):

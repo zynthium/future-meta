@@ -1,57 +1,73 @@
-# Archive schema 4 与 0.5.0 迁移
+# Archive Wire Schema 5 与历史编码规范
 
-0.5.0 客户端对应 Git tag `v0.5.0`。daemon 默认导出 schema 4；使用方应先升级客户端，再加载 schema 4 artifact。线上版本以 manifest 为准。
+`future-meta` `0.10+` 起采用 **Archive Wire Schema 5**（`SCHEMA_VERSION = 5`），不向后兼容 Schema 1–4。
 
-## 传输格式与查询模型
+## 二进制帧头与编解码边界
 
-schema 4 继续使用 bincode standard 配置和 zstd 等级 19。传输记录改为：
+Schema 5 的私有传输规范实现在 `crates/future-meta/src/wire.rs`（`FeeArchive::encode(&self)` 与 `FeeArchive::decode(&[u8])` 为唯一公开入口）：
 
-1. 格式版本、生成时间、历史起止时间。
-2. 按字面值排序且不重复的日期/时间文本字典，保留原始精度、时区和格式。
-3. 合约元数据；只有 TqSdk `symbol` 是合约字符串标识，静态规格和日期使用字典引用。
-4. 规格数值字典及完整合约规格版本引用。
-5. 手续费、多空保证金和交易状态/来源时间字典。
-6. 按合约保存的联合参数变更序列：起点字典索引增量，以及各参数字典引用。
-7. 每个合约最后一个结束日期；中间结束日期与下一起点不同时，使用显式覆盖保留真实空档和未知结束值。
-8. 非规范输入顺序的可选排列映射，确保公开编码 API 不改变调用方记录顺序；普通 daemon 导出为空。
+1. **压缩外层**：bincode (`bincode::config::standard()`) 编码字节经 **zstd level 19** 压缩。
+2. **解压安全上限**：`zstd` 解压与 `bincode` 反序列化均施加 **`64 MiB`（`67,108,864` 字节）** 有界流式读取上限；`FutureMeta::from_encoded_file` 流式读取 `File`，拒绝解压炸弹或超限输入。
+3. **帧头与判序**：
+   - 第一个字段固定为 `schema_version: u32 = 5`，保证 `0.9.x` 客户端读取 Schema 5 字节流时可靠触发 `UnsupportedSchemaVersion { found: 5, supported: 4 }`；
+   - 紧接 `magic: [u8; 4] = *b"FMET"` 与 `flags: u32 = 0`（任意非零未知 flag 报 `CorruptArchive`）。
+   - 解码判序：`1..=4` 直接返回 `UnsupportedSchemaVersion { found, supported: 5 }`；`>= 5` 先校验 `magic == *b"FMET"`（防止将随机 zstd 数据误判为更高版本），再校验 `schema_version == 5`。
+4. **独立 Wire 枚举与表结构**：
+   - 保留独立 `WireFeeSpec` 与 `WireTradingStatus`，与公开类型解耦；
+   - 删除日期字符串池、`original_order`、`rule_hash`、`is_main_contract`、`source_updated_at` 与 `Contract.{lot_size, tick_size, active}`；
+   - 日期编码为 `i32` Unix epoch days（值域 `0001-01-01..=9999-12-31`），业务瞬间（`history_start_instant`、`effective_from/to`）编码为 `i64` Unix 整秒（拒绝非整秒），仅 `generated_at` 编码为 `i64` Unix 纳秒保留微秒/纳秒源精度；
+   - 规格、费率、保证金按位模式去重入字典；`specs` 采用平铺字典引用记录，`fees` 按合约分组并存储首项 `(first_day: i32, first_sec: i64)` 加无符号增量 `(u32, u64)`（全部采用 `checked_add`），交易日与切换时刻两轴分别独立存储显式 `end_overrides`。
+   - 拒绝尾随字节、非法字典索引、越界日期与算术溢出（统一返回 `CorruptArchive`）。
 
-不会根据品种众数补值、删除历史或合约例外、合并未知值与零，也不保存可由 symbol 派生的品种代码。规则哈希、`raw_text`、四项手续费、双向保证金、状态及所有规格边界保持原值。数值字典按序列化位模式去重。
+## 规范序与 13 条模型不变量
 
-解码后仍返回公开 `FeeArchiveV3`，其 `schema_version` 归一为当前版本 4。类型名保留用于源码兼容；它表示物化查询模型，不代表当前传输格式仍为 schema 3。`FutureMeta`、handle、as-of、预编译手续费和 cursor API 均不改变。加载后拥有所有权的数据模型仍相同，本次不声称减少常驻堆内存。
+`FeeArchive::canonicalize()` 将 `contracts` 按 `id` 升序、`specs` 与 `fees` 按 `(contract_id, effective_from)` 升序排列。`encode`、`decode` 与 `FutureMeta::from_archive` 共用 `FeeArchive::validate()` 强不变量检查，主要校验规则（完整枚举见 `InvalidArchiveError` 16 个变体）：
 
-## 编解码兼容
+1. 合约 `id` 唯一；同名多代合约必须具备完整且互不重叠的 `[listing_date, expiry_date]` 闭区间，跨代 `specs`/`fees` 的时刻范围不得重叠；
+2. 若存在 `listing_date` 与 `expiry_date`，须满足 `listing_date <= expiry_date` 且 `expiry_date` 的 `21:00:00+08:00` 落在 `Timestamp` 值域内；
+3. 所有 `specs`/`fees` 引用的 `contract_id` 均存在于 `contracts`；
+4. `lot_size` / `tick_size` 有限且 `> 0.0`；`buy_margin_rate` / `sell_margin_rate` 非负（排除 `-0.0`）且 `<= 100.0`；
+5. 所有 `FeeSpec` 为规范形式（正/负零费率统一为 `FeeSpec::Zero`，不允许 `CnyPerLot(0.0)` 等冗余零腿或负数/`NaN`/`Inf`）；
+6. 全部业务边界均为整秒（`subsec_nanos() == 0`），仅 `generated_at` 可带亚秒；
+7. `fees` 非空，`history_start` 与 `last_fee_change_date` 精确等于全库最小/最大费率起始交易日，且 `history_start_instant` 不晚于 `history_start 00:00:00+08:00` 且不早于首个起始日的任一版本；
+8. 每条版本的起止区间两轴同步开闭、严格递增，且 `effective_from` 满足交易日防漂移边界；
+9. 同合约按 `effective_from` 排序后两轴均严格不重叠（`prev.to <= next.from`，允许真实停牌空档）；
+10. 每条 `ContractFee` 的完整 `[trading_date, trading_date_to)` 与 `[effective_from, effective_to)` 均被同合约 `ContractSpec` 连续覆盖，不得出现规格缺口；
+11. `contracts`、`specs`、`fees` 满足非降序规范顺序（`encode` / `decode` 不隐式重排调用方输入）；
+12. 所有版本起始交易日不早于 `listing_date`；已知到期日 `E` 时版本必须同步在 `(E.next_day(), E 21:00:00+08:00)` 封口或提前封口（禁止开放到无穷）；
+13. 所有合约必须有规格；仅允许 `listing_date > last_fee_change_date` 的预上市待观测合约暂时没有 `fees`。
 
-- `decode_archive_bytes` 接受 schema 1/2/3/4，返回当前物化模型。
-- schema 1/2 的日内开仓费仍为 `None`；schema 1 的规格历史只能由原静态规格转换，不能恢复原本没有的数据。
-- `encode_archive_bytes` 对当前版本 4 的物化模型执行紧凑编码；显式使用 schema 1/2/3 标记的合法旧模型仍按原布局编码。
-- `FutureMeta::from_archive` 也接受手工构造、标记为 3 的现有 `FeeArchiveV3`，加载时归一版本字段。
-- 0.4.0 客户端不能读取 schema 4；manifest 的版本检查不应被绕过。
-- 解码校验所有引用、已知/重复合约、日期字典排序、增量溢出、结束覆盖及顺序排列，非法输入返回 `CorruptArchive`；尾随 bincode 字节继续拒绝。
+## Schema 5 `manifest.json` 规范
 
-schema 4 的私有字段顺序定义在 `compact_archive.rs`。后续改变该顺序或编码含义必须升级格式，不能直接复用版本 4。
-
-## 导出与下载
-
-daemon 导出本地 `latest.fmeta.zst` 和暂存 manifest，schema 来自 `SCHEMA_VERSION`。发布脚本将 archive 上传到独立 `data-*` Release，再把固定版本附件 URL 写入 Pages manifest 的 `mirrors`。Pages 不保存 archive 副本或历史目录；SDK 仍以 manifest SHA 验证和缓存，数据版本不与 SDK 版本绑定。
-
-下载器接受已支持的 manifest 版本，按原 SHA-256 校验并更新缓存。旧缓存的 schema 3 在新客户端中仍可加载；线上切换后 SHA-256 改变时自动重新下载。不要求用户删除缓存，也不下载维护用 SQLite。
-
-## 本地升级和核对
-
-```sh
-cargo run --release -p future-meta --example archive_upgrade -- \
-  old.fmeta.zst upgraded.fmeta.zst
+```json
+{
+  "schema_version": 5,
+  "data_version": "2026-12-10T18:50:43.459459+08:00",
+  "generated_at": "2026-12-10T18:50:43.459459+08:00",
+  "history_start": "2018-01-02T00:00:00+08:00",
+  "history_end": "2026-12-10T00:00:00+08:00",
+  "artifact": "latest.fmeta.zst",
+  "sha256": "<64-char lowercase hex>",
+  "size": 160967,
+  "mirrors": [
+    "https://github.com/zynthium/future-meta/releases/download/data-.../latest.fmeta.zst"
+  ]
+}
 ```
 
-输出必须不存在。该工具使用正式编解码器，核对全部物化字段，并执行实际 as-of 查询；它只升级本地客户端文件，不改变历史来源的权威性，也不会发布文件。
+- 删除 `fee_effective_from` 字段；
+- 客户端校验 `manifest.schema_version == 5`、`artifact == "latest.fmeta.zst"`、`mirrors` 非空且仅含 `http`/`https`、下载字节长度与 SHA-256 精确匹配，并在解码后核对 `manifest.generated_at`（按 `Timestamp` 瞬间等价）、`history_start` 与 `last_fee_change_date` 一致。
 
-正式导出仍使用已有命令：
+## Daemon 导出与离线检查工具
 
-```sh
+维护库迁移与 Schema 5 导出命令如下（使用隔离副本或测试输出目录）：
+
+```bash
 cargo run --release -p future-meta-daemon -- export \
-  --db data/future-meta.sqlite --out data/archive-v4/public
+  --db data/rebuilt.sqlite --out data/exported-v5
+
+cargo run --release -p future-meta-daemon -- inspect-archive \
+  --archive data/exported-v5/latest.fmeta.zst --out data/exported-v5/inspect.json
 ```
 
-可将导出文件作为第三个参数传给 `archive_upgrade`，比较两份数据；仅忽略导出时间差。在线 smoke example 支持可选 manifest URL 与缓存目录参数，便于在本地 HTTP 服务验证下载和缓存链路。
-
-维护库没有因为此格式迁移而修改。客户端体积收益以实际 artifact 为准，不能用 SQLite 压缩比例代替。
+历史一次性 Schema 4 → 5 迁移命令 `migrate-schema5` 与等价门禁 `verify-schema5-equivalence` 仅保留在 `future-meta-daemon` 内部临时桥模块，待真实线上切流与日更验收（[设计文档 §10.6](design/future-meta-1.0-api.md#106-阶段-8真实日更与清理)）完成后移除。

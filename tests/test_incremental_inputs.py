@@ -20,8 +20,11 @@ class InputTests(unittest.TestCase):
         self.assertEqual(
             inputs.trading_dates("2026-10-01", "2026-10-08"), ["2026-10-08"]
         )
-        with self.assertRaisesRegex(ValueError, "2027"):
-            inputs.trading_dates("2027-01-01", "2027-01-04")
+        missing_year = (
+            max(int(y) for y in json.loads(inputs.CALENDAR.read_text())["years"]) + 1
+        )
+        with self.assertRaisesRegex(ValueError, str(missing_year)):
+            inputs.trading_dates(f"{missing_year}-01-01", f"{missing_year}-01-04")
 
     def test_deadline_blocks_requests_before_transport_even_on_retry(self):
         with patch.dict(
@@ -167,13 +170,21 @@ class NormalizedRecordTests(unittest.TestCase):
         archive = {
             "contracts": [
                 {
+                    "id": 1,
                     "symbol": "DCE.m2701",
-                    "listing_date": "20260101",
-                    "expiry_date": "20270115",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2027-01-15",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
                     "lot_size": 10.0,
                     "tick_size": 1.0,
+                    "trading_date": "2026-01-01",
+                    "trading_date_to": "2027-01-16",
                 }
-            ]
+            ],
         }
         record = {
             "date": "2026-11-02",
@@ -259,13 +270,21 @@ class DatedMetadataCompletenessTests(unittest.TestCase):
         archive = {
             "contracts": [
                 {
+                    "id": 1,
                     "symbol": "SHFE.cu2701",
-                    "listing_date": "20260101",
-                    "expiry_date": "20270115",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2027-01-15",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
                     "lot_size": 5.0,
                     "tick_size": 10.0,
+                    "trading_date": "2026-01-01",
+                    "trading_date_to": "2027-01-16",
                 }
-            ]
+            ],
         }
         record = {
             "date": "2026-11-02",
@@ -306,186 +325,210 @@ class CbiConflictTests(unittest.TestCase):
 
 
 class FeeNormalizationTests(unittest.TestCase):
-    def test_zero_preserves_the_official_numeric_fee_unit(self):
-        self.assertEqual(inputs.fee("cny_per_lot", 0)["kind"], "CnyPerLot")
+    def test_zero_and_externally_tagged_fee_specs(self):
+        self.assertEqual(inputs.fee("cny_per_lot", 0), "Zero")
+        self.assertEqual(inputs.fee("rate_per_10k", -0.0), "Zero")
         self.assertEqual(
-            inputs.fee("rate_per_10k", 0)["kind"], "TurnoverRatePerTenThousand"
+            inputs.fee("cny_per_lot", 2.5), {"CnyPerLot": {"amount": 2.5}}
+        )
+        self.assertEqual(
+            inputs.fee("rate_per_10k", 0.5),
+            {"TurnoverRatePerTenThousand": {"rate": 0.5}},
         )
         self.assertIsNone(inputs.fee("cny_per_lot", None, optional=True))
 
 
-class Schema2ExceptionsTests(unittest.TestCase):
-    def test_normalized_rows_keys_assumed_expiry_by_symbol_and_listing_date(self):
+class Schema5InputAdaptationTests(unittest.TestCase):
+    def test_cffex_baseline_recovers_unit_from_nonzero_legs(self):
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CFFEX.IF2611",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2026-12-31",
+                },
+                {
+                    "id": 2,
+                    "symbol": "CFFEX.IC2612",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2026-12-31",
+                },
+            ],
+            "fees": [
+                {
+                    "contract_id": 1,
+                    "trading_date": "2026-10-29",
+                    "trading_date_to": "2027-01-01",
+                    "buy_margin_rate": 12.0,
+                    "sell_margin_rate": 12.0,
+                    "open_fee": "Zero",
+                    "close_yesterday_fee": "Zero",
+                    "close_today_fee": {"TurnoverRatePerTenThousand": {"rate": 0.23}},
+                    "intraday_open_fee": None,
+                },
+                {
+                    "contract_id": 2,
+                    "trading_date": "2026-10-29",
+                    "trading_date_to": "2027-01-01",
+                    "buy_margin_rate": 12.0,
+                    "sell_margin_rate": 12.0,
+                    "open_fee": "Zero",
+                    "close_yesterday_fee": "Zero",
+                    "close_today_fee": "Zero",
+                    "intraday_open_fee": None,
+                },
+            ],
+        }
+        rows = inputs.cffex_baseline(archive, "2026-10-30")
+        by_sym = {r["symbol"]: r for r in rows}
+        self.assertEqual(by_sym["IF2611"]["fee_type"], "rate_per_10k")
+        self.assertEqual(by_sym["IF2611"]["open_fee"], 0.0)
+        self.assertEqual(by_sym["IF2611"]["close_today_fee"], 0.23)
+        self.assertEqual(by_sym["IC2612"]["fee_type"], "cny_per_lot")
+
+        archive["fees"][0]["open_fee"] = {"CnyPerLot": {"amount": 1.0}}
+        with self.assertRaisesRegex(ValueError, "mixed nonzero"):
+            inputs.cffex_baseline(archive, "2026-10-30")
+
+    def test_multigen_identity_lookup_and_spec_effective_at_gates(self):
         rules = {
             "specifications": [
                 {
-                    "exchange": "SHFE",
-                    "product": "cu",
-                    "full_symbol": "",
-                    "valid_from": "2020-01-01",
-                    "valid_to": "",
-                    "lot_size": 5.0,
-                    "tick_size": 10.0,
-                    "valid_from_phase": "date",
-                },
-                {
                     "exchange": "CZCE",
-                    "product": "ZC",
+                    "product": "SR",
                     "full_symbol": "",
-                    "valid_from": "2020-01-01",
+                    "valid_from": "2026-10-29T21:00:00+08:00",
                     "valid_to": "",
-                    "lot_size": 100.0,
-                    "tick_size": 0.2,
-                    "valid_from_phase": "date",
-                },
+                    "lot_size": 10.0,
+                    "tick_size": 1.0,
+                    "valid_from_phase": "instant",
+                    "valid_from_trade_date": "2026-10-30",
+                }
             ],
             "lifecycle_calendars": {
                 "2026": {"closed_weekdays": []},
-                "2027": {"closed_weekdays": [], "assumption": {"year": 2027}},
+                "2027": {"closed_weekdays": []},
+                "2028": {"closed_weekdays": [], "assumption": {"test": 2028}},
             },
         }
-        archive = {"contracts": []}
-        exceptions = {
-            "assumptions": {},
-            "assumed_expiry": {
-                "SHFE.cu2701@2016-01-18": "calendar-old",
-                "SHFE.cu2701@2026-01-18": "calendar-new",
-            },
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CZCE.SR801",
+                    "listing_date": "2017-01-16",
+                    "expiry_date": "2018-01-12",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
+                    "lot_size": 10.0,
+                    "tick_size": 1.0,
+                    "trading_date": "2017-01-16",
+                    "trading_date_to": "2018-01-13",
+                }
+            ],
         }
-        shfe_record = {
-            "date": "2026-11-02",
-            "exchange": "SHFE",
-            "symbol": "cu2701",
-            "fee_type": "rate_per_10k",
-            "long_margin_ratio": 10.0,
-            "short_margin_ratio": 11.0,
-            "open_fee": 0.5,
-            "offset_fee": 0.5,
-            "close_today_fee": 0.5,
-        }
-        czce_record = {
-            "date": "2026-11-02",
+        record = {
+            "date": "2027-01-18",
             "exchange": "CZCE",
-            "symbol": "ZC701",
+            "symbol": "SR801",
             "fee_type": "cny_per_lot",
-            "long_margin_ratio": 10.0,
-            "short_margin_ratio": 11.0,
-            "open_fee": 1.0,
-            "offset_fee": 1.0,
-            "close_today_fee": 1.0,
+            "long_margin_ratio": 7.0,
+            "short_margin_ratio": 7.0,
+            "open_fee": 3.0,
+            "offset_fee": 3.0,
+            "close_today_fee": 0.0,
         }
+        exceptions = {}
+        rows = inputs.normalized_rows([record], archive, rules, {}, exceptions)
+        self.assertEqual(len(rows), 1)
+        # New 2028 generation listed after 2026-10-30 does not collide with 2018 generation
+        # and drops instant pre-history timestamp.
+        self.assertIsNone(rows[0]["spec_effective_at"])
+        self.assertEqual(rows[0]["spec_trade_date"], rows[0]["listing_date"])
+        self.assertIn(f"CZCE.SR801@{rows[0]['listing_date']}", exceptions["assumed_expiry"])
+
+    def test_observed_and_pending_expiry_revisions_propagate_and_clear_assumptions(self):
+        rules = {
+            "specifications": [
+                {
+                    "exchange": "CFFEX",
+                    "product": "IF",
+                    "full_symbol": "",
+                    "valid_from": "2020-01-01",
+                    "valid_to": "",
+                    "lot_size": 300.0,
+                    "tick_size": 0.2,
+                    "valid_from_phase": "date",
+                }
+            ],
+            "lifecycle_calendars": {
+                "2026": {"closed_weekdays": []},
+                "2027": {"closed_weekdays": []},
+            },
+        }
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CFFEX.IF2701",
+                    "listing_date": "2026-11-23",
+                    "expiry_date": "2027-01-22",  # Stale assumed date -> real 3rd Friday is 2027-01-15
+                },
+                {
+                    "id": 2,
+                    "symbol": "CFFEX.IF2702",
+                    "listing_date": "2026-12-21",
+                    "expiry_date": "2027-02-26",  # Stale pending -> real 3rd Friday is 2027-02-19
+                },
+            ],
+            "specs": [
+                {"contract_id": 1, "lot_size": 300.0, "tick_size": 0.2, "trading_date": "2026-11-23", "trading_date_to": "2027-01-23"},
+                {"contract_id": 2, "lot_size": 300.0, "tick_size": 0.2, "trading_date": "2026-12-21", "trading_date_to": "2027-02-27"},
+            ],
+        }
+        exceptions = {
+            "assumptions": {"calendar-old": {"placeholder": True}},
+            "assumed_expiry": {
+                "CFFEX.IF2701@2026-11-23": "calendar-old",
+                "CFFEX.IF2702@2026-12-21": "calendar-old",
+            },
+            "without_observations": ["CFFEX.IF2702@2026-12-21"],
+        }
+        revisions = []
+        seen = {}
         rows = inputs.normalized_rows(
-            [shfe_record, czce_record],
+            [
+                {
+                    "date": "2026-12-11",
+                    "exchange": "CFFEX",
+                    "symbol": "IF2701",
+                    "fee_type": "rate_per_10k",
+                    "long_margin_ratio": 12.0,
+                    "short_margin_ratio": 12.0,
+                    "open_fee": 0.23,
+                    "offset_fee": 0.23,
+                    "close_today_fee": 2.3,
+                }
+            ],
             archive,
             rules,
-            {"SHFE.cu2701": ("2026-01-18", "2027-01-15")},
+            {},
             exceptions,
+            expiry_revisions=revisions,
+            seen_revisions=seen,
         )
-        self.assertEqual(len(rows), 2)
-        self.assertNotIn("SHFE.cu2701@2026-01-18", exceptions["assumed_expiry"])
-        self.assertIn("SHFE.cu2701@2016-01-18", exceptions["assumed_expiry"])
-        czce_key = f"CZCE.ZC701@{rows[1]['listing_date']}"
-        self.assertIn(czce_key, exceptions["assumed_expiry"])
-        self.assertNotIn("CZCE.ZC701", exceptions["assumed_expiry"])
-
-    def test_collect_interval_requires_schema2_and_clears_without_observations_by_identity(self):
-        import csv
-        import hashlib
-        import tempfile
-        import collect_contract_specs as specs
-        import collect_settle_params as collector
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(ValueError, "schema 2"):
-                inputs.collect_interval(
-                    {"contracts": []},
-                    {"schema": 1, "checked_through": {"SHFE": "2026-11-01"}, "source_versions": {}, "exceptions": {}},
-                    {},
-                    ["2026-11-02"],
-                    tmp,
-                )
-            rules = {
-                "approved_through": "2026-10-30",
-                "specifications": [
-                    {
-                        "exchange": ex,
-                        "product": prod,
-                        "full_symbol": "",
-                        "valid_from": "2020-01-01",
-                        "valid_to": "",
-                        "lot_size": 10.0,
-                        "tick_size": 1.0,
-                        "valid_from_phase": "date",
-                    }
-                    for ex, prod in (
-                        ("CFFEX", "IC"),
-                        ("CZCE", "SR"),
-                        ("DCE", "m"),
-                        ("GFEX", "si"),
-                        ("INE", "sc"),
-                        ("SHFE", "cu"),
-                    )
-                ],
-                "lifecycle_calendars": {"2026": {"closed_weekdays": []}, "2027": {"closed_weekdays": []}},
-            }
-            symbols = {"SHFE": "cu2701", "INE": "sc2701", "CZCE": "SR701", "GFEX": "si2701", "DCE": "m2701", "CFFEX": "IC2702"}
-            archive = {
-                "contracts": [
-                    {
-                        "symbol": f"{ex}.{sym}",
-                        "listing_date": "20261221" if sym == "IC2702" else "20260101",
-                        "expiry_date": "20270219" if sym == "IC2702" else "20270115",
-                        "lot_size": 10.0,
-                        "tick_size": 1.0,
-                    }
-                    for ex, sym in symbols.items()
-                ]
-            }
-            anchor = {"date": "2026-12-18", "url": "http://www.cffex.com.cn/old.csv", "sha256": hashlib.sha256(b"a").hexdigest()}
-            state = {
-                "schema": 2,
-                "checked_through": {ex: "2026-12-18" for ex in symbols},
-                "source_versions": {"cffex_snapshot": anchor},
-                "exceptions": {"without_observations": ["CFFEX.IC2702@2026-12-21", "CFFEX.IC2702@2017-01-01"]},
-            }
-
-            def row(ex, day):
-                return {
-                    "exchange": ex, "date": day, "symbol": symbols[ex],
-                    "variety": symbols[ex].rstrip("0123456789"), "fee_type": "cny_per_lot",
-                    "long_margin_ratio": 10, "short_margin_ratio": 11,
-                    "hedge_long_margin_ratio": 10, "hedge_short_margin_ratio": 11,
-                    "open_fee": 1, "offset_fee": 1, "close_today_fee": 0, "intraday_open_fee": 1,
-                }
-
-            def cbi(url):
-                return json.dumps({
-                    "report_date": "20261221",
-                    "ContractBaseInfo": [
-                        {"INSTRUMENTID": symbols[ex], "TRADINGDAY": "20261221", "OPENDATE": "20260101", "EXPIREDATE": "20270115"}
-                        for ex in ("SHFE", "INE")
-                    ],
-                }).encode()
-
-            def dce(days, path, store, futures_only):
-                with open(path, "a", newline="") as handle:
-                    writer = csv.DictWriter(handle, fieldnames=collector.CSV_COLUMNS)
-                    for d in days:
-                        r = row("DCE", d)
-                        writer.writerow({k: r.get(k, "") for k in collector.CSV_COLUMNS})
-
-            with (
-                patch.object(collector, "fetch_shfe_ine", side_effect=lambda day, ex, store, **kw: [row(ex, day)]),
-                patch.object(collector, "fetch_czce", side_effect=lambda day, store: [row("CZCE", day)]),
-                patch.object(collector, "fetch_gfex_day", side_effect=lambda day, store: [row("GFEX", day)]),
-                patch.object(specs, "fetch_cbi_body", side_effect=cbi),
-                patch.object(collector, "collect_dce", side_effect=dce),
-                patch.object(collector, "get_cffex_catalog", return_value=[(anchor["date"], anchor["url"])]),
-                patch.object(collector.RawStore, "get", return_value=b"a"),
-                patch.object(collector, "validate_records", side_effect=lambda recs, *a: recs),
-                patch.object(inputs, "cffex_baseline", return_value=[row("CFFEX", "2026-12-18")]),
-            ):
-                _, _, updated_exceptions = inputs.collect_interval(
-                    archive, state, rules, ["2026-12-21"], Path(tmp) / "run"
-                )
-            self.assertEqual(updated_exceptions["without_observations"], ["CFFEX.IC2702@2017-01-01"])
+        inputs.reconcile_pending_expiry_revisions(archive, rules, exceptions, revisions, seen)
+        self.assertEqual(rows[0]["expiry_date"], "2027-01-15")
+        self.assertEqual(
+            revisions,
+            [
+                {"symbol": "CFFEX.IF2701", "listing_date": "2026-11-23", "expiry_date": "2027-01-15"},
+                {"symbol": "CFFEX.IF2702", "listing_date": "2026-12-21", "expiry_date": "2027-02-19"},
+            ],
+        )
+        self.assertEqual(exceptions["assumed_expiry"], {})
+        self.assertEqual(exceptions["assumptions"], {})

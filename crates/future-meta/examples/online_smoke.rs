@@ -1,43 +1,41 @@
-use future_meta::{DownloadConfig, load_or_fetch};
+use std::path::PathBuf;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let symbol = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "SHFE.cu2607".to_owned());
-    let at = std::env::args()
-        .nth(2)
-        .unwrap_or_else(|| "2026-06-08T08:26:12Z".to_owned());
+use future_meta::{DownloadConfig, TradingDate, load};
 
-    let manifest_url = std::env::args()
-        .nth(3)
-        .unwrap_or_else(|| DownloadConfig::default().manifest_url);
-    let cache_dir = std::env::args().nth(4).map_or_else(
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let symbol = args.next().unwrap_or_else(|| "SHFE.cu2701".to_owned());
+    let trading_date_raw = args.next().unwrap_or_else(|| "2026-12-10".to_owned());
+    let manifest_url = args.next();
+    let cache_dir = args.next().map_or_else(
         || std::env::temp_dir().join("future-meta-online-smoke"),
-        std::path::PathBuf::from,
+        PathBuf::from,
     );
-    let meta = load_or_fetch(DownloadConfig {
-        cache_dir,
-        manifest_url,
-    })
-    .await?;
 
-    let fee = meta.contract_fee_asof(&symbol, &at)?;
+    let trading_date = TradingDate::parse(&trading_date_raw)?;
+    let mut config = DownloadConfig::default().with_cache_dir(cache_dir);
+    if let Some(url) = manifest_url {
+        config = config.with_manifest_url(url);
+    }
+
+    let meta = load(config)?;
+    let handle = meta.resolve_on(&symbol, trading_date)?;
+    let contract = meta.contract(handle)?;
+    let fee = meta.fee_on(handle, trading_date)?;
+    let spec = meta.spec_on(handle, trading_date)?;
+
     println!(
-        "contracts={} symbol={} at={} open_fee={:?} close_today_fee={:?} buy_margin={:?} source_updated_at={:?}",
+        "contracts={} symbol={} date={} contract_id={} lot_size={} tick_size={} open_fee={:?} close_today_fee={:?} buy_margin={:?} last_fee_change_date={}",
         meta.contracts().len(),
-        symbol,
-        at,
+        contract.symbol,
+        trading_date,
+        contract.id,
+        spec.lot_size,
+        spec.tick_size,
         fee.open_fee,
         fee.close_today_fee,
         fee.buy_margin_rate,
-        fee.source_updated_at
-    );
-
-    let concrete = fee;
-    println!(
-        "concrete={} at={} contract_id={} open_fee={:?}",
-        symbol, at, concrete.contract_id, concrete.open_fee
+        meta.last_fee_change_date(),
     );
 
     Ok(())

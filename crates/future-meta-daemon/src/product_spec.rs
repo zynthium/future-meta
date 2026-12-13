@@ -1,8 +1,8 @@
 //! Import reviewed product-level contract multiplier and tick-size history.
 
 use crate::db;
+use crate::model::derive_product_symbol;
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::symbol::derive_underlying_symbol;
 use reqwest::Url;
 use rusqlite::{Transaction, params};
 use serde::Deserialize;
@@ -194,7 +194,7 @@ fn load_contracts(
         if expiry < from {
             continue;
         }
-        let underlying = derive_underlying_symbol(&symbol)?;
+        let underlying = derive_product_symbol(&symbol)?;
         let product = underlying
             .split_once('.')
             .map(|(_, product)| product.to_owned())

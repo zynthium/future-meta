@@ -1,7 +1,8 @@
 //! Strict historical coverage auditing for release review.
 
+use crate::model::parse_fee_spec_json;
 use anyhow::{Context, Result, bail};
-use future_meta::model::{FeeKind, FeeSpec};
+use future_meta::FeeSpec;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::json;
 use std::path::Path;
@@ -671,16 +672,7 @@ fn parse_interval(
 }
 
 fn valid_fee_json(json: &str) -> bool {
-    let Ok(fee) = serde_json::from_str::<FeeSpec>(json) else {
-        return false;
-    };
-    match (fee.kind, fee.value) {
-        (FeeKind::CnyPerLot | FeeKind::TurnoverRatePerTenThousand, Some(value)) => {
-            value.is_finite() && value >= 0.0
-        }
-        (FeeKind::Zero, Some(value)) => value == 0.0,
-        (FeeKind::Unknown, _) | (_, None) => false,
-    }
+    parse_fee_spec_json(json).is_ok_and(|fee| !matches!(fee, FeeSpec::Unknown { .. }))
 }
 
 fn parse_lifecycle_date(

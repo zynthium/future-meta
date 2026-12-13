@@ -1,91 +1,21 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::env;
-use std::fs;
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use future_meta::archive::decode_archive_bytes;
-use future_meta::symbol::derive_underlying_symbol;
-use future_meta::{ContractHandle, FutureMeta};
-use time::format_description::well_known::Rfc3339;
-use time::{Date, OffsetDateTime, UtcOffset};
+use future_meta::{
+    ContractHandle, ContractSymbol, FeeArchive, FutureMeta, ProductSymbol, Timestamp, TradingDate,
+};
 
 const DEFAULT_ARCHIVE_PATH: &str = "public/latest.fmeta.zst";
 const DEFAULT_QUERY_ITERS: usize = 1_000_000;
 const DEFAULT_LOAD_ITERS: usize = 100;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::from_env()?;
-    let bytes = fs::read(&config.archive_path)?;
-    let archive = decode_archive_bytes(&bytes)?;
-
-    println!("archive_path={}", config.archive_path.display());
-    println!("compressed_bytes={}", bytes.len());
-    println!("contracts={}", archive.contracts.len());
-    println!("fee_versions={}", archive.fee_versions.len());
-    println!("history_start={}", archive.history_start);
-    println!("history_end={}", archive.history_end);
-    println!("query_iters={}", config.query_iters);
-    println!("load_iters={}", config.load_iters);
-
-    let decode_result = measure_decode(&bytes, config.load_iters)?;
-    print_measurement("decode_archive_bytes", config.load_iters, decode_result);
-
-    let build_result = measure_index_build(&archive, config.load_iters)?;
-    print_measurement("FutureMeta::from_archive", config.load_iters, build_result);
-
-    let meta = FutureMeta::from_archive(archive.clone())?;
-    let clone_result = measure_clone(&meta, config.query_iters);
-    print_measurement("FutureMeta::clone", config.query_iters, clone_result);
-    let at = archive.history_end.clone();
-    let at_time = OffsetDateTime::parse(&at, &Rfc3339)?;
-    let trading_date = exchange_date(at_time);
-    let start_unix_nanos = i64::try_from(at_time.unix_timestamp_nanos())?;
-    let contract_symbols = current_contract_symbols(&archive);
-    let contract_handles = current_contract_handles(&meta, &contract_symbols)?;
-    let underlying_symbols = current_underlying_symbols(&contract_symbols);
-
-    println!("current_contract_samples={}", contract_symbols.len());
-    println!("current_contract_handle_samples={}", contract_handles.len());
-    println!("current_underlying_samples={}", underlying_symbols.len());
-
-    if contract_symbols.is_empty() {
-        return Err("archive has no open-ended current contract fee records".into());
-    }
-
-    let benchmarks = BenchmarkData {
-        meta: &meta,
-        contract_symbols: &contract_symbols,
-        contract_handles: &contract_handles,
-        underlying_symbols: &underlying_symbols,
-        at: &at,
-        at_time,
-        trading_date,
-        config: &config,
-    };
-    run_prepared_benchmarks(&benchmarks, start_unix_nanos)?;
-    run_query_benchmarks(&benchmarks);
-
-    Ok(())
-}
-
-#[derive(Debug)]
 struct Config {
     archive_path: PathBuf,
     query_iters: usize,
     load_iters: usize,
-}
-
-struct BenchmarkData<'a> {
-    meta: &'a FutureMeta,
-    contract_symbols: &'a [String],
-    contract_handles: &'a [ContractHandle],
-    underlying_symbols: &'a [String],
-    at: &'a str,
-    at_time: OffsetDateTime,
-    trading_date: Date,
-    config: &'a Config,
 }
 
 impl Config {
@@ -96,15 +26,14 @@ impl Config {
             .map_or_else(|| PathBuf::from(DEFAULT_ARCHIVE_PATH), PathBuf::from);
         let query_iters = args
             .next()
-            .map(|value| value.parse())
+            .map(|v| v.parse())
             .transpose()?
             .unwrap_or(DEFAULT_QUERY_ITERS);
         let load_iters = args
             .next()
-            .map(|value| value.parse())
+            .map(|v| v.parse())
             .transpose()?
             .unwrap_or(DEFAULT_LOAD_ITERS);
-
         Ok(Self {
             archive_path,
             query_iters,
@@ -113,197 +42,233 @@ impl Config {
     }
 }
 
-fn run_prepared_benchmarks(
-    data: &BenchmarkData<'_>,
-    start_unix_nanos: i64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let trading_day_result =
-        measure_trading_day(data.meta, data.trading_date, data.config.load_iters)?;
-    print_measurement(
-        "FutureMeta::for_trading_day",
-        data.config.load_iters,
-        trading_day_result,
-    );
+struct BenchmarkData<'a> {
+    meta: &'a FutureMeta,
+    contract_symbols: &'a [ContractSymbol],
+    contract_handles: &'a [ContractHandle],
+    products: &'a [ProductSymbol],
+    anchor_date: TradingDate,
+    anchor_instant: Timestamp,
+    cursor_handle: ContractHandle,
+    config: &'a Config,
+}
 
-    let day = data.meta.for_trading_day(data.trading_date)?;
-    let prepared_handles = data
-        .contract_handles
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::from_env()?;
+    let bytes = std::fs::read(&config.archive_path)?;
+    let archive = FeeArchive::decode(&bytes)?;
+
+    println!("archive_path={}", config.archive_path.display());
+    println!("compressed_bytes={}", bytes.len());
+    println!("contracts={}", archive.contracts.len());
+    println!("specs={}", archive.specs.len());
+    println!("fees={}", archive.fees.len());
+    println!("history_start={}", archive.history_start);
+    println!("last_fee_change_date={}", archive.last_fee_change_date);
+    println!("history_start_instant={}", archive.history_start_instant);
+    println!("query_iters={}", config.query_iters);
+    println!("load_iters={}", config.load_iters);
+
+    let decode_dur = measure_decode(&bytes, config.load_iters)?;
+    print_measurement("FeeArchive::decode", config.load_iters, decode_dur);
+
+    let index_dur = measure_index_build(&archive, config.load_iters)?;
+    print_measurement("FutureMeta::from_archive", config.load_iters, index_dur);
+
+    let e2e_dur = measure_encoded_load(&bytes, config.load_iters)?;
+    print_measurement("FutureMeta::from_encoded_bytes", config.load_iters, e2e_dur);
+
+    let anchor_date = archive.last_fee_change_date;
+    let anchor_instant = Timestamp::from_unix_secs(anchor_instant_secs(&archive, anchor_date)?)?;
+    let meta = FutureMeta::from_archive(archive)?;
+
+    let clone_dur = measure_clone(&meta, config.query_iters);
+    print_measurement("FutureMeta::clone", config.query_iters, clone_dur);
+
+    let mut active_symbols = Vec::new();
+    let mut active_handles = Vec::new();
+    let mut seen_products = HashSet::new();
+    let mut products = Vec::new();
+    let mut cursor_handle: Option<ContractHandle> = None;
+
+    for c in meta.contracts() {
+        let Ok(h) = meta.resolve_on(c.symbol.as_str(), anchor_date) else {
+            continue;
+        };
+        if meta.fee_on(h, anchor_date).is_err() {
+            continue;
+        }
+        if cursor_handle.is_none()
+            && c.expiry_date.is_none()
+            && meta.prepare_fees([h], anchor_date).is_ok()
+        {
+            cursor_handle = Some(h);
+        }
+        active_symbols.push(c.symbol.clone());
+        active_handles.push(h);
+        let prod = c.symbol.product();
+        if seen_products.insert(prod.clone()) {
+            products.push(prod);
+        }
+    }
+
+    if active_handles.is_empty() {
+        return Err("archive has no active fee contracts on last_fee_change_date".into());
+    }
+    let cursor_handle = match cursor_handle {
+        Some(h) => h,
+        None => active_handles
+            .iter()
+            .copied()
+            .find(|&h| meta.prepare_fees([h], anchor_date).is_ok())
+            .ok_or("archive has no preparable active contract")?,
+    };
+
+    println!("active_contract_samples={}", active_handles.len());
+    println!("active_product_samples={}", products.len());
+
+    let data = BenchmarkData {
+        meta: &meta,
+        contract_symbols: &active_symbols,
+        contract_handles: &active_handles,
+        products: &products,
+        anchor_date,
+        anchor_instant,
+        cursor_handle,
+        config: &config,
+    };
+    run_prepared_and_cursor_benchmarks(&data)?;
+    run_query_benchmarks(&data);
+    Ok(())
+}
+
+fn anchor_instant_secs(
+    archive: &FeeArchive,
+    date: TradingDate,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let max_eff = archive
+        .fees
         .iter()
-        .copied()
-        .filter(|handle| day.prepare_fee(*handle).is_ok())
-        .collect::<Vec<_>>();
-    let handle = *prepared_handles
-        .first()
-        .ok_or("archive has no current fees that can be prepared")?;
-    println!("prepared_handle_samples={}", prepared_handles.len());
+        .filter(|f| f.trading_date == date)
+        .map(|f| f.effective_from.unix_secs())
+        .max()
+        .ok_or("no fee record on last_fee_change_date")?;
+    Ok(max_eff + 12 * 3600)
+}
 
-    let cursor_prepare_result = measure_prepare_cursors(
+fn run_prepared_and_cursor_benchmarks(
+    data: &BenchmarkData<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let prepare_all_dur = measure_prepare_fees(
         data.meta,
-        std::slice::from_ref(&handle),
-        data.trading_date,
-        start_unix_nanos,
+        data.contract_handles,
+        data.anchor_date,
         data.config.load_iters,
     )?;
     print_measurement(
-        "FutureMeta::prepare_fee_cursors",
+        "FutureMeta::prepare_fees(all_active)",
         data.config.load_iters,
-        cursor_prepare_result,
+        prepare_all_dur,
     );
 
-    let prepared_result = measure_prepared_fee_queries(
+    let single = [data.cursor_handle];
+    let cur_create_dur = measure_cursors_create(
         data.meta,
-        handle,
-        data.trading_date,
-        start_unix_nanos,
+        &single,
+        data.anchor_instant,
+        data.config.load_iters,
+    )?;
+    print_measurement(
+        "FutureMeta::cursors(1)",
+        data.config.load_iters,
+        cur_create_dur,
+    );
+
+    let fast_dur = measure_cursor_fast_path(
+        data.meta,
+        data.cursor_handle,
+        data.anchor_instant,
         data.config.query_iters,
     )?;
     print_measurement(
-        "PreparedFeeCursors::advance_and_get_unix_nanos",
+        "FeeCursors::advance_and_get(fast_path)",
         data.config.query_iters,
-        prepared_result,
-    );
-
-    let cursor_advance_result = measure_cursor_day_advances(
-        data.meta,
-        handle,
-        data.trading_date,
-        start_unix_nanos,
-        data.config.load_iters,
-    )?;
-    print_measurement(
-        "PreparedFeeCursors::advance_to(next_day)",
-        data.config.load_iters,
-        cursor_advance_result,
+        fast_dur,
     );
     Ok(())
 }
 
 fn run_query_benchmarks(data: &BenchmarkData<'_>) {
-    let contract_result = measure_contract_asof_queries(
-        data.meta,
-        data.contract_symbols,
-        data.at,
-        data.config.query_iters,
-    );
+    let fee_by_sym_dur = measure_loop(data.config.query_iters, |i| {
+        let sym = &data.contract_symbols[i % data.contract_symbols.len()];
+        let f = data
+            .meta
+            .fee_on_by_symbol(sym, data.anchor_date)
+            .expect("active symbol has fee");
+        black_box(f.buy_margin_rate);
+    });
     print_measurement(
-        "contract_fee_asof",
+        "FutureMeta::fee_on_by_symbol",
         data.config.query_iters,
-        contract_result,
+        fee_by_sym_dur,
     );
 
-    let contract_at_result = measure_contract_at_queries(
-        data.meta,
-        data.contract_symbols,
-        data.at_time,
-        data.config.query_iters,
-    );
+    let fee_on_handle_dur = measure_loop(data.config.query_iters, |i| {
+        let h = data.contract_handles[i % data.contract_handles.len()];
+        let f = data
+            .meta
+            .fee_on(h, data.anchor_date)
+            .expect("active handle has fee");
+        black_box(f.buy_margin_rate);
+    });
     print_measurement(
-        "contract_fee_at",
+        "FutureMeta::fee_on",
         data.config.query_iters,
-        contract_at_result,
+        fee_on_handle_dur,
     );
 
-    let contract_on_result = measure_contract_on_queries(
-        data.meta,
-        data.contract_symbols,
-        data.trading_date,
-        data.config.query_iters,
-    );
-    print_measurement(
-        "contract_fee_on",
-        data.config.query_iters,
-        contract_on_result,
-    );
+    let spec_on_dur = measure_loop(data.config.query_iters, |i| {
+        let h = data.contract_handles[i % data.contract_handles.len()];
+        let s = data
+            .meta
+            .spec_on(h, data.anchor_date)
+            .expect("active handle has spec");
+        black_box(s.lot_size);
+    });
+    print_measurement("FutureMeta::spec_on", data.config.query_iters, spec_on_dur);
 
-    let handle_at_result = measure_handle_at_queries(
-        data.meta,
-        data.contract_handles,
-        data.at_time,
-        data.config.query_iters,
-    );
-    print_measurement(
-        "contract_fee_for_handle_at",
-        data.config.query_iters,
-        handle_at_result,
-    );
+    let spec_at_dur = measure_loop(data.config.query_iters, |i| {
+        let h = data.contract_handles[i % data.contract_handles.len()];
+        let s = data
+            .meta
+            .spec_at(h, data.anchor_instant)
+            .expect("active handle has spec at instant");
+        black_box(s.lot_size);
+    });
+    print_measurement("FutureMeta::spec_at", data.config.query_iters, spec_at_dur);
 
-    let handle_on_result = measure_handle_on_queries(
-        data.meta,
-        data.contract_handles,
-        data.trading_date,
-        data.config.query_iters,
-    );
+    let prod_dur = measure_loop(data.config.query_iters, |i| {
+        let p = &data.products[i % data.products.len()];
+        let count = data
+            .meta
+            .fees_on(p, data.anchor_date)
+            .expect("known product")
+            .count();
+        black_box(count);
+    });
     print_measurement(
-        "contract_fee_for_handle_on",
+        "FutureMeta::fees_on(iter)",
         data.config.query_iters,
-        handle_on_result,
+        prod_dur,
     );
-
-    run_underlying_benchmarks(data);
 }
 
-fn run_underlying_benchmarks(data: &BenchmarkData<'_>) {
-    if data.underlying_symbols.is_empty() {
-        return;
+fn measure_loop(iterations: usize, mut f: impl FnMut(usize)) -> Duration {
+    let start = Instant::now();
+    for i in 0..iterations {
+        f(i);
     }
-    let underlying_result = measure_underlying_queries(
-        data.meta,
-        data.underlying_symbols,
-        data.at,
-        data.config.query_iters,
-    );
-    print_measurement(
-        "underlying_fees_asof",
-        data.config.query_iters,
-        underlying_result,
-    );
-
-    let underlying_on_result = measure_underlying_on_queries(
-        data.meta,
-        data.underlying_symbols,
-        data.trading_date,
-        data.config.query_iters,
-    );
-    print_measurement(
-        "underlying_fees_on(iterator)",
-        data.config.query_iters,
-        underlying_on_result,
-    );
-}
-
-fn current_contract_symbols(archive: &future_meta::FeeArchiveV3) -> Vec<String> {
-    let contract_by_id: HashMap<u32, &str> = archive
-        .contracts
-        .iter()
-        .map(|contract| (contract.id, contract.symbol.as_str()))
-        .collect();
-
-    archive
-        .fee_versions
-        .iter()
-        .filter(|fee| fee.valid_to.is_none())
-        .filter_map(|fee| contract_by_id.get(&fee.contract_id).copied())
-        .map(ToOwned::to_owned)
-        .collect()
-}
-
-fn current_contract_handles(
-    meta: &FutureMeta,
-    symbols: &[String],
-) -> Result<Vec<ContractHandle>, Box<dyn std::error::Error>> {
-    Ok(symbols
-        .iter()
-        .map(|symbol| meta.resolve_contract(symbol))
-        .collect::<Result<Vec<_>, _>>()?)
-}
-
-fn current_underlying_symbols(contract_symbols: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    contract_symbols
-        .iter()
-        .filter_map(|symbol| derive_underlying_symbol(symbol).ok())
-        .filter(|underlying| seen.insert(underlying.clone()))
-        .collect()
+    start.elapsed()
 }
 
 fn measure_clone(meta: &FutureMeta, iterations: usize) -> Duration {
@@ -317,223 +282,82 @@ fn measure_clone(meta: &FutureMeta, iterations: usize) -> Duration {
 fn measure_decode(bytes: &[u8], iterations: usize) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
     for _ in 0..iterations {
-        let archive = decode_archive_bytes(bytes)?;
+        let archive = FeeArchive::decode(bytes)?;
         black_box(archive.contracts.len());
-        black_box(archive.fee_versions.len());
     }
     Ok(start.elapsed())
 }
 
 fn measure_index_build(
-    archive: &future_meta::FeeArchiveV3,
+    archive: &FeeArchive,
     iterations: usize,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
-        let archive = archive.clone();
+        let cloned = archive.clone();
         let start = Instant::now();
-        let meta = FutureMeta::from_archive(archive)?;
+        let meta = FutureMeta::from_archive(cloned)?;
         elapsed += start.elapsed();
         black_box(meta.contracts().len());
     }
     Ok(elapsed)
 }
 
-fn measure_trading_day(
-    meta: &FutureMeta,
-    trading_date: Date,
+fn measure_encoded_load(
+    bytes: &[u8],
     iterations: usize,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
     for _ in 0..iterations {
-        let day = meta.for_trading_day(trading_date)?;
-        black_box(day.trading_date());
+        let meta = FutureMeta::from_encoded_bytes(bytes)?;
+        black_box(meta.contracts().len());
     }
     Ok(start.elapsed())
 }
 
-fn measure_prepare_cursors(
+fn measure_prepare_fees(
     meta: &FutureMeta,
     handles: &[ContractHandle],
-    trading_date: Date,
-    start_unix_nanos: i64,
+    date: TradingDate,
     iterations: usize,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
     for _ in 0..iterations {
-        let cursors =
-            meta.prepare_fee_cursors(handles.iter().copied(), trading_date, start_unix_nanos)?;
+        let prepared = meta.prepare_fees(handles.iter().copied(), date)?;
+        black_box(prepared.len());
+    }
+    Ok(start.elapsed())
+}
+
+fn measure_cursors_create(
+    meta: &FutureMeta,
+    handles: &[ContractHandle],
+    start_ts: Timestamp,
+    iterations: usize,
+) -> Result<Duration, Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let cursors = meta.cursors(handles.iter().copied(), start_ts)?;
         black_box(cursors.len());
     }
     Ok(start.elapsed())
 }
 
-fn measure_prepared_fee_queries(
+fn measure_cursor_fast_path(
     meta: &FutureMeta,
     handle: ContractHandle,
-    trading_date: Date,
-    start_unix_nanos: i64,
+    start_ts: Timestamp,
     iterations: usize,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
-    let mut cursors = meta.prepare_fee_cursors([handle], trading_date, start_unix_nanos)?;
+    let mut cursors = meta.cursors([handle], start_ts)?;
+    let mut cur_ns = start_ts.unix_nanos();
     let start = Instant::now();
     for _ in 0..iterations {
-        let fee = cursors.advance_and_get_unix_nanos(0, start_unix_nanos)?;
+        cur_ns += 1_000;
+        let fee = cursors.advance_and_get(0, Timestamp::from_unix_nanos(cur_ns))?;
         black_box(fee.open_amount(70_000.0, 1.0));
     }
     Ok(start.elapsed())
-}
-
-fn measure_cursor_day_advances(
-    meta: &FutureMeta,
-    handle: ContractHandle,
-    trading_date: Date,
-    start_unix_nanos: i64,
-    iterations: usize,
-) -> Result<Duration, Box<dyn std::error::Error>> {
-    let mut cursors = meta.prepare_fee_cursors([handle], trading_date, start_unix_nanos)?;
-    let mut date = trading_date;
-    let start = Instant::now();
-    for _ in 0..iterations {
-        date = date.next_day().ok_or("benchmark date has no next day")?;
-        cursors.advance_to(date, exchange_midnight_unix_nanos(date)?)?;
-        black_box(cursors.current(0)?);
-    }
-    Ok(start.elapsed())
-}
-
-fn measure_contract_asof_queries(
-    meta: &FutureMeta,
-    symbols: &[String],
-    at: &str,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let symbol = &symbols[index % symbols.len()];
-        let fee = meta
-            .contract_fee_asof(symbol, at)
-            .unwrap_or_else(|err| panic!("contract_fee_asof failed for {symbol} at {at}: {err}"));
-        black_box(fee.rule_hash.as_str());
-    }
-    start.elapsed()
-}
-
-fn measure_contract_at_queries(
-    meta: &FutureMeta,
-    symbols: &[String],
-    at: OffsetDateTime,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let symbol = &symbols[index % symbols.len()];
-        let fee = meta
-            .contract_fee_at(symbol, at)
-            .unwrap_or_else(|err| panic!("contract_fee_at failed for {symbol} at {at}: {err}"));
-        black_box(fee.rule_hash.as_str());
-    }
-    start.elapsed()
-}
-
-fn measure_contract_on_queries(
-    meta: &FutureMeta,
-    symbols: &[String],
-    trading_date: Date,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let symbol = &symbols[index % symbols.len()];
-        let fee = meta
-            .contract_fee_on(symbol, trading_date)
-            .unwrap_or_else(|err| {
-                panic!("contract_fee_on failed for {symbol} on {trading_date}: {err}")
-            });
-        black_box(fee.rule_hash.as_str());
-    }
-    start.elapsed()
-}
-
-fn measure_handle_at_queries(
-    meta: &FutureMeta,
-    handles: &[ContractHandle],
-    at: OffsetDateTime,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let handle = handles[index % handles.len()];
-        let fee = meta
-            .contract_fee_for_handle_at(handle, at)
-            .unwrap_or_else(|err| {
-                panic!(
-                    "contract_fee_for_handle_at failed for contract id {} at {at}: {err}",
-                    handle.contract_id()
-                )
-            });
-        black_box(fee.rule_hash.as_str());
-    }
-    start.elapsed()
-}
-
-fn measure_handle_on_queries(
-    meta: &FutureMeta,
-    handles: &[ContractHandle],
-    trading_date: Date,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let handle = handles[index % handles.len()];
-        let fee = meta
-            .contract_fee_for_handle_on(handle, trading_date)
-            .unwrap_or_else(|err| {
-                panic!(
-                    "contract_fee_for_handle_on failed for contract id {} on {trading_date}: {err}",
-                    handle.contract_id()
-                )
-            });
-        black_box(fee.rule_hash.as_str());
-    }
-    start.elapsed()
-}
-
-fn measure_underlying_queries(
-    meta: &FutureMeta,
-    symbols: &[String],
-    at: &str,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let symbol = &symbols[index % symbols.len()];
-        let fees = meta.underlying_fees_asof(symbol, at).unwrap_or_else(|err| {
-            panic!("underlying_fees_asof failed for {symbol} at {at}: {err}")
-        });
-        black_box(fees.len());
-    }
-    start.elapsed()
-}
-
-fn measure_underlying_on_queries(
-    meta: &FutureMeta,
-    symbols: &[String],
-    trading_date: Date,
-    iterations: usize,
-) -> Duration {
-    let start = Instant::now();
-    for index in 0..iterations {
-        let symbol = &symbols[index % symbols.len()];
-        let count = meta
-            .underlying_fees_on(symbol, trading_date)
-            .unwrap_or_else(|err| {
-                panic!("underlying_fees_on failed for {symbol} on {trading_date}: {err}")
-            })
-            .count();
-        black_box(count);
-    }
-    start.elapsed()
 }
 
 fn print_measurement(name: &str, iterations: usize, elapsed: Duration) {
@@ -548,21 +372,10 @@ fn print_measurement(name: &str, iterations: usize, elapsed: Duration) {
     } else {
         iterations as u128 * 1_000_000_000 / elapsed.as_nanos()
     };
-
     println!(
         "{name}: total_ms={:.3} avg_ns={} ops_per_sec={}",
         elapsed.as_secs_f64() * 1_000.0,
         avg_ns,
         ops_per_sec
     );
-}
-
-fn exchange_date(at: OffsetDateTime) -> Date {
-    at.to_offset(UtcOffset::from_hms(8, 0, 0).expect("valid exchange UTC offset"))
-        .date()
-}
-
-fn exchange_midnight_unix_nanos(date: Date) -> Result<i64, Box<dyn std::error::Error>> {
-    let at = date.midnight().assume_offset(UtcOffset::from_hms(8, 0, 0)?);
-    Ok(i64::try_from(at.unix_timestamp_nanos())?)
 }

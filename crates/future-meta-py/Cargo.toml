@@ -2,6 +2,7 @@
 name = "future-meta-py"
 version = "0.9.1"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -18,9 +19,6 @@ extension-module = ["pyo3/extension-module"]
 [dependencies]
 future-meta = { path = "../future-meta", features = ["download"] }
 pyo3.workspace = true
-serde_json.workspace = true
-time.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

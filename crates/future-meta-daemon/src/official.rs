@@ -1,9 +1,9 @@
 //! Isolated staging store for manually obtained exchange evidence.
 
 use crate::db;
+use crate::model::{parse_fee_spec_json, parse_futures_symbol};
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeKind, FeeSpec};
-use future_meta::symbol::{SymbolKind, parse_symbol};
+use future_meta::FeeSpec;
 use reqwest::Url;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -81,13 +81,29 @@ pub struct OfficialFeeAdjustment {
     /// Human-readable contract scope from the official document.
     pub scope: String,
     /// Adjusted open fee, when the document states one.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_opt_fee_spec_compat"
+    )]
     pub open_fee: Option<FeeSpec>,
     /// Adjusted close-yesterday fee, when the document states one.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_opt_fee_spec_compat"
+    )]
     pub close_yesterday_fee: Option<FeeSpec>,
     /// Adjusted close-today fee, when the document states one.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_opt_fee_spec_compat"
+    )]
     pub close_today_fee: Option<FeeSpec>,
     /// Complete fee tuple from the retained parameter immediately before the
     /// transition. Present only when repairing a premature baseline boundary.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_opt_fee_tuple_compat"
+    )]
     pub previous_fees: Option<[FeeSpec; 3]>,
     /// First-party documents used to verify this adjustment.
     pub evidence: Vec<OfficialEvidence>,
@@ -159,11 +175,11 @@ pub fn apply_verified_adjustments(
             let Some(value) = value else {
                 bail!("verified official adjustment requires complete fee tuple: {symbol}");
             };
-            fees.push(serde_json::from_str::<FeeSpec>(&value)?);
+            fees.push(parse_fee_spec_json(&value)?);
         }
         let previous_fees = record
             .get::<_, Option<String>>(6)?
-            .map(|value| serde_json::from_str::<[FeeSpec; 3]>(&value))
+            .map(|value| parse_fee_tuple_json(&value))
             .transpose()?;
         let mut evidence_statement = evidence.prepare(
             "select e.canonical_url, e.sha256 from official_evidence e
@@ -487,10 +503,8 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
 }
 
 pub(crate) fn validate_adjustment(adjustment: &OfficialFeeAdjustment) -> Result<()> {
-    let parsed = parse_symbol(&adjustment.symbol)?;
-    if parsed.kind != SymbolKind::Futures {
-        bail!("official adjustment requires a concrete futures symbol");
-    }
+    let parsed = parse_futures_symbol(&adjustment.symbol)
+        .context("official adjustment requires a concrete futures symbol")?;
     OffsetDateTime::parse(&adjustment.effective_at, &Rfc3339)?;
     if adjustment.scope.trim().is_empty() {
         bail!("official adjustment scope cannot be empty");
@@ -512,7 +526,8 @@ pub(crate) fn validate_adjustment(adjustment: &OfficialFeeAdjustment) -> Result<
         }
     }
 
-    let allowed_domain = official_domain_for_exchange(&parsed.exchange)?;
+    let exchange = parsed.exchange().to_string();
+    let allowed_domain = official_domain_for_exchange(&exchange)?;
     let mut urls = BTreeSet::new();
     for evidence in &adjustment.evidence {
         if !urls.insert(&evidence.canonical_url) {
@@ -603,25 +618,29 @@ fn validate_sha256(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn parse_fee_tuple_json(raw: &str) -> Result<[FeeSpec; 3]> {
+    let values: [serde_json::Value; 3] = serde_json::from_str(raw)?;
+    let [a, b, c] = values;
+    Ok([
+        parse_fee_spec_json(&a.to_string())?,
+        parse_fee_spec_json(&b.to_string())?,
+        parse_fee_spec_json(&c.to_string())?,
+    ])
+}
+
 fn validate_fee(fee: &FeeSpec) -> Result<()> {
-    match fee.kind {
-        FeeKind::CnyPerLot | FeeKind::TurnoverRatePerTenThousand => {
-            let Some(value) = fee.value else {
-                bail!("official fee with a known unit must have a value");
-            };
-            if !value.is_finite() || value < 0.0 {
+    match fee {
+        FeeSpec::CnyPerLot { amount: value }
+        | FeeSpec::TurnoverRatePerTenThousand { rate: value } => {
+            if !value.is_finite() || *value < 0.0 {
                 bail!("official fee value must be finite and non-negative");
             }
         }
-        FeeKind::Zero => {
-            if fee.value != Some(0.0) {
-                bail!("zero official fee must have numeric value zero");
-            }
+        FeeSpec::Zero => {}
+        FeeSpec::Unknown { .. } => {
+            bail!("unknown fee units cannot be staged as official evidence");
         }
-        FeeKind::Unknown => bail!("unknown fee units cannot be staged as official evidence"),
-    }
-    if matches!(fee.raw_text.as_deref(), Some(text) if text.trim().is_empty()) {
-        bail!("official fee raw text cannot be blank");
+        _ => bail!("unsupported fee unit"),
     }
     Ok(())
 }

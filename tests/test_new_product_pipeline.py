@@ -73,9 +73,9 @@ class NewProductPipelineTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
         self.rules = json.loads((ROOT / "config/official-rules.json").read_text())
-        self.state = {"schema": 2, "checked_through": {ex: "2026-11-25" for ex in branch.EXCHANGES},
+        self.state = {"checked_through": {ex: "2026-11-25" for ex in branch.EXCHANGES},
                       "source_versions": {}, "exceptions": {}}
-        self.archive = {"contracts": []}
+        self.archive = {"contracts": [], "specs": []}
         self.store = collector.RawStore(self.work / "raw", None, False)
         self.site = website()
 
@@ -85,7 +85,27 @@ class NewProductPipelineTests(unittest.TestCase):
 
     def persist(self, runtime, registry):
         rows = inputs.normalized_rows([record()], self.archive, runtime, {}, {})
-        self.archive["contracts"] = rows
+        self.archive = {
+            "contracts": [
+                {
+                    "id": idx,
+                    "symbol": row["symbol"],
+                    "listing_date": row["listing_date"],
+                    "expiry_date": row["expiry_date"],
+                }
+                for idx, row in enumerate(rows, start=1)
+            ],
+            "specs": [
+                {
+                    "contract_id": idx,
+                    "lot_size": row["lot_size"],
+                    "tick_size": row["tick_size"],
+                    "trading_date": row["listing_date"],
+                    "trading_date_to": None,
+                }
+                for idx, row in enumerate(rows, start=1)
+            ],
+        }
         self.state["source_versions"]["new_products"] = registry
         self.state["checked_through"] = {ex: "2026-11-26" for ex in branch.EXCHANGES}
 
@@ -104,7 +124,6 @@ class NewProductPipelineTests(unittest.TestCase):
         self.assertIn("GFEX.aa2706@2026-11-26", exceptions["assumed_expiry"])
         self.persist(runtime, registry)
         self.state["checked_through"] = {ex: "2026-11-26" for ex in branch.EXCHANGES}
-        self.archive["contracts"] = [dict(rows[0], symbol="GFEX.aa2706")]
         self.store = collector.RawStore(self.work / "next-run", None, False)
         with patch.object(collector, "fetch_with_browser_fallback", side_effect=AssertionError("extra request")):
             second, reused = self.stage([record(day="2026-11-27")])

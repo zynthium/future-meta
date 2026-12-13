@@ -13,6 +13,16 @@ from pathlib import Path
 import data_branch as branch
 
 
+def _iso_date(raw):
+    if not raw:
+        raise ValueError("Contract identity requires a non-empty listing_date")
+    return (
+        f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+        if len(raw) == 8 and raw.isdigit()
+        else date.fromisoformat(raw).isoformat()
+    )
+
+
 def extract(backup, out, rules_out):
     backup, out, rules_out = Path(backup), Path(out), Path(rules_out)
     inventory = json.loads((backup / "inventory.json").read_text())
@@ -38,7 +48,7 @@ def extract(backup, out, rules_out):
             "without_observations": [],
         }
         for symbol, listing_date, provenance in conn.execute(
-            "select c.symbol,c.listing_date,p.provenance_json from contracts c join rebuild_contract_provenance p on p.contract_id=c.id"
+            "select c.symbol, c.listing_date, p.provenance_json from contracts c join rebuild_contract_provenance p on p.contract_id=c.id"
         ):
             data = json.loads(provenance)
             field = data.get("official_fields", {}).get("expiry_date", {})
@@ -51,19 +61,15 @@ def extract(backup, out, rules_out):
                     ).hexdigest()[:12]
                 )
                 exceptions["assumptions"][key] = assumption
-                exceptions["assumed_expiry"][
-                    branch.exception_key(symbol, listing_date)
-                ] = key
-        exceptions["assumed_expiry"] = {
-            k: exceptions["assumed_expiry"][k]
-            for k in sorted(exceptions["assumed_expiry"])
-        }
-        exceptions["without_observations"] = [
-            branch.exception_key(r[0], r[1])
-            for r in conn.execute(
-                "select symbol,listing_date from contracts c where not exists(select 1 from official_observations o where o.contract_id=c.id) order by symbol,listing_date"
-            )
-        ]
+                exceptions["assumed_expiry"][f"{symbol}@{_iso_date(listing_date)}"] = key
+        exceptions["without_observations"] = sorted(
+            {
+                f"{symbol}@{_iso_date(listing_date)}"
+                for symbol, listing_date in conn.execute(
+                    "select symbol, listing_date from contracts c where not exists(select 1 from official_observations o where o.contract_id=c.id)"
+                )
+            }
+        )
         snapshot = conn.execute(
             "select trading_date,canonical_url,body_sha256 from retained_parameter_documents where exchange='CFFEX' and trading_date<=? order by trading_date desc limit 1",
             (through,),

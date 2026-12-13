@@ -5,10 +5,9 @@
 //! hash-verified raw JSON snapshots and their date-bound manifest.
 
 use crate::db;
-use crate::model::AllowedRow;
+use crate::model::{AllowedRow, parse_futures_symbol};
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-use future_meta::symbol::{SymbolKind, parse_symbol};
+use future_meta::{FeeSpec, TradingStatus};
 use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -302,7 +301,7 @@ fn parse_compact_date(value: &str) -> Result<Date> {
 }
 
 fn is_futures_symbol(symbol: &str) -> bool {
-    parse_symbol(symbol).is_ok_and(|parsed| parsed.kind == SymbolKind::Futures)
+    parse_futures_symbol(symbol).is_ok()
 }
 
 fn parse_fee(value: &serde_json::Value, style: &str) -> Result<FeeSpec> {
@@ -320,22 +319,14 @@ fn parse_fee(value: &serde_json::Value, style: &str) -> Result<FeeSpec> {
         bail!("invalid DCE fee value {value}");
     }
     if value == 0.0 {
-        return Ok(FeeSpec {
-            kind: FeeKind::Zero,
-            value: Some(0.0),
-            raw_text: Some("0".to_owned()),
-        });
+        return Ok(FeeSpec::zero());
     }
-    let kind = match style.trim() {
-        "绝对值" => FeeKind::CnyPerLot,
-        "比例值" => FeeKind::TurnoverRatePerTenThousand,
+    match style.trim() {
+        "绝对值" => FeeSpec::cny_per_lot(value),
+        "比例值" => FeeSpec::turnover_rate_per_ten_thousand(value),
         other => bail!("unknown DCE fee style {other}"),
-    };
-    Ok(FeeSpec {
-        kind,
-        value: Some(value),
-        raw_text: Some(value.to_string()),
-    })
+    }
+    .ok_or_else(|| anyhow!("invalid DCE fee value {value}"))
 }
 
 /// Inputs for one offline, hash-verified DCE trading-calendar lifecycle import.

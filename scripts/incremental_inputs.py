@@ -9,8 +9,23 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-import data_branch as branch
 from update_schedule import CALENDAR
+
+
+def closed_weekdays_for_range(start_year, end_year, calendar_path=CALENDAR):
+    calendar = json.loads(Path(calendar_path).read_text())
+    if calendar["schema"] != 1:
+        raise ValueError("Unsupported official calendar")
+    years = calendar["years"]
+    closed = set()
+    if str(start_year - 1) in years:
+        closed.update(years[str(start_year - 1)]["closed_weekdays"])
+    for year in range(start_year, end_year + 1):
+        entry = years.get(str(year))
+        if entry is None:
+            raise ValueError(f"Official schedule calendar missing for {year}")
+        closed.update(entry["closed_weekdays"])
+    return sorted(closed)
 
 
 def trading_dates(start, end, calendar_path=CALENDAR):
@@ -203,14 +218,13 @@ def fee(kind, value, *, optional=False):
     number = float(value)
     if not math.isfinite(number) or number < 0:
         raise ValueError("Invalid official fee")
-    return {
-        "kind": {
-            "cny_per_lot": "CnyPerLot",
-            "rate_per_10k": "TurnoverRatePerTenThousand",
-        }[kind],
-        "value": number,
-        "raw_text": None,
-    }
+    if number == 0.0:
+        return "Zero"
+    variant = {
+        "cny_per_lot": ("CnyPerLot", "amount"),
+        "rate_per_10k": ("TurnoverRatePerTenThousand", "rate"),
+    }[kind]
+    return {variant[0]: {variant[1]: number}}
 
 
 def margin(value):
@@ -222,58 +236,208 @@ def margin(value):
     return value
 
 
-def normalized_rows(records, archive, rules, lifecycles, exceptions):
-    known = {row["symbol"]: row for row in archive["contracts"]}
+def _specs_by_contract(archive):
+    specs = {}
+    for spec in archive.get("specs", ()):
+        specs.setdefault(spec["contract_id"], []).append(spec)
+    return specs
+
+
+def spec_for_contract_on(specs_by_id, contract_id, observed):
+    candidates = specs_by_id.get(contract_id) or []
+    for spec in reversed(candidates):
+        start = iso_date(spec["trading_date"][:10])
+        end = spec.get("trading_date_to")
+        if start <= observed and (not end or observed < iso_date(end[:10])):
+            return spec
+    prior = [s for s in candidates if iso_date(s["trading_date"][:10]) <= observed]
+    return prior[-1] if prior else (candidates[-1] if candidates else None)
+
+
+def _find_known_contract(by_symbol, symbol, *, listing=None, observed=None, assumed_expiry=None):
+    candidates = by_symbol.get(symbol) or []
+    if not candidates:
+        return None
+    if listing is not None:
+        matched = [c for c in candidates if c.get("listing_date") and iso_date(c["listing_date"]) == listing]
+        if len(matched) > 1:
+            raise ValueError(f"Duplicate archived generation for {symbol}@{listing}")
+        return matched[0] if matched else None
+    exact = []
+    assumed = []
+    assumed_map = assumed_expiry or {}
+    for c in candidates:
+        if not c.get("listing_date") or not c.get("expiry_date"):
+            continue
+        c_list = iso_date(c["listing_date"])
+        c_exp = iso_date(c["expiry_date"])
+        if c_list <= observed <= c_exp:
+            exact.append(c)
+        elif (
+            c_list <= observed
+            and f"{symbol}@{c_list}" in assumed_map
+            and observed <= (date.fromisoformat(c_exp) + timedelta(days=31)).isoformat()
+        ):
+            assumed.append(c)
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise ValueError(f"Ambiguous active contract generation: {symbol} {observed}")
+    if len(assumed) == 1:
+        return assumed[0]
+    if len(assumed) > 1:
+        raise ValueError(f"Ambiguous assumed-expiry generation: {symbol} {observed}")
+    return None
+
+
+def _resolve_delivery_year_month(exchange, product_contract, listing_date, observed_hint=None):
+    product, digits = re.fullmatch(r"([A-Za-z]+)(\d+)", product_contract).groups()
+    if exchange == "CZCE":
+        if listing_date:
+            base_year = int(listing_date[:4])
+            year = min(y for y in range(base_year, base_year + 3) if y % 10 == int(digits[0]))
+        else:
+            ref = int(observed_hint[:4])
+            year = next(y for y in range(ref - 1, ref + 3) if y % 10 == int(digits[0]))
+    else:
+        year = 2000 + int(digits[:2])
+    return product, year, int(digits[-2:])
+
+
+def recompute_lifecycle_expiry(rules, symbol, listing_date, observed_hint=None, *, new_products=None):
+    admitted = rules.get("new_product_lifecycles", {}).get(symbol)
+    if admitted is not None:
+        return admitted[1], admitted[2]
+    exchange, contract = symbol.split(".")
+    if exchange == "DCE" and contract.endswith("F"):
+        digits = re.fullmatch(r"[a-z]+(\d{4})F", contract)[1]
+        year, month = 2000 + int(digits[:2]), int(digits[2:])
+        expiry_month = year * 12 + month - 2
+        expires = month_days(rules, expiry_month // 12, expiry_month % 12 + 1)[-1]
+        return expires, rules["lifecycle_calendars"][expires[:4]].get("assumption")
+    from collect_contract_specs import symbol_parts
+
+    parts = symbol_parts(exchange, contract)
+    if parts and new_products:
+        bundle = (new_products.get("products") or {}).get(f"{parts[0]}.{parts[2]}")
+        if bundle is not None:
+            from new_product_admission import expiry_date as new_product_expiry_date
+
+            return new_product_expiry_date(rules, bundle, contract, observed_hint or listing_date)
+    product, year, month = _resolve_delivery_year_month(exchange, contract, listing_date, observed_hint)
+    expires = expiry(rules, exchange, product, year, month)
+    assumption = rules["lifecycle_calendars"][str(year)].get("assumption")
+    return expires, assumption
+
+
+def _store_calendar_assumption(exceptions, exc_key, assumption):
+    key = (
+        "calendar-"
+        + hashlib.sha256(json.dumps(assumption, sort_keys=True).encode()).hexdigest()[:12]
+    )
+    exceptions.setdefault("assumptions", {})[key] = assumption
+    exceptions.setdefault("assumed_expiry", {})[exc_key] = key
+
+
+def _prune_unused_assumptions(exceptions):
+    referenced = set((exceptions.get("assumed_expiry") or {}).values())
+    assumptions = exceptions.get("assumptions")
+    if isinstance(assumptions, dict):
+        for k in list(assumptions):
+            if k not in referenced:
+                del assumptions[k]
+
+
+def _append_expiry_revision(expiry_revisions, seen_revisions, symbol, listing, expires):
+    if expiry_revisions is None:
+        return
+    identity = (symbol, listing)
+    if identity in seen_revisions:
+        if seen_revisions[identity] != expires:
+            raise ValueError(f"Conflicting expiry revisions for {symbol}@{listing}")
+        return
+    seen_revisions[identity] = expires
+    expiry_revisions.append(
+        {"symbol": symbol, "listing_date": listing, "expiry_date": expires}
+    )
+
+
+def normalized_rows(records, archive, rules, lifecycles, exceptions, *, expiry_revisions=None, new_products=None, seen_revisions=None):
+    by_symbol = {}
+    for row in archive["contracts"]:
+        by_symbol.setdefault(row["symbol"], []).append(row)
+    specs_by_id = _specs_by_contract(archive)
+    assumed_expiry = exceptions.get("assumed_expiry", {})
+    if seen_revisions is None:
+        seen_revisions = {}
     output = []
     for record in records:
         symbol = f"{record['exchange']}.{record['symbol']}"
         observed = record["date"]
         spec = specification(rules, symbol, observed)
-        previous = known.get(symbol)
         if symbol in lifecycles:
             listing, expires = lifecycles[symbol]
-            if not listing or not expires:
-                raise ValueError(f"Incomplete lifecycle: {symbol}")
-            exceptions.get("assumed_expiry", {}).pop(
-                branch.exception_key(symbol, listing), None
-            )
+            previous = _find_known_contract(by_symbol, symbol, listing=listing)
+            exc_key = f"{symbol}@{listing}"
+            exceptions.get("assumed_expiry", {}).pop(exc_key, None)
+            if previous and iso_date(previous["expiry_date"]) != expires:
+                _append_expiry_revision(expiry_revisions, seen_revisions, symbol, listing, expires)
         elif record["exchange"] in ("SHFE", "INE"):
             raise ValueError(f"Missing dated official CBI: {symbol}")
-        elif previous:
-            listing, expires = (
-                iso_date(previous["listing_date"]),
-                iso_date(previous["expiry_date"]),
-            )
         else:
-            listing, expires, assumption = new_lifecycle(rules, symbol, observed)
-            if assumption:
-                key = (
-                    "calendar-"
-                    + hashlib.sha256(
-                        json.dumps(assumption, sort_keys=True).encode()
-                    ).hexdigest()[:12]
-                )
-                exceptions.setdefault("assumptions", {})[key] = assumption
-                exceptions.setdefault("assumed_expiry", {})[
-                    branch.exception_key(symbol, listing)
-                ] = key
+            previous = _find_known_contract(
+                by_symbol, symbol, observed=observed, assumed_expiry=assumed_expiry
+            )
+            if previous:
+                listing = iso_date(previous["listing_date"])
+                prev_expires = iso_date(previous["expiry_date"])
+                exc_key = f"{symbol}@{listing}"
+                if exc_key in exceptions.get("assumed_expiry", {}):
+                    expires, assumption = recompute_lifecycle_expiry(
+                        rules, symbol, listing, observed, new_products=new_products
+                    )
+                    if assumption:
+                        _store_calendar_assumption(exceptions, exc_key, assumption)
+                    else:
+                        exceptions["assumed_expiry"].pop(exc_key, None)
+                    if expires != prev_expires:
+                        _append_expiry_revision(
+                            expiry_revisions, seen_revisions, symbol, listing, expires
+                        )
+                else:
+                    expires = prev_expires
+            else:
+                listing, expires, assumption = new_lifecycle(rules, symbol, observed)
+                if assumption:
+                    _store_calendar_assumption(exceptions, f"{symbol}@{listing}", assumption)
         if not listing or not expires:
             raise ValueError(f"Incomplete lifecycle: {symbol}")
         if observed > expires and record["exchange"] == "CFFEX":
             continue  # Explicit expiry filters an unchanged product-wide snapshot.
         if not listing <= observed <= expires:
             raise ValueError(f"Observation contradicts lifecycle: {symbol} {observed}")
-        start = spec["valid_from"]
+        if spec.get("valid_from_phase") == "settlement" and previous:
+            prev_spec = spec_for_contract_on(specs_by_id, previous["id"], observed)
+            if prev_spec is None or (prev_spec["lot_size"], prev_spec["tick_size"]) != (
+                spec["lot_size"],
+                spec["tick_size"],
+            ):
+                raise ValueError(f"Unresolved settlement specification boundary: {symbol}")
+        rule_trade_date = spec.get("valid_from_trade_date") or spec["valid_from"][:10]
         if (
-            spec.get("valid_from_phase") == "settlement"
-            and previous
-            and (previous["lot_size"], previous["tick_size"])
-            != (spec["lot_size"], spec["tick_size"])
+            spec.get("valid_from_phase") == "instant"
+            and "T" in spec["valid_from"]
+            and not (previous is None and listing > rule_trade_date)
         ):
-            raise ValueError(f"Unresolved settlement specification boundary: {symbol}")
-        spec_start = start if "T" in start else start + "T00:00:00+08:00"
-        if previous is None and listing > start[:10]:
-            spec_start = listing + "T00:00:00+08:00"
+            spec_effective_at = spec["valid_from"]
+            spec_trade_date = spec.get("valid_from_trade_date") or None
+        else:
+            spec_effective_at = None
+            spec_trade_date = (
+                max(rule_trade_date, listing)
+                if previous is None
+                else (spec.get("valid_from_trade_date") or None)
+            )
         output.append(
             {
                 "symbol": symbol,
@@ -281,8 +445,8 @@ def normalized_rows(records, archive, rules, lifecycles, exceptions):
                 "expiry_date": expires,
                 "lot_size": spec["lot_size"],
                 "tick_size": spec["tick_size"],
-                "spec_effective_at": spec_start,
-                "spec_trade_date": spec.get("valid_from_trade_date") or None,
+                "spec_effective_at": spec_effective_at,
+                "spec_trade_date": spec_trade_date,
                 "buy_margin_rate": margin(record["long_margin_ratio"]),
                 "sell_margin_rate": margin(record["short_margin_ratio"]),
                 "open_fee": fee(record["fee_type"], record["open_fee"]),
@@ -296,17 +460,61 @@ def normalized_rows(records, archive, rules, lifecycles, exceptions):
                 "source_updated_at": None,
             }
         )
+    _prune_unused_assumptions(exceptions)
     return output
+
+
+def reconcile_pending_expiry_revisions(archive, rules, exceptions, expiry_revisions, seen_revisions, *, new_products=None):
+    assumed = exceptions.get("assumed_expiry") or {}
+    pending = set(exceptions.get("without_observations") or ())
+    if not pending:
+        return
+    for contract in archive["contracts"]:
+        if not contract.get("listing_date") or not contract.get("expiry_date"):
+            continue
+        listing = iso_date(contract["listing_date"])
+        prev_expires = iso_date(contract["expiry_date"])
+        exc_key = f"{contract['symbol']}@{listing}"
+        if exc_key not in pending or exc_key not in assumed:
+            continue
+        expires, assumption = recompute_lifecycle_expiry(
+            rules, contract["symbol"], listing, new_products=new_products
+        )
+        if assumption:
+            _store_calendar_assumption(exceptions, exc_key, assumption)
+        else:
+            assumed.pop(exc_key, None)
+        if expires != prev_expires:
+            _append_expiry_revision(
+                expiry_revisions, seen_revisions, contract["symbol"], listing, expires
+            )
+    _prune_unused_assumptions(exceptions)
+
+
+def _decode_fee_spec(raw):
+    if raw == "Zero":
+        return 0.0, None
+    if isinstance(raw, dict):
+        if "CnyPerLot" in raw:
+            return float(raw["CnyPerLot"]["amount"]), "cny_per_lot"
+        if "TurnoverRatePerTenThousand" in raw:
+            return float(raw["TurnoverRatePerTenThousand"]["rate"]), "rate_per_10k"
+    raise ValueError(f"Unsupported Schema 5 FeeSpec: {raw!r}")
 
 
 def cffex_baseline(archive, previous):
     latest = {}
-    for row in archive["fee_versions"]:
-        latest[row["contract_id"]] = row
+    for row in archive["fees"]:
+        start = iso_date(row["trading_date"][:10])
+        end = row.get("trading_date_to")
+        if start <= previous and (not end or previous < iso_date(end[:10])):
+            latest[row["contract_id"]] = row
     rows = []
     for contract in archive["contracts"]:
         if not contract["symbol"].startswith("CFFEX.") or not (
-            iso_date(contract["listing_date"])
+            contract.get("listing_date")
+            and contract.get("expiry_date")
+            and iso_date(contract["listing_date"])
             <= previous
             <= iso_date(contract["expiry_date"])
         ):
@@ -316,11 +524,25 @@ def cffex_baseline(archive, previous):
             raise ValueError(
                 f"CFFEX baseline has no parameter state: {contract['symbol']}"
             )
-        kind = {
-            "CnyPerLot": "cny_per_lot",
-            "TurnoverRatePerTenThousand": "rate_per_10k",
-            "Zero": "cny_per_lot",
-        }[record["open_fee"]["kind"]]
+        decoded = {}
+        nonzero_kinds = set()
+        for source in (
+            "open_fee",
+            "close_yesterday_fee",
+            "close_today_fee",
+            "intraday_open_fee",
+        ):
+            raw = record.get(source)
+            if raw is None:
+                decoded[source] = None
+                continue
+            val, unit = _decode_fee_spec(raw)
+            decoded[source] = val
+            if val != 0.0 and unit is not None:
+                nonzero_kinds.add(unit)
+        if len(nonzero_kinds) > 1:
+            raise ValueError("CFFEX snapshot has mixed nonzero fee units")
+        kind = next(iter(nonzero_kinds)) if nonzero_kinds else "cny_per_lot"
         row = {
             "date": previous,
             "exchange": "CFFEX",
@@ -328,21 +550,11 @@ def cffex_baseline(archive, previous):
             "fee_type": kind,
             "long_margin_ratio": record["buy_margin_rate"],
             "short_margin_ratio": record["sell_margin_rate"],
+            "open_fee": decoded["open_fee"],
+            "offset_fee": decoded["close_yesterday_fee"],
+            "close_today_fee": decoded["close_today_fee"],
+            "intraday_open_fee": decoded["intraday_open_fee"],
         }
-        for source, target in [
-            ("open_fee", "open_fee"),
-            ("close_yesterday_fee", "offset_fee"),
-            ("close_today_fee", "close_today_fee"),
-            ("intraday_open_fee", "intraday_open_fee"),
-        ]:
-            value = record.get(source)
-            row[target] = None if value is None else value["value"]
-            if (
-                value
-                and value["value"] != 0
-                and value["kind"] != record["open_fee"]["kind"]
-            ):
-                raise ValueError("CFFEX snapshot has mixed nonzero fee units")
         rows.append(row)
     return rows
 
@@ -350,12 +562,6 @@ def cffex_baseline(archive, previous):
 def collect_interval(archive, state, rules, days, work):
     """Collect every missing daily snapshot, sharing one cache/browser session."""
     import collect_settle_params as collector
-
-    if state.get("schema") != 2:
-        raise ValueError(
-            "update-state.json must be schema 2 before daily collection; run upgrade_state_schema2 first"
-        )
-    branch.validate_exceptions_schema2(state.get("exceptions"))
 
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -447,28 +653,45 @@ def collect_interval(archive, state, rules, days, work):
         source_versions["new_products"] = new_products
     exceptions = copy.deepcopy(state["exceptions"])
     snapshots = []
+    expiry_revisions = []
+    seen_revisions = {}
     for day in days:
         for exchange in ("CFFEX", "CZCE", "DCE", "GFEX", "INE", "SHFE"):
             selected = [
                 r for r in records if r["date"] == day and r["exchange"] == exchange
             ]
             normalized = normalized_rows(
-                selected, archive, rules, lifecycle_by_day[day], exceptions
+                selected,
+                archive,
+                rules,
+                lifecycle_by_day[day],
+                exceptions,
+                expiry_revisions=expiry_revisions,
+                new_products=new_products,
+                seen_revisions=seen_revisions,
             )
             snapshots.append(
                 {"exchange": exchange, "trade_date": day, "rows": normalized}
             )
-    observed_keys = {
-        branch.exception_key(r["symbol"], r["listing_date"])
-        for s in snapshots
-        for r in s["rows"]
+    observed_identities = {
+        f"{r['symbol']}@{r['listing_date']}" for s in snapshots for r in s["rows"]
     }
-    exceptions["without_observations"] = [
-        entry
-        for entry in exceptions.get("without_observations", [])
-        if entry not in observed_keys
-    ]
-    return snapshots, source_versions, exceptions
+    exceptions["without_observations"] = sorted(
+        {
+            s
+            for s in exceptions.get("without_observations", [])
+            if s not in observed_identities
+        }
+    )
+    reconcile_pending_expiry_revisions(
+        archive,
+        rules,
+        exceptions,
+        expiry_revisions,
+        seen_revisions,
+        new_products=new_products,
+    )
+    return snapshots, source_versions, exceptions, expiry_revisions
 
 
 def cached_cbi(store, exchange, day, url):

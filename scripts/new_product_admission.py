@@ -81,6 +81,35 @@ def validate(key, bundle, through):
         raise ValueError("Invalid persisted official entrypoints")
 
 
+def _specs_by_contract(archive):
+    specs = {}
+    for spec in archive.get("specs", ()):
+        specs.setdefault(spec["contract_id"], []).append(spec)
+    return specs
+
+
+def _find_known_contract(by_symbol, symbol, *, listing=None, observed=None):
+    from incremental_inputs import iso_date
+
+    candidates = by_symbol.get(symbol) or []
+    if not candidates:
+        return None
+    if listing is not None:
+        matched = [c for c in candidates if c.get("listing_date") and iso_date(c["listing_date"]) == listing]
+        return matched[0] if matched else None
+    if observed is not None:
+        matched = [
+            c
+            for c in candidates
+            if c.get("listing_date")
+            and c.get("expiry_date")
+            and iso_date(c["listing_date"]) <= observed <= iso_date(c["expiry_date"])
+        ]
+        if matched:
+            return matched[0]
+    return candidates[-1]
+
+
 def validate_registry(registry, archive, through, rules):
     """Check serialized small rules against the exact archive they accompany."""
     from incremental_inputs import iso_date
@@ -90,6 +119,7 @@ def validate_registry(registry, archive, through, rules):
             or not isinstance(registry["products"], dict)):
         raise ValueError("Invalid new-product checkpoint schema")
     products = {}
+    specs_by_id = _specs_by_contract(archive)
     for row in archive["contracts"]:
         exchange, contract = row["symbol"].split(".")
         parts = symbol_parts(exchange, contract)
@@ -103,8 +133,15 @@ def validate_registry(registry, archive, through, rules):
         if key in static:
             continue  # Explicitly reviewed static revisions take precedence.
         for contract in products[key]:
-            if ((contract["lot_size"], contract["tick_size"]) != (bundle["lot_size"], bundle["tick_size"])
-                    or int(contract["symbol"][-2:]) not in bundle["delivery_months"]):
+            contract_specs = specs_by_id.get(contract["id"]) or []
+            if (
+                not contract_specs
+                or any(
+                    (s["lot_size"], s["tick_size"]) != (bundle["lot_size"], bundle["tick_size"])
+                    for s in contract_specs
+                )
+                or int(contract["symbol"][-2:]) not in bundle["delivery_months"]
+            ):
                 raise ValueError("New-product registry conflicts with archive specification/scope")
             listing = iso_date(contract["listing_date"])
             if listing < bundle["launch_date"] or (contract["symbol"] in bundle["launch_symbols"] and listing != bundle["launch_date"]):
@@ -186,9 +223,12 @@ def stage(archive, state, rules, records, lifecycles, store):
     previous = next(iter(state["checked_through"].values()))
     validate_registry(saved, archive, previous, rules)
     static = {(r["exchange"], r["product"]) for r in rules.get("specifications", [])}
-    known = {r["symbol"]: r for r in archive["contracts"]}
+    by_symbol = {}
+    for row in archive["contracts"]:
+        by_symbol.setdefault(row["symbol"], []).append(row)
+    specs_by_id = _specs_by_contract(archive)
     baseline_products = set()
-    for symbol in known:
+    for symbol in by_symbol:
         ex, contract = symbol.split(".")
         parts = symbol_parts(ex, contract)
         if parts:
@@ -228,31 +268,35 @@ def stage(archive, state, rules, records, lifecycles, store):
             raise ValueError("New contract contradicts official delivery month scope")
         if observed < bundle["launch_date"]:
             raise ValueError("New-product observation predates official launch")
-        if symbol in known and (known[symbol]["lot_size"], known[symbol]["tick_size"]) != (bundle["lot_size"], bundle["tick_size"]):
-            raise ValueError("New-product checkpoint conflicts with archive specification")
         cbi = lifecycles.get(observed, {}).get(symbol)
         if cbi:
             listing, expires = cbi
             if not listing or not expires:
                 raise ValueError(f"Incomplete official CBI lifecycle: {symbol}")
+            old = _find_known_contract(by_symbol, symbol, listing=listing)
             assumption = None
-        elif symbol in known:
-            old = known[symbol]
-            listing, expires = iso_date(old["listing_date"]), iso_date(old["expiry_date"])
-            assumption = None  # Previously persisted labels remain in state exceptions.
         else:
-            if symbol in bundle["launch_symbols"]:
-                listing = bundle["launch_date"]
+            old = _find_known_contract(by_symbol, symbol, observed=observed)
+            if old:
+                listing, expires = iso_date(old["listing_date"]), iso_date(old["expiry_date"])
+                assumption = None  # Previously persisted labels remain in state exceptions.
             else:
-                listing, official_expiry, source = listing_date(bundle, symbol, observed, store)
-                bundle["latest_listing_source"] = source
-                bundle["binding_sha256"] = binding(bundle)
-                if official_expiry is not None:
-                    expires, assumption = official_expiry, None
+                if symbol in bundle["launch_symbols"]:
+                    listing = bundle["launch_date"]
                 else:
+                    listing, official_expiry, source = listing_date(bundle, symbol, observed, store)
+                    bundle["latest_listing_source"] = source
+                    bundle["binding_sha256"] = binding(bundle)
+                    if official_expiry is not None:
+                        expires, assumption = official_expiry, None
+                    else:
+                        expires, assumption = expiry_date(rules, bundle, contract, observed)
+                if symbol in bundle["launch_symbols"]:
                     expires, assumption = expiry_date(rules, bundle, contract, observed)
-            if symbol in bundle["launch_symbols"]:
-                expires, assumption = expiry_date(rules, bundle, contract, observed)
+        if old:
+            old_specs = specs_by_id.get(old["id"]) or []
+            if any((s["lot_size"], s["tick_size"]) != (bundle["lot_size"], bundle["tick_size"]) for s in old_specs):
+                raise ValueError("New-product checkpoint conflicts with archive specification")
         from incremental_inputs import trading_dates
 
         if not trading_dates(listing, listing) or date.fromisoformat(expires).weekday() >= 5:
@@ -284,10 +328,11 @@ def stage(archive, state, rules, records, lifecycles, store):
                 if (day, symbol) in present:
                     continue
                 explicit = lifecycles.get(day, {}).get(symbol)
+                old = _find_known_contract(by_symbol, symbol, observed=day)
                 if explicit:
                     listing, expires = explicit
-                elif symbol in known:
-                    listing, expires = iso_date(known[symbol]["listing_date"]), iso_date(known[symbol]["expiry_date"])
+                elif old:
+                    listing, expires = iso_date(old["listing_date"]), iso_date(old["expiry_date"])
                 else:
                     listing = bundle["launch_date"]
                     expires, _ = expiry_date(rules, bundle, symbol.split(".")[1], day)

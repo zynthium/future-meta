@@ -106,24 +106,6 @@ class OfficialUpdateTests(unittest.TestCase):
             self.assertEqual(commits[-1]["checked_through"], state["checked_through"])
             self.assertIsNone(commits[-1]["last_success_at"])
 
-    def test_normal_update_rejects_schema1_before_beginning_attempt(self):
-        manifest, state = snapshot()
-        state["schema"] = 1
-        args = type("Args", (), {"republish_current": False, "repo": "repo"})()
-        gate = {
-            "should_update": True,
-            "slot": "evening",
-            "evaluated_at": "2026-11-02T18:45:00+08:00",
-        }
-        with (
-            patch.object(update, "scheduled_decision", return_value=gate),
-            patch.object(branch, "read", return_value=("parent", manifest, state)),
-            patch.object(branch, "commit") as commit,
-        ):
-            with self.assertRaisesRegex(ValueError, "schema 2"):
-                update.update(args)
-        commit.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()
@@ -155,84 +137,3 @@ class PublicationVerificationTests(unittest.TestCase):
             self.assertEqual(commit.call_args.args[2], manifest)
             self.assertEqual(commit.call_args.args[3], state)
             self.assertIsNone(state["last_success_at"])
-
-    def test_upgrade_state_schema2_upgrades_without_schedule_or_checkpoint_change(self):
-        manifest, state = snapshot()
-        state["schema"] = 1
-        state["last_success_at"] = "2026-12-10T10:55:10+00:00"
-        state["exceptions"] = {
-            "assumptions": {"calendar-1": {"year": 2027}},
-            "assumed_expiry": {"CZCE.ZC701": "calendar-1"},
-            "without_observations": ["CFFEX.IC2702"],
-        }
-        archive = {
-            "contracts": [
-                {"id": 1, "symbol": "CZCE.ZC701", "listing_date": "20260112"},
-                {"id": 2, "symbol": "CFFEX.IC2702", "listing_date": "20261221"},
-            ]
-        }
-        with tempfile.TemporaryDirectory() as temp:
-            args = type(
-                "Args",
-                (),
-                {
-                    "republish_current": False,
-                    "upgrade_state_schema2": True,
-                    "repo": "repo",
-                    "work_dir": Path(temp) / "work",
-                },
-            )()
-            with (
-                patch.object(
-                    update,
-                    "scheduled_decision",
-                    side_effect=AssertionError("must not check trading window"),
-                ),
-                patch.object(branch, "read", return_value=("parent", manifest, state)),
-                patch.object(update, "restore_archive", return_value=(Path("x"), archive)),
-                patch.object(branch, "commit", return_value="upgraded-sha") as commit,
-                patch.object(update.publish_data, "verify_live") as verify_live,
-            ):
-                result = update.update(args)
-        self.assertTrue(result["upgraded"])
-        self.assertFalse(result["publish"])
-        self.assertEqual(result["commit"], "upgraded-sha")
-        self.assertEqual(result["assumed_expiry_count"], 1)
-        self.assertEqual(result["without_observations_count"], 1)
-        self.assertEqual(commit.call_args.args[2], manifest)
-        upgraded = commit.call_args.args[3]
-        self.assertEqual(upgraded["schema"], 2)
-        self.assertEqual(
-            upgraded["exceptions"]["assumed_expiry"],
-            {"CZCE.ZC701@2026-01-12": "calendar-1"},
-        )
-        self.assertEqual(
-            upgraded["exceptions"]["without_observations"],
-            ["CFFEX.IC2702@2026-12-21"],
-        )
-        self.assertEqual(upgraded["last_success_at"], "2026-12-10T10:55:10+00:00")
-        verify_live.assert_called_once_with("repo", "upgraded-sha", manifest, upgraded)
-
-    def test_upgrade_state_schema2_is_idempotent_when_already_schema2(self):
-        manifest, state = snapshot()
-        with tempfile.TemporaryDirectory() as temp:
-            args = type(
-                "Args",
-                (),
-                {
-                    "republish_current": False,
-                    "upgrade_state_schema2": True,
-                    "repo": "repo",
-                    "work_dir": Path(temp) / "work",
-                },
-            )()
-            with (
-                patch.object(branch, "read", return_value=("parent", manifest, state)),
-                patch.object(update, "restore_archive") as restore,
-                patch.object(branch, "commit") as commit,
-            ):
-                result = update.update(args)
-        self.assertEqual(result["reason"], "already_schema_2")
-        self.assertFalse(result["upgraded"])
-        restore.assert_not_called()
-        commit.assert_not_called()

@@ -1,11 +1,10 @@
 //! Materialize retained, paired official adjustment documents as fee history.
 
 use crate::db;
-use crate::model::AllowedRow;
+use crate::model::{AllowedRow, derive_product_symbol};
 use crate::official::{EvidenceKind, OfficialEvidence, OfficialFeeAdjustment, validate_adjustment};
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeSpec, TradingStatus};
-use future_meta::symbol::derive_underlying_symbol;
+use future_meta::{FeeSpec, TradingStatus};
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -153,7 +152,7 @@ pub fn import_adjustments(
             }
             metadata
         } else {
-            let product = derive_underlying_symbol(symbol)?;
+            let product = derive_product_symbol(symbol)?;
             let candidates = product_metadata
                 .get(&product)
                 .ok_or_else(|| anyhow!("official contract metadata missing for {symbol}"))?;
@@ -382,19 +381,19 @@ fn load_staged_adjustments(path: &Path) -> Result<Vec<OfficialFeeAdjustment>> {
             scope: record.get(3)?,
             open_fee: record
                 .get::<_, Option<String>>(4)?
-                .map(|json| serde_json::from_str(&json))
+                .map(|json| crate::model::parse_fee_spec_json(&json))
                 .transpose()?,
             close_yesterday_fee: record
                 .get::<_, Option<String>>(5)?
-                .map(|json| serde_json::from_str(&json))
+                .map(|json| crate::model::parse_fee_spec_json(&json))
                 .transpose()?,
             close_today_fee: record
                 .get::<_, Option<String>>(6)?
-                .map(|json| serde_json::from_str(&json))
+                .map(|json| crate::model::parse_fee_spec_json(&json))
                 .transpose()?,
             previous_fees: record
                 .get::<_, Option<String>>(7)?
-                .map(|json| serde_json::from_str(&json))
+                .map(|json| crate::model::parse_fee_tuple_json(&json))
                 .transpose()?,
             evidence,
         });

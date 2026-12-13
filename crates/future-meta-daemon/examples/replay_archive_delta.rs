@@ -1,8 +1,11 @@
 //! Offline acceptance: remove the last interval, replay official observations,
 //! and compare the resulting business history to the approved published archive.
+
 use anyhow::{Context, Result, ensure};
-use future_meta::archive::{decode_archive_bytes, encode_archive_bytes, sha256_hex};
+use future_meta::{ContractId, FeeArchive, SCHEMA_VERSION, Timestamp, TradingDate};
+use future_meta_daemon::model::{exchange_hms_timestamp, sha256_hex};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[allow(clippy::too_many_lines)]
@@ -12,61 +15,77 @@ fn main() -> Result<()> {
         args.len() == 4,
         "usage: replay_archive_delta ARCHIVE BATCH_JSON OUT"
     );
-    let original = decode_archive_bytes(&std::fs::read(&args[1])?)?;
+    let original = FeeArchive::decode(&std::fs::read(&args[1])?)?;
     let mut batch: Value = serde_json::from_slice(&std::fs::read(&args[2])?)?;
-    let before = batch["previous_through"]
+    let first_day = batch["trading_days"][0]
         .as_str()
-        .context("missing previous checkpoint")?;
-    let after = batch["trading_days"]
-        .as_array()
-        .context("missing trading days")?
-        .last()
-        .context("no days")?
-        .as_str()
-        .context("invalid day")?
-        .to_owned();
-    let boundary = format!(
-        "{}T00:00:00+08:00",
-        batch["trading_days"][0]
-            .as_str()
-            .context("missing first day")?
-    );
+        .context("missing first day")?;
+    let boundary_td = TradingDate::parse(first_day)?;
+
     let mut baseline = original.clone();
-    baseline.fee_versions.retain(|v| v.valid_from < boundary);
-    let removed: std::collections::HashSet<_> = original
-        .fee_versions
+    let cap_by_cid: HashMap<ContractId, (TradingDate, Timestamp)> = baseline
+        .contracts
         .iter()
-        .filter(|v| v.valid_from >= boundary)
-        .map(|v| (v.contract_id, v.valid_from.as_str()))
+        .filter_map(|c| {
+            c.expiry_date.and_then(|e| {
+                let next = e.next_day().ok()?;
+                let cap = exchange_hms_timestamp(e, 21, 0, 0).ok()?;
+                Some((c.id, (next, cap)))
+            })
+        })
         .collect();
-    for fee in &mut baseline.fee_versions {
+
+    let removed: HashSet<(ContractId, TradingDate)> = original
+        .fees
+        .iter()
+        .filter(|v| v.trading_date >= boundary_td)
+        .map(|v| (v.contract_id, v.trading_date))
+        .collect();
+    baseline.fees.retain(|v| v.trading_date < boundary_td);
+    for fee in &mut baseline.fees {
         if fee
-            .valid_to
-            .as_ref()
-            .is_some_and(|end| removed.contains(&(fee.contract_id, end.as_str())))
+            .trading_date_to
+            .is_some_and(|end| removed.contains(&(fee.contract_id, end)))
         {
-            fee.valid_to = None;
+            if let Some(&(cap_td, cap_inst)) = cap_by_cid.get(&fee.contract_id) {
+                fee.trading_date_to = Some(cap_td);
+                fee.effective_to = Some(cap_inst);
+            } else {
+                fee.trading_date_to = None;
+                fee.effective_to = None;
+            }
         }
     }
-    let compact_before = before.replace('-', "");
-    for contract in &mut baseline.contracts {
-        contract.active = contract
-            .listing_date
-            .as_ref()
-            .is_some_and(|v| v <= &compact_before)
-            && contract
-                .expiry_date
-                .as_ref()
-                .is_some_and(|v| v >= &compact_before);
-    }
-    baseline.history_end = baseline
-        .fee_versions
+    let min_td = baseline
+        .fees
         .iter()
-        .map(|v| &v.valid_from)
+        .map(|f| f.trading_date)
+        .min()
+        .context("no history")?;
+    let max_td = baseline
+        .fees
+        .iter()
+        .map(|f| f.trading_date)
         .max()
-        .context("no history")?
-        .clone();
-    let bytes = encode_archive_bytes(&baseline)?;
+        .context("no history")?;
+    let mut hs_inst = exchange_hms_timestamp(min_td, 0, 0, 0)?;
+    for f in &baseline.fees {
+        if f.trading_date == min_td && f.effective_from < hs_inst {
+            hs_inst = f.effective_from;
+        }
+    }
+    for s in &baseline.specs {
+        if s.trading_date == min_td && s.effective_from < hs_inst {
+            hs_inst = s.effective_from;
+        }
+    }
+    baseline.history_start = min_td;
+    baseline.last_fee_change_date = max_td;
+    baseline.history_start_instant = hs_inst;
+    baseline.canonicalize();
+    baseline.validate()?;
+
+    let bytes = baseline.encode()?;
     batch["baseline_sha256"] = Value::String(sha256_hex(&bytes));
     let root = PathBuf::from(&args[3]);
     std::fs::create_dir(&root)?;
@@ -79,36 +98,20 @@ fn main() -> Result<()> {
         &batch_path,
         &root.join("result"),
     )?;
-    let updated = decode_archive_bytes(&std::fs::read(root.join("result/latest.fmeta.zst"))?)?;
-    let mut expected_fees = original.fee_versions.clone();
-    let mut actual_fees = updated.fee_versions.clone();
-    expected_fees.sort_by_key(|v| (v.contract_id, v.valid_from.clone()));
-    actual_fees.sort_by_key(|v| (v.contract_id, v.valid_from.clone()));
+    let updated = FeeArchive::decode(&std::fs::read(root.join("result/latest.fmeta.zst"))?)?;
     ensure!(
-        actual_fees == expected_fees,
-        "replayed fee history differs from approved archive"
+        updated.fees == original.fees,
+        "replayed Schema {SCHEMA_VERSION} fee history differs from approved archive"
     );
     ensure!(
-        updated.contract_spec_versions == original.contract_spec_versions,
+        updated.specs == original.specs,
         "specification history changed"
     );
-    let mut expected_contracts = original.contracts;
-    let compact_after = after.replace('-', "");
-    for contract in &mut expected_contracts {
-        contract.active = contract
-            .listing_date
-            .as_ref()
-            .is_some_and(|v| v <= &compact_after)
-            && contract
-                .expiry_date
-                .as_ref()
-                .is_some_and(|v| v >= &compact_after);
-    }
     ensure!(
-        updated.contracts == expected_contracts,
+        updated.contracts == original.contracts,
         "contract metadata changed"
     );
     println!("{}", serde_json::to_string_pretty(&report)?);
-    println!("Approved business history matches exactly; active flags use verified trading date.");
+    println!("Approved business history matches Schema {SCHEMA_VERSION} exactly.");
     Ok(())
 }

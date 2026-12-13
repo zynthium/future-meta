@@ -1,7 +1,7 @@
 //! Canonical allowed-field hashing.
 
-use crate::model::AllowedRow;
-use future_meta::model::{FeeKind, FeeSpec};
+use crate::model::{AllowedRow, fee_spec_value};
+use future_meta::FeeSpec;
 use serde::Serialize;
 
 /// Hash the published fee legs for one row.
@@ -57,7 +57,7 @@ fn assert_finite_row(row: &AllowedRow) {
 }
 
 fn assert_fee_spec_finite(fee: &FeeSpec, field: &str) {
-    assert_optional_finite(fee.value, field);
+    assert_optional_finite(fee_spec_value(fee), field);
 }
 
 fn assert_optional_finite(value: Option<f64>, field: &str) {
@@ -94,22 +94,19 @@ fn canonical_fee(fee: &FeeSpec) -> CanonicalFee {
     }
 
     CanonicalFee {
-        kind: match fee.kind {
-            FeeKind::CnyPerLot => "CnyPerLot",
-            FeeKind::TurnoverRatePerTenThousand => "TurnoverRatePerTenThousand",
-            FeeKind::Zero => "Zero",
-            FeeKind::Unknown => "Unknown",
+        kind: match fee {
+            FeeSpec::CnyPerLot { .. } => "CnyPerLot",
+            FeeSpec::TurnoverRatePerTenThousand { .. } => "TurnoverRatePerTenThousand",
+            FeeSpec::Zero => "Zero",
+            FeeSpec::Unknown { .. } => "Unknown",
+            _ => unreachable!("unexpected FeeSpec variant"),
         },
-        value_bits: fee.value.map(f64::to_bits),
+        value_bits: fee_spec_value(fee).map(f64::to_bits),
     }
 }
 
 fn is_semantically_zero(fee: &FeeSpec) -> bool {
-    fee.value == Some(0.0)
-        && matches!(
-            fee.kind,
-            FeeKind::CnyPerLot | FeeKind::TurnoverRatePerTenThousand | FeeKind::Zero
-        )
+    matches!(fee, FeeSpec::Zero) || fee_spec_value(fee) == Some(0.0)
 }
 
 #[must_use]
@@ -123,15 +120,7 @@ fn digest_text(text: &str) -> String {
 mod tests {
     use super::{row_rule_hash, row_state_hash};
     use crate::model::AllowedRow;
-    use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-
-    fn fee(kind: FeeKind, value: Option<f64>) -> FeeSpec {
-        FeeSpec {
-            kind,
-            value,
-            raw_text: None,
-        }
-    }
+    use future_meta::{FeeSpec, TradingStatus};
 
     fn parameter_row() -> AllowedRow {
         AllowedRow {
@@ -141,9 +130,9 @@ mod tests {
             trading_status: TradingStatus::Trading,
             buy_margin_rate: Some(12.0),
             sell_margin_rate: Some(13.0),
-            open_fee: fee(FeeKind::CnyPerLot, Some(0.1)),
-            close_yesterday_fee: fee(FeeKind::CnyPerLot, Some(0.2)),
-            close_today_fee: fee(FeeKind::TurnoverRatePerTenThousand, Some(0.51)),
+            open_fee: FeeSpec::cny_per_lot(0.1).unwrap(),
+            close_yesterday_fee: FeeSpec::cny_per_lot(0.2).unwrap(),
+            close_today_fee: FeeSpec::turnover_rate_per_ten_thousand(0.51).unwrap(),
             intraday_open_fee: None,
             lot_size: 5.0,
             tick_size: 10.0,
@@ -176,9 +165,15 @@ mod tests {
         changed.is_main_contract = true;
         changed.lot_size = 10.0;
         changed.tick_size = 1.0;
-        changed.open_fee.raw_text = Some("0.10元".to_owned());
         assert_eq!(row_rule_hash(&row), row_rule_hash(&changed));
         assert_eq!(row_state_hash(&row), row_state_hash(&changed));
+
+        let mut unk_a = row.clone();
+        unk_a.open_fee = FeeSpec::unknown(Some("rule-a".to_owned()));
+        let mut unk_b = row;
+        unk_b.open_fee = FeeSpec::unknown(Some("rule-b".to_owned()));
+        assert_eq!(row_rule_hash(&unk_a), row_rule_hash(&unk_b));
+        assert_eq!(row_state_hash(&unk_a), row_state_hash(&unk_b));
     }
 
     #[test]
@@ -198,7 +193,7 @@ mod tests {
     fn intraday_open_fee_changes_rule_and_state() {
         let row = parameter_row();
         let mut changed = row.clone();
-        changed.intraday_open_fee = Some(fee(FeeKind::Zero, Some(0.0)));
+        changed.intraday_open_fee = Some(FeeSpec::zero());
         assert_ne!(row_rule_hash(&row), row_rule_hash(&changed));
         assert_ne!(row_state_hash(&row), row_state_hash(&changed));
     }
@@ -206,11 +201,11 @@ mod tests {
     #[test]
     fn equivalent_zero_units_have_the_same_rule_hash() {
         let mut row = parameter_row();
-        row.open_fee = fee(FeeKind::Zero, Some(0.0));
+        row.open_fee = FeeSpec::zero();
         let mut changed = row.clone();
-        changed.open_fee = fee(FeeKind::CnyPerLot, Some(-0.0));
+        changed.open_fee = FeeSpec::CnyPerLot { amount: -0.0 };
         assert_eq!(row_rule_hash(&row), row_rule_hash(&changed));
-        changed.open_fee = fee(FeeKind::TurnoverRatePerTenThousand, Some(0.0));
+        changed.open_fee = FeeSpec::TurnoverRatePerTenThousand { rate: 0.0 };
         assert_eq!(row_rule_hash(&row), row_rule_hash(&changed));
     }
 
@@ -218,7 +213,7 @@ mod tests {
     #[should_panic(expected = "open_fee must be finite")]
     fn rejects_non_finite_rule_values() {
         let mut row = parameter_row();
-        row.open_fee.value = Some(f64::NAN);
+        row.open_fee = FeeSpec::CnyPerLot { amount: f64::NAN };
         let _ = row_rule_hash(&row);
     }
 }

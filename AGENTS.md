@@ -2,11 +2,11 @@
 
 ## 项目与分发
 
-`future-meta` 是 Rust 2024 工作区，提供中国期货手续费、保证金和规格历史的本地 as-of 查询。
+`future-meta` 是 Rust 2024（MSRV `1.89`）工作区，提供中国期货手续费、保证金和规格历史的本地按交易日与精确时刻查询。
 
-- `crates/future-meta`：公开模型、schema 4 archive 编解码、symbol、查询及可选 `download` 缓存。
-- `crates/future-meta-daemon`：基于 archive 的业务历史增量；保留本地 SQLite 重建、证据审阅和导出工具。
-- `crates/future-meta-py`：基于 `PyO3 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`，保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
+- `crates/future-meta`：纯安全 Rust（`#![forbid(unsafe_code)]`）公开模型、`TradingDate`/`Timestamp` 原语、Wire Schema 5 archive 编解码、多代消歧查询、拥有型 `FeeCursors` 及可选纯同步 `ureq 3`（`rustls` + `ring`）`download` 缓存；纯离线默认构建无第三方公开类型泄露。
+- `crates/future-meta-daemon`：基于 Schema 5 archive 的业务历史增量与到期修订；保留本地 SQLite 多代重建、证据审阅、导出及临时 `migrate_schema5` 迁移桥。
+- `crates/future-meta-py`：基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
 - 自动更新只使用上一版客户端 archive、轻量检查点和小规则配置，不使用线上 SQLite 或原件 bootstrap。
 - 客户端文件作为不可变 `data-*` Release 附件；固定索引为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`。
 - 独立 `data` 分支只存 `manifest.json` 与 `update-state.json`。数据 Release 使用 `--latest=false`，不改变 SDK Latest。
@@ -42,7 +42,8 @@
 ## 入口与文件
 
 - `crates/future-meta-daemon/src/archive_update.rs`：完整六所批次校验及 archive 版本合并。
-- `crates/future-meta-py/src/lib.rs` 与 `pyproject.toml`：Python SDK（`future_meta`）FFI 绑定、PEP 561 类型桩与 `maturin` 构建配置。
+- `crates/future-meta-py/src/lib.rs`、`crates/future-meta-py/python/future_meta/__init__.pyi` 与 `pyproject.toml`：Python SDK（`future_meta`）FFI 绑定、PEP 561 类型桩与 `maturin` 构建配置。
+- `scripts/schema5_migration.py`、`scripts/update_admission.py` 与 `config/migration-boundaries.json`：临时受控两步 Schema 4→5 迁移与 1-of-6 模式准入（切流及真实日更验证完成后按 §10.6 独立清理）。
 - `scripts/update_official.py`：时段复核、状态、采集、合并与发布。
 - `scripts/runner_update.py`：同一 workflow 的准备、主/备用 runner 接续与唯一发布。
 - `scripts/collection_transport.py`：跨 runner 共享请求预算、客户端选择及有界健康统计。
@@ -96,17 +97,19 @@ Python 官方采集测试需 `requests`、`playwright`、`curl_cffi`、`pypdf>=7
 ```bash
 cargo test -p future-meta-daemon --test archive_incremental
 cargo test -p future-meta-daemon --test daemon_pipeline
-cargo test -p future-meta --features download --test client_archive
+cargo test -p future-meta --test model_wire
+cargo test -p future-meta --test client_query
+cargo test -p future-meta --features download --test client_download
 ```
 
 SDK smoke test：
 
 ```bash
 cargo run -p future-meta --features download --example online_smoke \
-  SHFE.cu2701 2026-10-30T10:00:00+08:00
+  SHFE.cu2701 2026-10-30
 ```
 
-包含 F 合约的 archive 需要 SDK v0.7.0；v0.6.0 及更早版本会拒绝这些 symbol，必须升级一次。archive wire schema 保持 4，之后每日数据不要求 SDK 升级；不维护旧客户端兼容包，不改写旧 tag。
+Wire Schema 5 archive 需要 SDK `0.10+`（`0.10.x` 为 `1.0` 冻结前试运行系列，`1.0+` 冻结长期稳定契约）；`0.9.x` 及更早版本读到 Schema 5 时在 manifest 校验与字节解码两处均返回 `UnsupportedSchemaVersion`。一旦切入 Schema 5，兼容的每日业务数据与 DCE `F` 月均价合约继续使用同一 wire 协议，不要求升级 SDK；不维护旧客户端兼容包，不改写旧 tag。`update-state.json` 使用 `schema = 2` 与 `symbol@listing_date` 稳定例外键。
 
 ## 提交与发版判定
 
@@ -114,7 +117,7 @@ cargo run -p future-meta --features download --example online_smoke \
 
 - “提交”只创建 commit；“提交推送”不创建 SDK 标签或 Release。“提交并发布”按实际交付对象执行：纯文档推送 `main` 后说明无需 SDK 发版；只有用户明确要求文档也创建 SDK Release 时例外执行。一次发布授权不延续为后续任务的发版授权。
 - 文档、AGENTS、技能说明/提示词、测试、格式和行为不变的重构默认不升级 SDK。普通提交不改版本；正式 SDK 发版时才同步更新 `crates/future-meta/Cargo.toml`、`crates/future-meta-py/Cargo.toml` 和 `Cargo.lock`。
-- SDK 修复/性能/安全交付升补丁版本；当前 `0.x` 阶段新增 API、合约类型或破坏兼容升次版本，并说明迁移边界。按最新 SDK 标签到待发布提交的累计实际变化判断，不仅看最后一次提交或 commit 类型。
+- SDK 修复/性能/安全交付升补丁版本；`1.x` 起遵循 SemVer 2.0，兼容新增 API 升次版本，破坏公开契约或提升最低 wire schema 升主版本并说明迁移边界。按最新 SDK 标签到待发布提交的累计实际变化判断，不仅看最后一次提交或 commit 类型。
 - 采集器、daemon、规则配置和日历不因自身改动升级 SDK。业务数据变化走独立 `data-*` 发布；无变化只更新状态。
 - `.github/workflows/ci.yml` 对普通 push/PR 做只读离线验证；纯文档走轻量检查。SDK Release 仅由显式推送的 `vX.Y.Z` 标签触发 `release-sdk.yml`，通过版本、main 归属和完整离线检查后构建跨平台 Python Wheel/sdist，并同步发布至 crates.io、PyPI 和 GitHub Release。数据日更保持独立。
 
@@ -137,7 +140,7 @@ GitHub raw 存在 CDN 延迟，固定 URL 读回采用有界退避等待，最�
 
 - Rust 2024、禁止 unsafe，遵循现有 crate 边界。抓取与维护逻辑留在 daemon/Python。
 - 解析优先结构化 parser。保持 archive 加载后的低分配本地查询定位。
-- schema 4 和公开客户端模型变更必须有测试及迁移说明。
+- Wire Schema 5 和公开客户端模型变更必须有测试及迁移说明。
 - `data/`、`public/`、`target/`、`dist/`、`.venv/`、`.env`、`.codex/`、`.mcp.json` 不提交；不得删除本地历史证据作为清理代码的副作用。
 - `config/official-rules.json` 是经审阅的小配置，允许随规则更新提交；大 archive 和原件不进入源码分支。
 - 只 stage 当前任务文件，保留无关脏工作；使用简洁 conventional commit。

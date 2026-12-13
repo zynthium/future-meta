@@ -1,6 +1,82 @@
 """Chinese futures fee, margin, and contract specification as-of query client."""
 
-from __future__ import annotations
+from enum import Enum as _Enum
+
+
+class Exchange(str, _Enum):
+    SHFE = "SHFE"
+    INE = "INE"
+    DCE = "DCE"
+    CZCE = "CZCE"
+    GFEX = "GFEX"
+    CFFEX = "CFFEX"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class TradingStatus(str, _Enum):
+    TRADING = "Trading"
+    NOT_TRADING = "NotTrading"
+    UNKNOWN = "Unknown"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class FeeKind(str, _Enum):
+    CNY_PER_LOT = "CnyPerLot"
+    TURNOVER_RATE_PER_TEN_THOUSAND = "TurnoverRatePerTenThousand"
+    ZERO = "Zero"
+    UNKNOWN = "Unknown"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class FutureMetaError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        subcode: str | None = None,
+        non_contract_kind: str | None = None,
+        contract_id: int | None = None,
+        symbol: str | None = None,
+        leg: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self._code = code
+        self._subcode = subcode
+        self._non_contract_kind = non_contract_kind
+        self._contract_id = contract_id
+        self._symbol = symbol
+        self._leg = leg
+
+    @property
+    def code(self) -> str:
+        return self._code
+
+    @property
+    def subcode(self) -> str | None:
+        return self._subcode
+
+    @property
+    def non_contract_kind(self) -> str | None:
+        return self._non_contract_kind
+
+    @property
+    def contract_id(self) -> int | None:
+        return self._contract_id
+
+    @property
+    def symbol(self) -> str | None:
+        return self._symbol
+
+    @property
+    def leg(self) -> str | None:
+        return self._leg
 
 
 def _load_native():
@@ -11,12 +87,25 @@ def _load_native():
     except ImportError:
         import importlib.machinery
         import importlib.util
+        import os
         from pathlib import Path
         import subprocess
         import sys
 
-        root = Path(__file__).resolve().parents[4]
-        src_rs = root / "crates/future-meta-py/src/lib.rs"
+        parents = Path(__file__).resolve().parents
+        if len(parents) <= 4:
+            raise
+        root = parents[4]
+        py_manifest = root / "crates/future-meta-py/Cargo.toml"
+        core_manifest = root / "crates/future-meta/Cargo.toml"
+        if not (py_manifest.is_file() and core_manifest.is_file()):
+            raise
+        rust_sources = [
+            *list((root / "crates/future-meta-py/src").glob("*.rs")),
+            *list((root / "crates/future-meta/src").glob("*.rs")),
+            py_manifest,
+            core_manifest,
+        ]
         candidates = [
             root / "target" / profile / name
             for profile in ("debug", "release")
@@ -27,14 +116,22 @@ def _load_native():
             )
         ]
         existing = [p for p in candidates if p.is_file()]
-        needs_build = src_rs.is_file() and (
+        latest_src_mtime = max(
+            (p.stat().st_mtime for p in rust_sources if p.is_file()),
+            default=0.0,
+        )
+        needs_build = bool(rust_sources) and (
             not existing
-            or max(p.stat().st_mtime for p in existing) < src_rs.stat().st_mtime
+            or max(p.stat().st_mtime for p in existing) < latest_src_mtime
         )
         if needs_build:
+            build_env = os.environ.copy()
+            if not build_env.get("PYO3_PYTHON"):
+                build_env["PYO3_PYTHON"] = sys.executable
             subprocess.run(
                 ["cargo", "build", "-p", "future-meta-py", "--offline"],
                 cwd=root,
+                env=build_env,
                 check=True,
             )
             existing = [p for p in candidates if p.is_file()]
@@ -54,49 +151,40 @@ def _load_native():
 
 
 _native = _load_native()
+_native._init_python_types(Exchange, TradingStatus, FeeKind, FutureMetaError)
 
 SCHEMA_VERSION = _native.SCHEMA_VERSION
-Contract = _native.Contract
+FeeSpec = _native.FeeSpec
+ContractSpec = _native.ContractSpec
 ContractFee = _native.ContractFee
 ContractHandle = _native.ContractHandle
-ContractSpecVersion = _native.ContractSpecVersion
-DownloadClient = _native.DownloadClient
-DownloadConfig = _native.DownloadConfig
-FeeSpec = _native.FeeSpec
-FutureMeta = _native.FutureMeta
-FutureMetaError = _native.FutureMetaError
-ParsedSymbol = _native.ParsedSymbol
+Contract = _native.Contract
 PreparedFee = _native.PreparedFee
-PreparedFeeBook = _native.PreparedFeeBook
-PreparedFeeCursors = _native.PreparedFeeCursors
-TradingDayMeta = _native.TradingDayMeta
-derive_underlying_symbol = _native.derive_underlying_symbol
-encode_archive_json = _native.encode_archive_json
-load_or_fetch = _native.load_or_fetch
-normalize_futures_symbol = _native.normalize_futures_symbol
-parse_symbol = _native.parse_symbol
-sha256_hex = _native.sha256_hex
+FeeCursors = _native.FeeCursors
+FutureMeta = _native.FutureMeta
+DownloadConfig = _native.DownloadConfig
+Client = _native.Client
+load = _native.load
+parse_contract_symbol = _native.parse_contract_symbol
+product_symbol = _native.product_symbol
 
 __all__ = [
     "SCHEMA_VERSION",
-    "Contract",
+    "Exchange",
+    "TradingStatus",
+    "FeeKind",
+    "FutureMetaError",
+    "FeeSpec",
+    "ContractSpec",
     "ContractFee",
     "ContractHandle",
-    "ContractSpecVersion",
-    "DownloadClient",
-    "DownloadConfig",
-    "FeeSpec",
-    "FutureMeta",
-    "FutureMetaError",
-    "ParsedSymbol",
+    "Contract",
     "PreparedFee",
-    "PreparedFeeBook",
-    "PreparedFeeCursors",
-    "TradingDayMeta",
-    "derive_underlying_symbol",
-    "encode_archive_json",
-    "load_or_fetch",
-    "normalize_futures_symbol",
-    "parse_symbol",
-    "sha256_hex",
+    "FeeCursors",
+    "FutureMeta",
+    "DownloadConfig",
+    "Client",
+    "load",
+    "parse_contract_symbol",
+    "product_symbol",
 ]

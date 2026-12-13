@@ -16,10 +16,34 @@ on:
         description: Run read-only checkpoint health check without collecting
         type: boolean
         default: false
-      upgrade_state_schema2:
-        description: Upgrade data branch update-state.json from schema 1 to schema 2 without exchange access
+      stage_schema5_candidate:
+        description: Stage an isolated immutable Schema 5 candidate Release from locked Schema 4 baseline without mutating the data branch
         type: boolean
         default: false
+      migrate_schema5:
+        description: Cut over the canonical data branch manifest and update-state to a pre-staged Schema 5 Release
+        type: boolean
+        default: false
+      expected_data_commit:
+        description: Locked data branch commit SHA (40 lowercase hex) required by Schema 5 migration modes
+        type: string
+        default: ""
+      expected_v4_sha256:
+        description: Locked Schema 4 archive SHA-256 (64 lowercase hex) required by Schema 5 migration modes
+        type: string
+        default: ""
+      candidate_release_tag:
+        description: Pre-staged Schema 5 data Release tag (data-YYYYMMDDTHHMMSSZ-12hex) required by migrate_schema5
+        type: string
+        default: ""
+      candidate_v5_sha256:
+        description: Pre-staged Schema 5 archive SHA-256 (64 lowercase hex) required by migrate_schema5
+        type: string
+        default: ""
+      sdk_version:
+        description: Published Schema 5 SDK version (X.Y.Z >= 0.10.0, defaults to 0.10.0) verified by migrate_schema5
+        type: string
+        default: ""
 concurrency:
   group: future-meta-production-official-update
   cancel-in-progress: false
@@ -32,6 +56,7 @@ jobs:
     permissions: {contents: write, actions: read}
     outputs:
       should_update: ${{ steps.slot.outputs.should_update }}
+      mode: ${{ steps.slot.outputs.mode }}
       prepared: ${{ steps.prepare.outputs.prepared }}
       target_through: ${{ steps.prepare.outputs.target_through || steps.slot.outputs.target_through }}
       primary_runner: ${{ steps.prepare.outputs.primary_runner }}
@@ -47,37 +72,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPUBLISH_CURRENT: ${{ inputs.republish_current && 'true' || 'false' }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
-          HEALTH_ONLY: ${{ github.event.schedule == '17 12 * * 1-5' || inputs.health_only }}
-          UPGRADE_STATE_SCHEMA2: ${{ inputs.upgrade_state_schema2 && 'true' || 'false' }}
+          HEALTH_ONLY: ${{ (github.event.schedule == '17 12 * * 1-5' || inputs.health_only) && 'true' || 'false' }}
+          STAGE_SCHEMA5_CANDIDATE: ${{ inputs.stage_schema5_candidate && 'true' || 'false' }}
+          MIGRATE_SCHEMA5: ${{ inputs.migrate_schema5 && 'true' || 'false' }}
+          EXPECTED_DATA_COMMIT: ${{ inputs.expected_data_commit }}
+          EXPECTED_V4_SHA256: ${{ inputs.expected_v4_sha256 }}
+          CANDIDATE_RELEASE_TAG: ${{ inputs.candidate_release_tag }}
+          CANDIDATE_V5_SHA256: ${{ inputs.candidate_v5_sha256 }}
+          SDK_VERSION: ${{ inputs.sdk_version }}
         run: |
           set -euo pipefail
-          mode_count=0
-          for flag in "$REPUBLISH_CURRENT" "$OFFLINE_SMOKE" "$HEALTH_ONLY" "$UPGRADE_STATE_SCHEMA2"; do
-            if [[ "$flag" == true ]]; then mode_count=$((mode_count + 1)); fi
-          done
-          if (( mode_count > 1 )); then
-            echo "::error::Specify at most one explicit workflow mode" >&2
-            exit 1
-          fi
           args=()
-          if [[ "$OFFLINE_SMOKE" == true ]]; then
-            echo 'should_update=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          elif [[ "$REPUBLISH_CURRENT" == true ]]; then
-            args+=(--republish-current)
-          elif [[ "$HEALTH_ONLY" == true ]]; then
-            args+=(--health-only)
-          elif [[ "$UPGRADE_STATE_SCHEMA2" == true ]]; then
-            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
-              echo "::error::upgrade_state_schema2 may only run from refs/heads/main" >&2
-              exit 1
-            fi
-            args+=(--upgrade-state-schema2)
-          fi
+          if [[ "$REPUBLISH_CURRENT" == true ]]; then args+=(--republish-current); fi
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          if [[ "$HEALTH_ONLY" == true ]]; then args+=(--health-only); fi
+          if [[ "$STAGE_SCHEMA5_CANDIDATE" == true ]]; then args+=(--stage-schema5-candidate); fi
+          if [[ "$MIGRATE_SCHEMA5" == true ]]; then args+=(--migrate-schema5); fi
+          if [[ -n "$EXPECTED_DATA_COMMIT" ]]; then args+=(--expected-data-commit "$EXPECTED_DATA_COMMIT"); fi
+          if [[ -n "$EXPECTED_V4_SHA256" ]]; then args+=(--expected-v4-sha256 "$EXPECTED_V4_SHA256"); fi
+          if [[ -n "$CANDIDATE_RELEASE_TAG" ]]; then args+=(--candidate-release-tag "$CANDIDATE_RELEASE_TAG"); fi
+          if [[ -n "$CANDIDATE_V5_SHA256" ]]; then args+=(--candidate-v5-sha256 "$CANDIDATE_V5_SHA256"); fi
+          if [[ -n "$SDK_VERSION" ]]; then args+=(--sdk-version "$SDK_VERSION"); fi
           python scripts/update_admission.py --repo "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT" ${args[@]+"${args[@]}"}
       - name: Prepare one logical attempt and choose runners from bounded health
         id: prepare
-        if: steps.slot.outputs.should_update == 'true'
+        if: steps.slot.outputs.should_update == 'true' && inputs.stage_schema5_candidate != true && inputs.migrate_schema5 != true
         env:
           GH_TOKEN: ${{ github.token }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
@@ -101,7 +120,7 @@ jobs:
   primary:
     needs: admission
     if: >-
-      needs.admission.outputs.prepared == 'true'
+      needs.admission.outputs.prepared == 'true' && inputs.stage_schema5_candidate != true && inputs.migrate_schema5 != true
     runs-on: ${{ needs.admission.outputs.primary_runner }}
     timeout-minutes: 15
     permissions: {contents: read}
@@ -179,7 +198,7 @@ jobs:
   backup:
     needs: [admission, primary]
     if: >-
-      always() && !cancelled() && needs.admission.outputs.prepared == 'true' && (needs.primary.outputs.needs_backup == 'true' || (needs.primary.result == 'failure' && (needs.primary.outputs.handoff_uploaded == 'true' || needs.primary.outputs.safe_prepare_resume == 'true')))
+      always() && !cancelled() && inputs.stage_schema5_candidate != true && inputs.migrate_schema5 != true && needs.admission.outputs.prepared == 'true' && (needs.primary.outputs.needs_backup == 'true' || (needs.primary.result == 'failure' && (needs.primary.outputs.handoff_uploaded == 'true' || needs.primary.outputs.safe_prepare_resume == 'true')))
     runs-on: ${{ needs.admission.outputs.backup_runner }}
     timeout-minutes: 15
     permissions: {contents: read}
@@ -250,8 +269,8 @@ jobs:
   update:
     needs: [admission, primary, backup]
     if: >-
-      always() && !cancelled() && (needs.admission.outputs.should_update == 'true' ||
-      (needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && (inputs.republish_current || inputs.upgrade_state_schema2) && inputs.offline_smoke != true))
+      always() && !cancelled() && inputs.stage_schema5_candidate != true && inputs.migrate_schema5 != true && (needs.admission.outputs.should_update == 'true' ||
+      (needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.republish_current && inputs.offline_smoke != true))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: write}
@@ -261,7 +280,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
       - uses: actions/download-artifact@v4
-        if: inputs.republish_current != true && inputs.upgrade_state_schema2 != true
+        if: inputs.republish_current != true
         continue-on-error: true
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.backup.outputs.handoff_uploaded == 'true' && 'backup' || needs.primary.outputs.handoff_uploaded == 'true' && 'primary' || 'prepare' }}
@@ -274,7 +293,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPUBLISH_CURRENT: ${{ inputs.republish_current && 'true' || 'false' }}
-          UPGRADE_STATE_SCHEMA2: ${{ inputs.upgrade_state_schema2 && 'true' || 'false' }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
         run: |
           set -euo pipefail
@@ -282,7 +300,6 @@ jobs:
           python -m pip install requests
           args=(--phase finalize)
           if [[ "$REPUBLISH_CURRENT" == true ]]; then args=(--republish-current); fi
-          if [[ "$UPGRADE_STATE_SCHEMA2" == true ]]; then args=(--upgrade-state-schema2); fi
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
           python -u scripts/update_official.py --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"} 2>&1 | tee data/update.log
       - name: Retain summary diagnostics only
@@ -299,7 +316,7 @@ jobs:
 
   verify:
     needs: [admission, update]
-    if: always() && !cancelled() && needs.admission.result == 'success' && needs.update.result != 'skipped' && inputs.republish_current != true && inputs.upgrade_state_schema2 != true && inputs.offline_smoke != true
+    if: always() && !cancelled() && inputs.stage_schema5_candidate != true && inputs.migrate_schema5 != true && needs.admission.result == 'success' && needs.update.result != 'skipped' && inputs.republish_current != true && inputs.offline_smoke != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {contents: read}
@@ -316,7 +333,7 @@ jobs:
 
   cleanup-handoff:
     needs: [admission, primary, backup, update, verify]
-    if: always() && needs.admission.outputs.should_update == 'true'
+    if: always() && inputs.stage_schema5_candidate != true && inputs.migrate_schema5 != true && needs.admission.outputs.should_update == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {actions: write}
@@ -334,3 +351,94 @@ jobs:
               if artifact['name'] in names:
                   subprocess.run(['gh', 'api', '--method', 'DELETE', f'repos/{repo}/actions/artifacts/{artifact["id"]}'], check=True)
           PYTHON
+
+  stage-schema5-candidate:
+    needs: admission
+    if: >-
+      needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.stage_schema5_candidate == true && needs.admission.outputs.mode == 'stage_schema5_candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Migrate locked Schema 4 baseline and stage immutable Schema 5 candidate Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DATA_COMMIT: ${{ inputs.expected_data_commit }}
+          EXPECTED_V4_SHA256: ${{ inputs.expected_v4_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p data
+          python -m pip install requests
+          python -u scripts/schema5_migration.py stage-candidate \
+            --repo "$GITHUB_REPOSITORY" \
+            --work-dir data/schema5-candidate \
+            --expected-data-commit "$EXPECTED_DATA_COMMIT" \
+            --expected-v4-sha256 "$EXPECTED_V4_SHA256" \
+            --target-sha "$GITHUB_SHA" 2>&1 | tee data/stage-schema5-candidate.log
+      - name: Upload isolated Schema 5 candidate manifest and equivalence reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema5-candidate-${{ github.run_id }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            data/stage-schema5-candidate.log
+            data/schema5-candidate/candidate-manifest.json
+            data/schema5-candidate/stage-summary.json
+            data/schema5-candidate/migration-report.json
+            data/schema5-candidate/equivalence-report.json
+
+  migrate-schema5:
+    needs: admission
+    if: >-
+      needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.migrate_schema5 == true && needs.admission.outputs.mode == 'migrate_schema5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Atomically cut over data branch to pre-staged Schema 5 candidate Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DATA_COMMIT: ${{ inputs.expected_data_commit }}
+          EXPECTED_V4_SHA256: ${{ inputs.expected_v4_sha256 }}
+          CANDIDATE_RELEASE_TAG: ${{ inputs.candidate_release_tag }}
+          CANDIDATE_V5_SHA256: ${{ inputs.candidate_v5_sha256 }}
+          SDK_VERSION: ${{ inputs.sdk_version || '0.10.0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p data
+          python -m pip install requests
+          python -u scripts/schema5_migration.py migrate-cutover \
+            --repo "$GITHUB_REPOSITORY" \
+            --work-dir data/schema5-cutover \
+            --expected-data-commit "$EXPECTED_DATA_COMMIT" \
+            --expected-v4-sha256 "$EXPECTED_V4_SHA256" \
+            --candidate-release-tag "$CANDIDATE_RELEASE_TAG" \
+            --candidate-v5-sha256 "$CANDIDATE_V5_SHA256" \
+            --sdk-version "$SDK_VERSION" 2>&1 | tee data/migrate-schema5.log
+      - name: Upload Schema 5 cutover verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema5-cutover-${{ github.run_id }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            data/migrate-schema5.log
+            data/schema5-cutover/cutover-summary.json
+            data/schema5-cutover/equivalence-report.json
+            data/schema5-cutover/candidate-inspect.json
+            data/schema5-cutover/readback-inspect.json
