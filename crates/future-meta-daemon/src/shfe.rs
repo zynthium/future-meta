@@ -3,7 +3,7 @@
 use crate::db;
 use crate::model::AllowedRow;
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
+use future_meta::{FeeSpec, TradingStatus};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -349,18 +349,12 @@ fn parse_general_fee(context: &str, raw: &str) -> Result<FeeSpec> {
         bail!("invalid SHFE parameter fee {raw}");
     }
     if context.contains('‰') || context.contains("万分之") {
-        return Ok(FeeSpec {
-            kind: FeeKind::TurnoverRatePerTenThousand,
-            value: Some(value * 10.0),
-            raw_text: Some(format!("SHFE monthly {context}={raw}")),
-        });
+        return FeeSpec::turnover_rate_per_ten_thousand(value * 10.0)
+            .ok_or_else(|| anyhow!("invalid SHFE parameter fee {raw}"));
     }
     if context.contains("元/手") {
-        return Ok(FeeSpec {
-            kind: FeeKind::CnyPerLot,
-            value: Some(value),
-            raw_text: Some(format!("SHFE monthly {context}={raw}")),
-        });
+        return FeeSpec::cny_per_lot(value)
+            .ok_or_else(|| anyhow!("invalid SHFE parameter fee {raw}"));
     }
     bail!("SHFE monthly fee unit is missing from {context}")
 }
@@ -371,25 +365,18 @@ fn parse_explicit_fee(kind: &str, value: Option<f64>) -> Result<FeeSpec> {
             if value.is_some_and(|value| value != 0.0) {
                 bail!("SHFE zero close-today rule has a non-zero value");
             }
-            Ok(FeeSpec {
-                kind: FeeKind::Zero,
-                value: Some(0.0),
-                raw_text: None,
-            })
+            Ok(FeeSpec::zero())
         }
         "CnyPerLot" | "TurnoverRatePerTenThousand" => {
             let value = value
                 .filter(|value| value.is_finite() && *value > 0.0)
                 .ok_or_else(|| anyhow!("SHFE close-today rule needs a positive value"))?;
-            Ok(FeeSpec {
-                kind: if kind == "CnyPerLot" {
-                    FeeKind::CnyPerLot
-                } else {
-                    FeeKind::TurnoverRatePerTenThousand
-                },
-                value: Some(value),
-                raw_text: None,
-            })
+            if kind == "CnyPerLot" {
+                FeeSpec::cny_per_lot(value)
+            } else {
+                FeeSpec::turnover_rate_per_ten_thousand(value)
+            }
+            .ok_or_else(|| anyhow!("invalid SHFE close-today value {value}"))
         }
         other => bail!("unknown SHFE close-today fee kind {other}"),
     }

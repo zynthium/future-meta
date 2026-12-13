@@ -3,11 +3,11 @@
 use crate::{
     db,
     hash::{row_rule_hash, row_state_hash},
-    model::AllowedRow,
+    model::{AllowedRow, parse_futures_symbol},
     official::validate_official_canonical_url,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
+use future_meta::{FeeSpec, TradingStatus};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::Value;
@@ -144,17 +144,13 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
           primary key(contract_id,trade_date)) without rowid;
         create table rebuild_summary(report_json text not null check(json_valid(report_json)));")?;
     let now = OffsetDateTime::now_utc().format(&Rfc3339)?;
-    let mut contracts = HashMap::new();
+    let mut contracts: HashMap<String, Vec<ContractInfo>> = HashMap::new();
     let metadata_path = options.metadata_dir.join("contracts_meta.csv");
     retain_input(&tx, &metadata_path)?;
     for result in csv::Reader::from_path(&metadata_path)?.deserialize::<Row>() {
         let row = result?;
         let symbol = required(&row, "full_symbol")?;
-        let parsed = future_meta::symbol::parse_symbol(symbol)?;
-        ensure!(
-            parsed.kind == future_meta::symbol::SymbolKind::Futures,
-            "not concrete futures: {symbol}"
-        );
+        let _ = parse_futures_symbol(symbol)?;
         let listing = required(&row, "listing_date")?;
         let expiry = required(&row, "expiry_date")?;
         ensure!(
@@ -235,21 +231,20 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
                 params![id, listing.replace('-', ""), expiry.replace('-', ""), url, sha, now, if assumed { "user_assumed_holiday_calendar" } else { "official" }],
             )?;
         }
-        ensure!(
-            contracts
-                .insert(
-                    symbol.to_owned(),
-                    ContractInfo {
-                        id,
-                        listing: listing.to_owned(),
-                        expiry: expiry.to_owned(),
-                        lot,
-                        tick
-                    }
-                )
-                .is_none(),
-            "duplicate metadata symbol"
-        );
+        let group = contracts.entry(symbol.to_owned()).or_default();
+        for existing in group.iter() {
+            ensure!(
+                expiry < existing.listing.as_str() || existing.expiry.as_str() < listing,
+                "duplicate metadata symbol"
+            );
+        }
+        group.push(ContractInfo {
+            id,
+            listing: listing.to_owned(),
+            expiry: expiry.to_owned(),
+            lot,
+            tick,
+        });
     }
     let specs_path = options.metadata_dir.join("contract_spec_versions.csv");
     retain_input(&tx, &specs_path)?;
@@ -257,15 +252,21 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
     for result in csv::Reader::from_path(specs_path)?.deserialize::<Row>() {
         let row = result?;
         let symbol = required(&row, "full_symbol")?;
-        let contract = contracts
-            .get(symbol)
-            .context("specification has no metadata")?;
         let from = spec_boundary(&row, "valid_from")?;
         let to = spec_boundary(&row, "valid_to")?;
         ensure!(
             OffsetDateTime::parse(&from, &Rfc3339)? < OffsetDateTime::parse(&to, &Rfc3339)?,
             "invalid specification range: {symbol}"
         );
+        let group = contracts
+            .get(symbol)
+            .context("specification has no metadata")?;
+        let from_date = &from[..10];
+        let contract = group
+            .iter()
+            .find(|c| from_date >= c.listing.as_str() && from_date <= c.expiry.as_str())
+            .or_else(|| (group.len() == 1).then_some(&group[0]))
+            .context("specification has no matching contract metadata")?;
         let ids = required(&row, "evidence_ids")?
             .split(';')
             .collect::<Vec<_>>();
@@ -331,15 +332,16 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
             );
             let local = required(&row, "symbol")?;
             let symbol = format!("{exchange}.{local}");
-            let parsed = future_meta::symbol::parse_symbol(&symbol)?;
-            ensure!(
-                parsed.kind == future_meta::symbol::SymbolKind::Futures,
-                "non-futures parameter row"
-            );
-            let info = contracts
+            let _ = parse_futures_symbol(&symbol)?;
+            let day = required(&row, "date")?;
+            let group = contracts
                 .get(&symbol)
                 .with_context(|| format!("parameter row without metadata: {symbol}"))?;
-            let day = required(&row, "date")?;
+            let info = group
+                .iter()
+                .find(|c| day >= c.listing.as_str() && day <= c.expiry.as_str())
+                .or_else(|| (group.len() == 1).then_some(&group[0]))
+                .with_context(|| format!("observation outside lifecycle: {symbol} {day}"))?;
             let date = parse_date(day)?;
             ensure!(
                 date >= first && date <= through,
@@ -449,29 +451,32 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
             *per_exchange.entry(exchange.to_owned()).or_default() += 1;
         }
     }
-    for info in contracts.values() {
-        if let Some(state) = states.get(&info.id) {
-            let expiry = parse_date(&info.expiry)?;
-            let end = if expiry <= through {
-                Some(midnight(expiry.next_day().context("expiry overflow")?)?)
-            } else {
-                None
-            };
-            tx.execute(
-                "update fee_versions set valid_to=?1,last_seen_at=?2 where id=?3",
-                params![
-                    end,
-                    midnight(parse_date(&state.last_day)?)?,
-                    state.version_id
-                ],
-            )?;
-            tx.execute(
-                "update contracts set active=?1 where id=?2",
-                params![state.last_day == sources.through, info.id],
-            )?;
+    for group in contracts.values() {
+        for info in group {
+            if let Some(state) = states.get(&info.id) {
+                let expiry = parse_date(&info.expiry)?;
+                let end = if expiry <= through {
+                    Some(midnight(expiry.next_day().context("expiry overflow")?)?)
+                } else {
+                    None
+                };
+                tx.execute(
+                    "update fee_versions set valid_to=?1,last_seen_at=?2 where id=?3",
+                    params![
+                        end,
+                        midnight(parse_date(&state.last_day)?)?,
+                        state.version_id
+                    ],
+                )?;
+                tx.execute(
+                    "update contracts set active=?1 where id=?2",
+                    params![state.last_day == sources.through, info.id],
+                )?;
+            }
         }
     }
-    let report = serde_json::json!({"contracts":contracts.len(),"specification_versions":specs_count,"observations":observations,"fee_versions":versions,"observed_contracts":states.len(),"per_exchange":per_exchange,"from":sources.from,"through":sources.through,"assumed_expiry_symbols":provenance["summary"]["assumed_expiry_symbols"],"source":"fresh_collector_outputs_no_seed"});
+    let total_contracts: usize = contracts.values().map(Vec::len).sum();
+    let report = serde_json::json!({"contracts":total_contracts,"specification_versions":specs_count,"observations":observations,"fee_versions":versions,"observed_contracts":states.len(),"per_exchange":per_exchange,"from":sources.from,"through":sources.through,"assumed_expiry_symbols":provenance["summary"]["assumed_expiry_symbols"],"source":"fresh_collector_outputs_no_seed"});
     tx.execute(
         "insert into rebuild_summary values(?1)",
         params![serde_json::to_string(&report)?],
@@ -576,17 +581,14 @@ fn number(row: &Row, key: &str) -> Result<Option<f64>> {
 }
 
 fn fee(row: &Row, key: &str) -> Result<FeeSpec> {
-    let kind = match required(row, "fee_type")? {
-        "cny_per_lot" => FeeKind::CnyPerLot,
-        "rate_per_10k" => FeeKind::TurnoverRatePerTenThousand,
-        other => bail!("unsupported fee type {other}"),
-    };
     let value = number(row, key)?.with_context(|| format!("missing fee {key}"))?;
-    Ok(FeeSpec {
-        kind,
-        value: Some(value),
-        raw_text: None,
-    })
+    match required(row, "fee_type")? {
+        "cny_per_lot" => FeeSpec::cny_per_lot(value)
+            .with_context(|| format!("invalid cny_per_lot fee {key}: {value}")),
+        "rate_per_10k" => FeeSpec::turnover_rate_per_ten_thousand(value)
+            .with_context(|| format!("invalid rate_per_10k fee {key}: {value}")),
+        other => bail!("unsupported fee type {other}"),
+    }
 }
 
 fn parse_date(value: &str) -> Result<Date> {

@@ -117,6 +117,8 @@ def ensure_release(repository, target, tag, artifact, manifest):
 def staged_archive(source):
     source = Path(source)
     manifest = json.loads((source / "manifest.json").read_text())
+    if manifest.get("schema_version") != 5 or "fee_effective_from" in manifest:
+        raise ValueError("Unsupported staged client manifest schema")
     if manifest["artifact"] != "latest.fmeta.zst":
         raise ValueError("Invalid client artifact filename")
     artifact = source / "latest.fmeta.zst"

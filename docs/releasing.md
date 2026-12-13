@@ -20,9 +20,10 @@
 | 手续费、保证金、规格、生命周期等业务数据真实变化 | 发布不可变 `data-*` 附件，原子切换 manifest 与检查点 | 客户端仍可读取时不变 |
 | 日度检查成功但业务数据未变 | 仅更新状态，保留 archive、manifest 和数据 Release | 不变 |
 | 需要交付给客户端的 SDK 修复、性能、安全或依赖修复 | 发布 SDK | 升补丁版本 |
-| 新增 SDK API、合约类型或改变客户端兼容边界 | 发布 SDK，兼容性变化附迁移说明 | 当前 `0.x` 阶段升次版本 |
+| 新增兼容 SDK API 或扩展能力（`1.x`） | 发布 SDK | 升次版本 |
+| 破坏公共 API、移除接口或升级 Archive Wire Schema（如 `1.0.0` / Schema 5） | 发布 SDK，兼容性变化附迁移说明与阶段切流门禁 | 升主版本 |
 
-例：`0.8.1` 的兼容修复使用 `0.8.2`；新增公开 API 或破坏兼容使用 `0.9.0`。进入 `1.x` 后按 SemVer 区分兼容功能的次版本和破坏性变更的主版本。
+`1.x` 阶段严格遵守 SemVer 2.0：兼容修复升补丁版本（如 `1.0.1`），向后兼容新增功能升次版本（如 `1.1.0`），破坏公开契约或提升最低 Wire Schema 时升主版本（如 `1.0.0` -> `2.0.0`）。注意在 `1.0.0` 切流完成并进入 `main` 历史后，`check_sdk_release.py` 会要求后续 SDK 版本严格单调递增（不得回退发 `0.9.x`）。
 
 发版判断覆盖最近 SDK 标签到待发布提交的累计变化，不只看最后一次提交。纯重构也可能改变性能、错误或构建兼容性；依赖、配置和生成输入变化同样需要判断实际影响。Conventional Commits 记录意图，不自动决定发版。
 
@@ -30,13 +31,13 @@
 
 ## 普通 CI
 
-`.github/workflows/ci.yml` 在 `main` 的 push 和面向 `main` 的 pull request 上运行，只有读取仓库的权限：
+`.github/workflows/ci.yml` 在 `main` 的 push 和面向 `main` 的 pull request 上运行，只有读取仓库的权限（要求 Rust MSRV `1.89`）：
 
 - Markdown 文件链接、代码块及技能 YAML/元数据检查始终运行，不访问外部链接。
 - 所有工作流使用 actionlint 检查语法。
 - CI 范围判定和发版前检查的回归测试始终运行。
-- 完整变更范围仅包含已识别文档路径时，跳过 Rust 和采集器测试。重命名同时检查原路径；混合改动、程序输入、工作流和未知路径运行完整离线套件。
-- 完整套件包括 Rust 格式、构建、工作区和 download 测试、严格 Clippy，以及 Python 测试。安装测试依赖不启动采集器或浏览器，不读取线上数据。
+- 完整变更范围仅包含已识别文档路径时，跳过 Rust、Node 和采集器测试。重命名同时检查原路径；混合改动、程序输入、工作流和未知路径运行完整离线套件。
+- 完整套件包括 Cloudflare cron/dispatcher 单测、Rust 格式、工作区与 `--features download` 构建/测试、严格 Clippy、`cargo build -p future-meta-py`，以及 Python `unittest`。安装测试依赖不启动采集器或浏览器，不读取线上数据。
 
 这里的离线验证指测试不访问交易所或生产数据；工具链和依赖安装仍会访问各自分发站。
 
@@ -58,19 +59,19 @@ SDK 通过 Git 标签触发 `.github/workflows/release-sdk.yml`，自动同步�
 1. 明确决定发布 SDK，检查自上一 SDK 标签以来的用户可见变化并选择版本。
 2. 更新 `crates/future-meta/Cargo.toml`、`crates/future-meta-py/Cargo.toml` 和 `Cargo.lock`，完成必要的代码、文档、技能与迁移说明；验证后提交推送到 `main`。
 3. 创建稳定版本的 annotated tag，先在本地检查，再推送该标签。推送 SDK 版本标签就是正式发版指令。
-4. 工作流校验稳定 `vX.Y.Z` 格式、Cargo 与锁文件版本（含 `future-meta` 与 `future-meta-py`）、标签与 checkout 一致、提交已进入 `main`、版本递增，再执行完整离线检查、`cargo package` 校验并构建跨平台 Python Wheel 与源码包。
+4. 工作流校验稳定 `vX.Y.Z` 格式、Cargo 与锁文件版本（含 `future-meta` 与 `future-meta-py`）、标签与 checkout 一致、提交已进入 `main`、版本递增，再执行完整离线检查、`cargo package` 校验并构建跨平台 Python Wheel（含 `abi3-py310`、`x86_64` 与 `aarch64` `manylinux_2_28`）与源码包（使用 `ureq` + `rustls`/`ring`，无 `cmake`/`nasm` 依赖）。
 5. 验证通过后，独立的 `publish` job 使用仓库配置的 `CARGO_REGISTRY_TOKEN` 发布 `future-meta` 到 crates.io，使用 `PYPI_API_TOKEN` 发布 Python Wheel/sdist 到 PyPI，并使用内置 `GITHUB_TOKEN` 创建 SDK GitHub Release、上传 Wheel/sdist 附件并设置 Latest。说明从前一个稳定 SDK 标签生成，排除独立的数据标签比较范围。checkout 不持久化凭据。
 6. 观察 Actions 完成并读回 Release，确认 SDK Latest 和标签 commit。正式发布报告给出 commit、版本、验证命令和 Actions URL。
 
 示例版本仅作演示，需按待交付变化选择：
 
 ```bash
-git tag -a v0.8.2 -m 'v0.8.2'
-python scripts/check_sdk_release.py v0.8.2
-git push origin refs/tags/v0.8.2
+git tag -a v1.0.0 -m 'v1.0.0'
+python scripts/check_sdk_release.py v1.0.0
+git push origin refs/tags/v1.0.0
 gh run list --workflow release-sdk.yml
 gh run watch <run-id> --exit-status
-gh release view v0.8.2
+gh release view v1.0.0
 ```
 
 当前自动流程仅支持稳定版本标签；不隐式发布预览版。一次完成一个 SDK 版本的发布，再创建下一版本标签；SDK 工作流串行且不取消运行中的发布。SDK 发布不调用 `update_official.py`、不写数据分支、不访问交易所。发布失败先核对 Actions 和 Release 实际状态，保留原标签并重试对应工作流；已创建的正式 Release 仅做读回验证，不重复创建，不改写已发布标签或旧版内容。
@@ -79,10 +80,10 @@ gh release view v0.8.2
 
 生产日更继续使用 `.github/workflows/update-fee-data.yml` 的既有时段、日历、串行采集和原子发布规则，见 [部署说明](deployment.md)。数据 Release 保持 `--latest=false`，与 SDK 版本独立。
 
+若新数据需要旧 SDK 不支持的 Wire Schema（如从 Schema 4 切换到 Schema 5），必须先完成候选演练与 SDK `v1.0.0` 在 crates.io / PyPI / GitHub Release 三渠道正式发布（并在 `migrate_schema5` 切流模式下显式核验三渠道包可用），再切换 `data` 分支固定索引，不生成旧客户端兼容包。
+
 `republish_current=true` 会验证线上 archive，并在数据分支写内容不变的 commit 来测试发布权限。仅在数据分发链路、发布权限或线上索引流程发生实际变化且已有相应授权时，或用户明确要求线上发布验证时使用。
 
 纯文档、技能同步或普通 SDK 改动使用普通 CI/SDK 工作流，不为了获得 Actions URL 而运行生产日更或 `republish_current`。没有合法访问窗口时只做离线检查或获授权的无采集验证，不能宣称真实官方采集成功。
-
-若新数据需要旧 SDK 不支持的 schema 或 symbol，先发布支持它的 SDK，再切换数据入口；不生成旧客户端兼容包。已发布的 `v0.8.1` 保留，规则从后续提交和发版开始应用。
 
 参考：[Semantic Versioning](https://semver.org/lang/zh-CN/)、[Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。

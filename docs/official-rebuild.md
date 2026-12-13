@@ -36,19 +36,17 @@ cargo run --release -p future-meta-daemon -- rebuild-collected \
 
 输出通过 SQLite 完整性、外键约束、版本区间及原件关联检查后才写入目标路径。构建成功不自动替换原库，也不部署。
 
-## 客户端 archive schema 4
+## 客户端 archive Schema 5 与本地导出
 
-schema 4 采用共享字典、合约变更序列和日期引用增量编码，解码后仍使用 `FeeArchiveV3`，不改变查询 API。新客户端兼容 schema 1/2/3，旧客户端不能读取 schema 4；详见 [格式迁移说明](archive-format.md)。
+Wire Schema 5 采用共享规格/费率/保证金字典、分合约时间戳与交易日增量编码以及规范排序（按 ID / `(contract_id, effective_from)`），不向后兼容 Schema 1–4；详见 [格式说明](archive-format.md)。
 
-schema 3 在 `ContractFee` 中增加 `intraday_open_fee: Option<FeeSpec>`；多空保证金继续使用原字段。`PreparedFee::intraday_open_amount` 返回 `Option<f64>`，未知费率不返回假零值。
+`ContractFee` 保留多空投机保证金率与独立 `intraday_open_fee: Option<FeeSpec>`，`PreparedFee::intraday_open_amount` 返回 `Option<f64>`（未知费率不返回假零值）。`db::ensure_schema` 在旧维护库上自动把 `contracts` 从 `UNIQUE(symbol)` 迁移到部分唯一索引 `idx_contracts_symbol_listing(symbol, listing_date) WHERE listing_date IS NOT NULL` 以支持同名跨年代合约；`migrate_known_contract_spec_history` 保留含 `rebuild_spec_provenance` / `rebuild_spec_provenance_parts` 的官方重建/压实库规格边界不被覆盖。
 
-新客户端仍能读取 schema 1/2/3；schema 1/2 旧档案的日内开仓费为 `None`。旧载荷类型保留为 `FeeArchiveV1` / `FeeArchiveV2`，当前物化数据模型为 `FeeArchiveV3`；旧费行类型为 `LegacyContractFee`。源码中手工构造当前 `ContractFee` 的调用方需补充新字段。
-
-发布 schema 4 artifact 前需将使用方升级至 0.5.0；0.4.0 不能读取 schema 4。本次本地重建不会自动发布。
+发布 Schema 5 artifact 需要客户端升级至 SDK `1.0+`（`0.9.x` 会返回 `UnsupportedSchemaVersion`）。本次本地重建不会自动发布。
 
 ```sh
 cargo run -p future-meta-daemon -- export --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public
-cargo run -p future-meta --example inspect_archive -- data/rebuild-20261018/public/latest.fmeta.zst DCE.bb2001 2020-01-02T10:00:00+08:00
+cargo run -p future-meta-daemon -- inspect-archive --archive data/rebuild-20261018/public/latest.fmeta.zst --out data/rebuild-20261018/public/inspect.json
 ```
 
 普通 Rust 构建检查不需要 Python；Python 用于官方在线/离线采集、元数据生成及增量更新。本节 SQLite 流程仅供本地历史重建与诊断。日更由 `scripts/update_official.py` 基于客户端 archive 和轻量检查点编排，不使用维护库，见 [部署说明](deployment.md)。
@@ -57,7 +55,7 @@ cargo run -p future-meta --example inspect_archive -- data/rebuild-20261018/publ
 
 大商所 `l/pp/v` 的 F 合约使用独立的官方规则：5 吨/手、最小变动价位 1 元/吨，最后交易日为合约月份前一个月的最后交易日。规格来自各自合约原件；挂牌周期与首批合约见[上市通知](http://www.dce.com.cn/dce/content/2025/ywggytz/18623631.html)。内部规则键为 `l-F/pp-F/v-F`，不能匹配普通合约规则。每次日更从同一份 DCE 响应保留这些参数，不新增请求。
 
-首批合约实际从 2025-10-28 21:00 开始交易，归属 2025-10-29 交易日。规格原始瞬间和适用交易日分别保留；手续费从首条官方日度观测 2025-10-29 开始，不推测盘中费率。SDK 时间戳查询采用交易所本地日历日；夜盘调用方须用显式交易日 API 查询所属交易日。
+首批合约实际从 2025-10-28 21:00 开始交易，归属 2025-10-29 交易日。规格原始瞬间（`2025-10-28T21:00:00+08:00`）与适用交易日（`2025-10-29`）在 Schema 5 中双轴精确对齐；手续费从首条官方日度观测 2025-10-29 开始，按纯交易日历边界映射到 `2025-10-28T21:00:00+08:00`，不推测盘中费率。SDK 的 `fee_on*` / `spec_on*` 接收显式交易日，`spec_at*` / `FeeCursors` 接收精确 `Timestamp`。
 
 先用保留原文生成新增合约的规格、生命周期、参数及来源账本，再通过 `rebuild-collected` 和 `verify-collected` 构建仅包含新增合约的本地增补 archive。合并时绑定当前线上 archive SHA 和检查点：
 
@@ -70,9 +68,9 @@ cargo run -p future-meta-daemon -- extend-archive \
   --out data/extended-public
 ```
 
-`extend-archive` 只处理本地已审阅 archive，不采集、不发布。它拒绝重叠 symbol、错误基线和检查点之后的手续费；只为新增合约分配新 ID，既有合约、手续费和规格版本保持原值。此操作不代表一次新的六所检查，发布时不得推进 `last_success_at` 或 `checked_through`。2027 年生命周期假期假设继续保留标签。
+`extend-archive` 只处理本地已审阅 archive，不采集、不发布。它拒绝同代码重叠生命周期、错误基线和检查点之后的手续费；只为新增合约分配新 ID，既有合约、手续费和规格版本保持原值，并对修改后的 archive 显式执行 `canonicalize()`、`validate()` 与 Schema 5 编码。此操作不代表一次新的六所检查，发布时不得推进 `last_success_at` 或 `checked_through`。2027 年生命周期假期假设继续保留标签。
 
-客户端需升级至 SDK v0.7.0；wire schema 仍为 4。旧 SDK 不识别 F symbol，不提供兼容包。
+客户端升级至 SDK `1.0+` 后，Schema 5 下每日兼容数据与月均价合约继续使用同一 wire 协议，不维护旧版本兼容包。
 
 ## 发布校验及覆盖边界
 

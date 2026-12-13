@@ -2,18 +2,21 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
-use future_meta_daemon::migrate_schema5::convert::{
-    BoundaryEntry, BoundarySource, MigrationBoundariesDoc, WhitelistMergeEntry, migrate_v4_to_v5,
-    validate_boundaries_doc,
-};
-use future_meta_daemon::migrate_schema5::model::{
+use future_meta::{
     Contract, ContractFee, ContractId, ContractSpec, ContractSymbol, FeeArchive, FeeLeg, FeeSpec,
-    InvalidArchiveError, NonContractKind, ParseSymbolError, ProductSymbol, PrototypeError,
-    SCHEMA_VERSION, TemporalQuery, Timestamp, TradingDate, TradingStatus, VersionKind,
+    FutureMeta, FutureMetaError, InvalidArchiveError, NonContractKind, ParseSymbolError,
+    ProductSymbol, SCHEMA_VERSION, TemporalQuery, Timestamp, TradingDate, TradingStatus,
+    VersionKind,
 };
-use future_meta_daemon::migrate_schema5::query::FutureMetaV5;
+use future_meta_daemon::migrate_schema5::convert::{
+    BoundaryEntry, BoundarySource, MigrationBoundariesDoc, WhitelistMergeEntry,
+    derive_trading_days, migrate_v4_to_v5, validate_boundaries_doc,
+};
+use future_meta_daemon::migrate_schema5::v4::{
+    ContractFeeV4, ContractSpecV4, ContractV4, FeeArchiveV4, FeeKindV4, FeeSpecV4, TradingStatusV4,
+    V4DecodeError, decode_v4_bytes, encode_v4_for_test,
+};
 use future_meta_daemon::migrate_schema5::verify::verify_equivalence;
-use future_meta_daemon::migrate_schema5::wire::{WIRE_MAGIC, decode_uncompressed_v5};
 
 fn td(s: &str) -> TradingDate {
     TradingDate::parse(s).unwrap()
@@ -77,6 +80,10 @@ fn repo_migration_boundaries_and_calendar_are_valid() {
     validate_boundaries_doc(&doc, Some(&cal)).expect("repo boundaries table must validate cleanly");
     assert_eq!(doc.sunday_20230402_spec_merge_whitelist.len(), 143);
     assert_eq!(doc.boundaries.len(), 4001);
+    let derived = derive_trading_days(&doc, &cal, td("2018-01-02"), td("2026-12-10")).unwrap();
+    assert_eq!(derived.len(), 2169);
+    assert_eq!(derived.first().map(String::as_str), Some("2018-01-02"));
+    assert_eq!(derived.last().map(String::as_str), Some("2026-12-10"));
 }
 
 #[test]
@@ -166,7 +173,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     a.contracts.push(a.contracts[0].clone());
     assert!(matches!(
         a.validate(),
-        Err(PrototypeError::InvalidArchive(InvalidArchiveError::DuplicateContractId(id))) if id.get() == 1
+        Err(FutureMetaError::InvalidArchive(InvalidArchiveError::DuplicateContractId(id))) if id.get() == 1
     ));
 
     // #1 ConflictingIdentity (disjoint succeeds vs overlapping dates or cross-identity instants fail)
@@ -236,7 +243,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     overlapping_gen.contracts[1].listing_date = Some(td("2018-01-15"));
     assert!(matches!(
         overlapping_gen.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::ConflictingIdentity { .. }
         ))
     ));
@@ -246,7 +253,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     bad_life.contracts[0].listing_date = Some(td("2026-06-01"));
     assert!(matches!(
         bad_life.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::InvalidLifecycle { .. }
         ))
     ));
@@ -256,7 +263,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     unk.specs[0].contract_id = ContractId::new(999);
     assert!(matches!(
         unk.validate(),
-        Err(PrototypeError::InvalidArchive(InvalidArchiveError::UnknownContractId(id))) if id.get() == 999
+        Err(FutureMetaError::InvalidArchive(InvalidArchiveError::UnknownContractId(id))) if id.get() == 999
     ));
 
     // #4 InvalidNumber (-0.0 margin & > 100.0)
@@ -264,7 +271,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     neg_zero_margin.fees[0].buy_margin_rate = Some(-0.0);
     assert!(matches!(
         neg_zero_margin.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::InvalidNumber {
                 field: "buy_margin_rate",
                 ..
@@ -277,7 +284,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     non_canon_fee.fees[0].open_fee = FeeSpec::CnyPerLot { amount: 0.0 };
     assert!(matches!(
         non_canon_fee.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::NonCanonicalFeeSpec {
                 leg: FeeLeg::Open,
                 ..
@@ -290,7 +297,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     subsec_biz.specs[0].effective_from = ts("2025-11-28T21:00:00.001+08:00");
     assert!(matches!(
         subsec_biz.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::SubsecondTimestamp {
                 contract: Some(_),
                 field: "effective_from"
@@ -301,7 +308,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     subsec_hs.history_start_instant = ts("2026-01-05T00:00:00.5+08:00");
     assert!(matches!(
         subsec_hs.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::SubsecondTimestamp {
                 contract: None,
                 field: "history_start_instant"
@@ -314,7 +321,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     empty_fees.fees.clear();
     assert!(matches!(
         empty_fees.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::InvalidHistoryRange
         ))
     ));
@@ -322,7 +329,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     bad_hs_inst.history_start_instant = ts("2026-01-04T21:00:00+08:00");
     assert!(matches!(
         bad_hs_inst.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::InvalidHistoryStartInstant
         ))
     ));
@@ -332,7 +339,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     drift.fees[0].effective_from = ts("2025-12-01T00:00:00+08:00");
     assert!(matches!(
         drift.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::InvalidVersionRange {
                 kind: VersionKind::Fee,
                 ..
@@ -364,7 +371,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     ];
     assert!(matches!(
         cross_rev.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::OverlappingVersions {
                 kind: VersionKind::Spec,
                 ..
@@ -396,7 +403,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     ];
     assert!(matches!(
         spec_gap.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::MissingSpecCoverage { .. }
         ))
     ));
@@ -435,7 +442,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     unordered.contracts.swap(0, 1);
     assert!(matches!(
         unordered.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::NonCanonicalOrder { field: "contracts" }
         ))
     ));
@@ -445,7 +452,7 @@ fn validates_all_thirteen_archive_invariants_with_exact_errors() {
     bad_cap.fees[0].effective_to = Some(ts("2026-05-14T21:00:00+08:00")); // td_to == E.next_day while eff_to != E 21:00!
     assert!(matches!(
         bad_cap.validate(),
-        Err(PrototypeError::InvalidArchive(
+        Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::OutsideLifecycle {
                 kind: VersionKind::Fee,
                 ..
@@ -463,21 +470,22 @@ fn wire_v5_protocol_checks_header_bounds_and_091_rejection() {
     assert_eq!(decoded, archive);
     assert_eq!(decoded.generated_at.unix_nanos(), 1_780_000_000_123_456_789);
 
-    // 0.9.1 SDK rejects v5 wire bytes with UnsupportedSchemaVersion { found: 5, supported: 4 }
-    let err_091 = future_meta::archive::decode_archive_bytes(&encoded).unwrap_err();
+    // Schema 4 decoder rejects v5 wire bytes with UnsupportedSchemaVersion { found: 5, supported: 4 }
+    let err_v4 = decode_v4_bytes(&encoded).unwrap_err();
     assert!(matches!(
-        err_091,
-        future_meta::FutureMetaError::UnsupportedSchemaVersion {
+        err_v4.downcast_ref::<V4DecodeError>(),
+        Some(V4DecodeError::UnsupportedSchemaVersion {
             found: 5,
             supported: 4
-        }
+        })
     ));
 
-    // 1.0 prototype rejects v1..=4 -> UnsupportedSchemaVersion
+    // 1.0 SDK rejects v1..=4 -> UnsupportedSchemaVersion
     let v4_payload = bincode::serde::encode_to_vec(4_u32, bincode::config::standard()).unwrap();
+    let v4_zst = zstd::stream::encode_all(v4_payload.as_slice(), 1).unwrap();
     assert!(matches!(
-        decode_uncompressed_v5(&v4_payload),
-        Err(PrototypeError::UnsupportedSchemaVersion {
+        FeeArchive::decode(&v4_zst),
+        Err(FutureMetaError::UnsupportedSchemaVersion {
             found: 4,
             supported: SCHEMA_VERSION
         })
@@ -490,22 +498,24 @@ fn wire_v5_protocol_checks_header_bounds_and_091_rejection() {
     );
     bad_magic.extend_from_slice(b"NOPE");
     bad_magic.extend_from_slice(&[0; 8]);
+    let bad_magic_zst = zstd::stream::encode_all(bad_magic.as_slice(), 1).unwrap();
     assert!(matches!(
-        decode_uncompressed_v5(&bad_magic),
-        Err(PrototypeError::CorruptArchive(_))
+        FeeArchive::decode(&bad_magic_zst),
+        Err(FutureMetaError::CorruptArchive(_))
     ));
 
     let mut future_good_magic = Vec::new();
     future_good_magic.extend_from_slice(
         &bincode::serde::encode_to_vec(6_u32, bincode::config::standard()).unwrap(),
     );
-    future_good_magic.extend_from_slice(&WIRE_MAGIC);
+    future_good_magic.extend_from_slice(b"FMET");
     future_good_magic.extend_from_slice(
         &bincode::serde::encode_to_vec(0_u32, bincode::config::standard()).unwrap(),
     );
+    let future_good_magic_zst = zstd::stream::encode_all(future_good_magic.as_slice(), 1).unwrap();
     assert!(matches!(
-        decode_uncompressed_v5(&future_good_magic),
-        Err(PrototypeError::UnsupportedSchemaVersion {
+        FeeArchive::decode(&future_good_magic_zst),
+        Err(FutureMetaError::UnsupportedSchemaVersion {
             found: 6,
             supported: SCHEMA_VERSION
         })
@@ -515,17 +525,19 @@ fn wire_v5_protocol_checks_header_bounds_and_091_rejection() {
     let mut raw = zstd::stream::decode_all(encoded.as_slice()).unwrap();
     // Schema=5 (1 byte varint) + magic (4 bytes) + flags varint
     raw[5] = 1;
+    let raw_zst = zstd::stream::encode_all(raw.as_slice(), 1).unwrap();
     assert!(matches!(
-        decode_uncompressed_v5(&raw),
-        Err(PrototypeError::CorruptArchive(_))
+        FeeArchive::decode(&raw_zst),
+        Err(FutureMetaError::CorruptArchive(_))
     ));
 
     // Trailing bytes -> CorruptArchive
     let mut raw_trail = zstd::stream::decode_all(encoded.as_slice()).unwrap();
     raw_trail.push(0xAA);
+    let raw_trail_zst = zstd::stream::encode_all(raw_trail.as_slice(), 1).unwrap();
     assert!(matches!(
-        decode_uncompressed_v5(&raw_trail),
-        Err(PrototypeError::CorruptArchive(_))
+        FeeArchive::decode(&raw_trail_zst),
+        Err(FutureMetaError::CorruptArchive(_))
     ));
 
     // Over 64 MiB zstd bomb -> CorruptArchive
@@ -537,7 +549,7 @@ fn wire_v5_protocol_checks_header_bounds_and_091_rejection() {
     let bomb = zstd_writer.finish().unwrap();
     assert!(matches!(
         FeeArchive::decode(&bomb),
-        Err(PrototypeError::CorruptArchive(_))
+        Err(FutureMetaError::CorruptArchive(_))
     ));
 }
 
@@ -546,13 +558,13 @@ fn wire_v5_protocol_checks_header_bounds_and_091_rejection() {
 fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
     // Build synthetic v4 covering: Sunday 2023-04-02 SHFE merge, non-canonical zero leg,
     // known-expiry open fee, 21:00 official instant, cross-holiday 00:00, and Unknown leg.
-    let v4_archive = future_meta::model::FeeArchiveV3 {
+    let v4_archive = FeeArchiveV4 {
         schema_version: 4,
         generated_at: "2026-04-10T10:50:43.654321+00:00".to_owned(),
         history_start: "2018-01-02T00:00:00+08:00".to_owned(),
         history_end: "2026-04-10T00:00:00+08:00".to_owned(),
         contracts: vec![
-            future_meta::Contract {
+            ContractV4 {
                 id: 10,
                 symbol: "SHFE.cu2305".to_owned(),
                 listing_date: Some("20220516".to_owned()),
@@ -561,7 +573,7 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
                 tick_size: 10.0,
                 active: false,
             },
-            future_meta::Contract {
+            ContractV4 {
                 id: 20,
                 symbol: "DCE.p2605".to_owned(),
                 listing_date: Some("20250516".to_owned()),
@@ -572,28 +584,28 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
             },
         ],
         contract_spec_versions: vec![
-            future_meta::ContractSpecVersion {
+            ContractSpecV4 {
                 contract_id: 10,
                 lot_size: 5.0,
                 tick_size: 10.0,
                 valid_from: "2022-05-16T00:00:00+08:00".to_owned(),
                 valid_to: Some("2023-04-02T00:00:00+08:00".to_owned()),
             },
-            future_meta::ContractSpecVersion {
+            ContractSpecV4 {
                 contract_id: 10,
                 lot_size: 5.0,
                 tick_size: 10.0,
                 valid_from: "2023-04-02T00:00:00+08:00".to_owned(),
                 valid_to: Some("2023-05-16T00:00:00+08:00".to_owned()),
             },
-            future_meta::ContractSpecVersion {
+            ContractSpecV4 {
                 contract_id: 20,
                 lot_size: 10.0,
                 tick_size: 2.0,
                 valid_from: "2025-05-16T00:00:00+08:00".to_owned(),
                 valid_to: Some("2026-04-09T21:00:00+08:00".to_owned()),
             },
-            future_meta::ContractSpecVersion {
+            ContractSpecV4 {
                 contract_id: 20,
                 lot_size: 10.0,
                 tick_size: 1.0,
@@ -603,59 +615,59 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
         ],
         fee_versions: vec![
             // Intentionally swapped contract_id order (20 then 10) to test inversion counting + normalization
-            future_meta::ContractFee {
+            ContractFeeV4 {
                 contract_id: 20,
                 rule_hash: "h2".to_owned(),
                 buy_margin_rate: Some(9.0),
                 sell_margin_rate: Some(9.0),
-                open_fee: future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::CnyPerLot,
+                open_fee: FeeSpecV4 {
+                    kind: FeeKindV4::CnyPerLot,
                     value: Some(2.0),
                     raw_text: Some("2元/手".to_owned()),
                 },
-                close_yesterday_fee: future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
+                close_yesterday_fee: FeeSpecV4 {
+                    kind: FeeKindV4::TurnoverRatePerTenThousand,
                     value: Some(0.0),
                     raw_text: Some("0".to_owned()),
                 },
-                close_today_fee: future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::Zero,
+                close_today_fee: FeeSpecV4 {
+                    kind: FeeKindV4::Zero,
                     value: None,
                     raw_text: None,
                 },
-                intraday_open_fee: Some(future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::Unknown,
+                intraday_open_fee: Some(FeeSpecV4 {
+                    kind: FeeKindV4::Unknown,
                     value: None,
                     raw_text: Some("tbd".to_owned()),
                 }),
-                trading_status: future_meta::model::TradingStatus::Trading,
+                trading_status: TradingStatusV4::Trading,
                 is_main_contract: false,
                 source_updated_at: None,
                 valid_from: "2026-01-05T00:00:00+08:00".to_owned(),
                 valid_to: None,
             },
-            future_meta::ContractFee {
+            ContractFeeV4 {
                 contract_id: 10,
                 rule_hash: "h1".to_owned(),
                 buy_margin_rate: Some(8.0),
                 sell_margin_rate: Some(8.0),
-                open_fee: future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
+                open_fee: FeeSpecV4 {
+                    kind: FeeKindV4::TurnoverRatePerTenThousand,
                     value: Some(0.5),
                     raw_text: None,
                 },
-                close_yesterday_fee: future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::CnyPerLot,
+                close_yesterday_fee: FeeSpecV4 {
+                    kind: FeeKindV4::CnyPerLot,
                     value: Some(0.0),
                     raw_text: None,
                 },
-                close_today_fee: future_meta::FeeSpec {
-                    kind: future_meta::model::FeeKind::Zero,
+                close_today_fee: FeeSpecV4 {
+                    kind: FeeKindV4::Zero,
                     value: None,
                     raw_text: None,
                 },
                 intraday_open_fee: None,
-                trading_status: future_meta::model::TradingStatus::Trading,
+                trading_status: TradingStatusV4::Trading,
                 is_main_contract: false,
                 source_updated_at: None,
                 valid_from: "2022-05-16T00:00:00+08:00".to_owned(),
@@ -663,7 +675,7 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
             },
         ],
     };
-    let v4_bytes = future_meta::archive::encode_archive_bytes(&v4_archive).unwrap();
+    let v4_bytes = encode_v4_for_test(&v4_archive).unwrap();
 
     let sha = "a".repeat(64);
     let mut sources = BTreeMap::new();
@@ -774,6 +786,7 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
     let doc = MigrationBoundariesDoc {
         schema: 1,
         sources,
+        historical_closed_weekdays: BTreeMap::new(),
         sunday_20230402_spec_merge_whitelist: vec![WhitelistMergeEntry {
             contract_id: 10,
             symbol: "SHFE.cu2305".to_owned(),
@@ -815,7 +828,7 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
     assert_eq!(eq_rep.approved_spec_21_date_attribution_diffs, 1); // DCE.p2605 on 2026-04-09
 
     // Check cursor slot isolation: slot 0 valid, slot 1 Unknown leg
-    let client = FutureMetaV5::from_archive(v5_archive).unwrap();
+    let client = FutureMeta::from_archive(v5_archive).unwrap();
     let h10 = client.resolve("SHFE.cu2305").unwrap();
     let h20 = client.resolve("DCE.p2605").unwrap();
     let mut cur = client
@@ -824,7 +837,7 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
     assert!(cur.current(0).is_ok());
     assert!(matches!(
         cur.current(1),
-        Err(PrototypeError::NoVersionAt {
+        Err(FutureMetaError::NoVersionAt {
             contract_id: Some(id),
             when: TemporalQuery::Instant(_),
             ..
@@ -833,7 +846,7 @@ fn query_disambiguation_and_synthetic_v4_to_v5_equivalence() {
     cur.advance_to(ts("2026-01-05T09:00:00+08:00")).unwrap();
     assert!(matches!(
         cur.current(1),
-        Err(PrototypeError::UnsupportedFeeRule {
+        Err(FutureMetaError::UnsupportedFeeRule {
             contract_id,
             leg: FeeLeg::IntradayOpen,
             ..

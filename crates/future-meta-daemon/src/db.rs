@@ -2,10 +2,12 @@
 
 use crate::announcement::{AnnouncementCandidate, AnnouncementDocument, AnnouncementSource};
 use crate::hash::row_rule_hash;
-use crate::model::{AllowedRow, ContractStaticMetadata};
+use crate::model::{
+    AllowedRow, ContractStaticMetadata, canonicalize_fee_spec, derive_product_symbol,
+    parse_fee_spec_json,
+};
 use anyhow::{Result, anyhow};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-use future_meta::symbol::derive_underlying_symbol;
+use future_meta::{FeeSpec, TradingStatus};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -562,7 +564,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
 
         create table if not exists contracts(
           id integer primary key,
-          symbol text not null unique,
+          symbol text not null,
           listing_date text,
           expiry_date text,
           lot_size real not null check(lot_size > 0),
@@ -768,7 +770,13 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
         ",
     )?;
 
-    conn.execute_batch("drop index if exists idx_fee_versions_contract;")?;
+    migrate_contracts_table_for_multi_gen(conn)?;
+    conn.execute_batch(
+        "create unique index if not exists idx_contracts_symbol_listing
+           on contracts(symbol, listing_date)
+           where listing_date is not null;
+         drop index if exists idx_fee_versions_contract;",
+    )?;
 
     ensure_fee_version_source_kind_column(conn)?;
     if !conn.query_row("select exists(select 1 from pragma_table_info('contract_lifecycle_evidence') where name='provenance_kind')", [], |row| row.get::<_, bool>(0))? {
@@ -785,6 +793,67 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
         conn.execute("alter table fee_versions add column intraday_open_fee_json text check(intraday_open_fee_json is null or json_valid(intraday_open_fee_json))", [])?;
     }
 
+    Ok(())
+}
+
+fn migrate_contracts_table_for_multi_gen(conn: &Connection) -> Result<()> {
+    let contracts_sql: Option<String> = conn
+        .query_row(
+            "select sql from sqlite_master where type='table' and name='contracts'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let needs_rebuild = contracts_sql.as_deref().is_some_and(|sql| {
+        let lower = sql.to_ascii_lowercase();
+        lower.contains("symbol text not null unique") || lower.contains("unique(symbol)")
+    });
+    if !needs_rebuild {
+        return Ok(());
+    }
+
+    conn.execute_batch("pragma foreign_keys = off;")?;
+    let migrate_result = (|| -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "create table contracts_v5(
+               id integer primary key,
+               symbol text not null,
+               listing_date text,
+               expiry_date text,
+               lot_size real not null check(lot_size > 0),
+               tick_size real not null check(tick_size > 0),
+               first_seen_at text not null,
+               last_seen_at text not null,
+               active integer not null check(active in (0, 1))
+             );
+             insert into contracts_v5(
+               id, symbol, listing_date, expiry_date, lot_size, tick_size,
+               first_seen_at, last_seen_at, active
+             )
+             select id, symbol, listing_date, expiry_date, lot_size, tick_size,
+                    first_seen_at, last_seen_at, active
+             from contracts;
+             drop table contracts;
+             alter table contracts_v5 rename to contracts;
+             create unique index if not exists idx_contracts_symbol_listing
+               on contracts(symbol, listing_date)
+               where listing_date is not null;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.execute_batch("pragma foreign_keys = on;")?;
+    migrate_result?;
+
+    if let Some(bad_table) = conn
+        .query_row("pragma foreign_key_check", [], |r| r.get::<_, String>(0))
+        .optional()?
+    {
+        return Err(anyhow!(
+            "foreign key violation after contracts multi-gen migration in table `{bad_table}`"
+        ));
+    }
     Ok(())
 }
 
@@ -892,7 +961,10 @@ fn apply_known_contract_spec_transition(
     let effective = parse_timestamp("contract spec effective_at", transition.effective_at)?;
     let mut changed = 0usize;
     for contract in contracts {
-        if derive_underlying_symbol(&contract.symbol)? != transition.product {
+        if derive_product_symbol(&contract.symbol)? != transition.product {
+            continue;
+        }
+        if contract_has_rebuild_spec_provenance(tx, contract.id)? {
             continue;
         }
         let transition_exists = official_spec_transition_exists(tx, contract.id, transition)?;
@@ -910,6 +982,30 @@ fn apply_known_contract_spec_transition(
         changed += 1;
     }
     Ok(changed)
+}
+
+fn contract_has_rebuild_spec_provenance(tx: &Transaction<'_>, contract_id: i64) -> Result<bool> {
+    for table in ["rebuild_spec_provenance", "rebuild_spec_provenance_parts"] {
+        let table_exists: bool = tx.query_row(
+            "select exists(select 1 from sqlite_master where type = 'table' and name = ?1)",
+            params![table],
+            |row| row.get(0),
+        )?;
+        if !table_exists {
+            continue;
+        }
+        let sql = format!(
+            "select exists(
+               select 1 from {table} p
+               join contract_spec_versions s on s.id = p.spec_id
+               where s.contract_id = ?1
+             )"
+        );
+        if tx.query_row(&sql, params![contract_id], |row| row.get::<_, bool>(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn repair_expired_contract_spec_transition(
@@ -1584,26 +1680,24 @@ pub fn replace_with_official_parameter_history(
             .last()
             .map(|item| item.1.row.clone())
             .ok_or_else(|| anyhow!("empty official parameter contract group"))?;
-        let contract_id = tx
-            .query_row(
-                "select id from contracts where symbol = ?1",
-                [&latest_row.symbol],
-                |record| record.get::<_, i64>(0),
-            )
-            .optional()?
-            .map_or_else(
-                || upsert_official_contract(&tx, &latest_row, observed_at),
-                |contract_id| {
-                    tx.execute(
-                        "update contracts
-                         set listing_date = coalesce(listing_date, ?2),
-                             expiry_date = coalesce(expiry_date, ?3)
-                         where id = ?1",
-                        params![contract_id, latest_row.listing_date, latest_row.expiry_date,],
-                    )?;
-                    Ok(contract_id)
-                },
-            )?;
+        let contract_id = find_contract_id_for_upsert(
+            &tx,
+            &latest_row.symbol,
+            latest_row.listing_date.as_deref(),
+        )?
+        .map_or_else(
+            || upsert_official_contract(&tx, &latest_row, observed_at),
+            |contract_id| {
+                tx.execute(
+                    "update contracts
+                     set listing_date = coalesce(listing_date, ?2),
+                         expiry_date = coalesce(expiry_date, ?3)
+                     where id = ?1",
+                    params![contract_id, latest_row.listing_date, latest_row.expiry_date,],
+                )?;
+                Ok(contract_id)
+            },
+        )?;
         let first_at = items[0].1.valid_from_at;
         let coverage_end_at = items
             .iter()
@@ -1968,7 +2062,7 @@ pub fn apply_official_fee_transition(
         symbol: symbol.to_owned(),
         listing_date: base.2.clone(),
         expiry_date: base.3.clone(),
-        trading_status: trading_status.clone(),
+        trading_status,
         buy_margin_rate: base.6,
         sell_margin_rate: base.7,
         open_fee: fee_tuple[0].clone(),
@@ -2113,7 +2207,7 @@ pub fn apply_official_listed_contract_fee_tuple(
         return Ok(());
     }
 
-    let product = derive_underlying_symbol(symbol)?;
+    let product = derive_product_symbol(symbol)?;
     let mut statement = conn.prepare("select symbol, lot_size, tick_size from contracts")?;
     let candidates = statement
         .query_map([], |row| {
@@ -2126,7 +2220,7 @@ pub fn apply_official_listed_contract_fee_tuple(
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter_map(|(candidate, lot_size, tick_size)| {
-            (derive_underlying_symbol(&candidate).ok().as_deref() == Some(product.as_str()))
+            (derive_product_symbol(&candidate).ok().as_deref() == Some(product.as_str()))
                 .then_some((lot_size, tick_size))
         })
         .collect::<Vec<_>>();
@@ -2261,15 +2355,24 @@ fn same_fee(left: &FeeSpec, right: &FeeSpec) -> bool {
     if is_semantically_zero_fee(left) && is_semantically_zero_fee(right) {
         return true;
     }
-    left.kind == right.kind && left.value.map(f64::to_bits) == right.value.map(f64::to_bits)
+    match (canonicalize_fee_spec(left), canonicalize_fee_spec(right)) {
+        (Ok(l), Ok(r)) => match (l, r) {
+            (FeeSpec::CnyPerLot { amount: a }, FeeSpec::CnyPerLot { amount: b })
+            | (
+                FeeSpec::TurnoverRatePerTenThousand { rate: a },
+                FeeSpec::TurnoverRatePerTenThousand { rate: b },
+            ) => a.to_bits() == b.to_bits(),
+            (FeeSpec::Zero, FeeSpec::Zero) | (FeeSpec::Unknown { .. }, FeeSpec::Unknown { .. }) => {
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn is_semantically_zero_fee(fee: &FeeSpec) -> bool {
-    fee.value == Some(0.0)
-        && matches!(
-            fee.kind,
-            FeeKind::CnyPerLot | FeeKind::TurnoverRatePerTenThousand | FeeKind::Zero
-        )
+    matches!(canonicalize_fee_spec(fee), Ok(FeeSpec::Zero))
 }
 
 /// Return current history table counts.
@@ -2326,7 +2429,7 @@ pub fn product_static_metadata_candidates(
                 candidate.tick_size
             ));
         }
-        let product = derive_underlying_symbol(&symbol)?;
+        let product = derive_product_symbol(&symbol)?;
         let candidates = metadata.entry(product).or_default();
         if !candidates.contains(&candidate) {
             candidates.push(candidate);
@@ -2523,7 +2626,7 @@ fn load_existing_versions(tx: &Transaction<'_>, contract_id: i64) -> Result<Vec<
 }
 
 fn parse_fee_json(json: &str) -> Result<FeeSpec> {
-    serde_json::from_str(json).map_err(Into::into)
+    parse_fee_spec_json(json)
 }
 
 fn parse_trading_status_text(text: &str) -> Result<TradingStatus> {
@@ -2791,45 +2894,90 @@ fn non_empty_parent(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+fn find_contract_id_for_upsert(
+    tx: &Transaction<'_>,
+    symbol: &str,
+    listing_date: Option<&str>,
+) -> Result<Option<i64>> {
+    if let Some(listing) = listing_date {
+        if let Some(id) = tx
+            .query_row(
+                "select id from contracts where symbol = ?1 and listing_date = ?2",
+                params![symbol, listing],
+                |record| record.get(0),
+            )
+            .optional()?
+        {
+            return Ok(Some(id));
+        }
+        if let Some(id) = tx
+            .query_row(
+                "select id from contracts where symbol = ?1 and listing_date is null order by id desc limit 1",
+                params![symbol],
+                |record| record.get(0),
+            )
+            .optional()?
+        {
+            return Ok(Some(id));
+        }
+        return Ok(None);
+    }
+    tx.query_row(
+        "select id from contracts where symbol = ?1 order by id desc limit 1",
+        params![symbol],
+        |record| record.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 fn upsert_official_contract(
     tx: &Transaction<'_>,
     row: &AllowedRow,
     observed_at: &str,
 ) -> Result<i64> {
-    tx.execute(
-        "insert into contracts(
-         symbol, listing_date, expiry_date, lot_size, tick_size,
-          first_seen_at, last_seen_at, active
-         )
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
-         on conflict(symbol) do update set
-           listing_date = coalesce(excluded.listing_date, contracts.listing_date),
-           expiry_date = coalesce(excluded.expiry_date, contracts.expiry_date),
-           lot_size = excluded.lot_size,
-           tick_size = excluded.tick_size,
-           first_seen_at = case
-             when julianday(excluded.first_seen_at) < julianday(contracts.first_seen_at)
-             then excluded.first_seen_at else contracts.first_seen_at end,
-           last_seen_at = case
-             when julianday(excluded.last_seen_at) > julianday(contracts.last_seen_at)
-             then excluded.last_seen_at else contracts.last_seen_at end,
-           active = max(contracts.active, excluded.active)",
-        params![
-            row.symbol.as_str(),
-            row.listing_date.as_deref(),
-            row.expiry_date.as_deref(),
-            row.lot_size,
-            row.tick_size,
-            observed_at,
-            0,
-        ],
-    )?;
+    let contract_id = if let Some(existing_id) =
+        find_contract_id_for_upsert(tx, row.symbol.as_str(), row.listing_date.as_deref())?
+    {
+        tx.execute(
+            "update contracts set
+               listing_date = coalesce(?1, listing_date),
+               expiry_date = coalesce(?2, expiry_date),
+               lot_size = ?3,
+               tick_size = ?4,
+               first_seen_at = case
+                 when julianday(?5) < julianday(first_seen_at) then ?5 else first_seen_at end,
+               last_seen_at = case
+                 when julianday(?5) > julianday(last_seen_at) then ?5 else last_seen_at end
+             where id = ?6",
+            params![
+                row.listing_date.as_deref(),
+                row.expiry_date.as_deref(),
+                row.lot_size,
+                row.tick_size,
+                observed_at,
+                existing_id,
+            ],
+        )?;
+        existing_id
+    } else {
+        tx.execute(
+            "insert into contracts(
+               symbol, listing_date, expiry_date, lot_size, tick_size,
+               first_seen_at, last_seen_at, active
+             ) values (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0)",
+            params![
+                row.symbol.as_str(),
+                row.listing_date.as_deref(),
+                row.expiry_date.as_deref(),
+                row.lot_size,
+                row.tick_size,
+                observed_at,
+            ],
+        )?;
+        tx.last_insert_rowid()
+    };
 
-    let contract_id = tx.query_row(
-        "select id from contracts where symbol = ?1",
-        params![row.symbol.as_str()],
-        |record| record.get(0),
-    )?;
     upsert_official_contract_spec(tx, contract_id, row, observed_at)?;
     Ok(contract_id)
 }
@@ -2934,7 +3082,7 @@ fn insert_fee_version(
             serde_json::to_string(&row.open_fee)?,
             serde_json::to_string(&row.close_yesterday_fee)?,
             serde_json::to_string(&row.close_today_fee)?,
-            trading_status_text(&row.trading_status),
+            trading_status_text(row.trading_status),
             bool_to_i64(row.is_main_contract),
             version.source_kind.as_str(),
             row.source_updated_at.as_deref(),
@@ -2956,11 +3104,12 @@ const fn bool_to_i64(value: bool) -> i64 {
     if value { 1 } else { 0 }
 }
 
-fn trading_status_text(status: &TradingStatus) -> &'static str {
+fn trading_status_text(status: TradingStatus) -> &'static str {
     match status {
         TradingStatus::Trading => "Trading",
         TradingStatus::NotTrading => "NotTrading",
         TradingStatus::Unknown => "Unknown",
+        _ => unreachable!("unexpected TradingStatus variant"),
     }
 }
 

@@ -90,10 +90,11 @@ class GfexLiRulesTests(unittest.TestCase):
             with self.subTest(symbol=row["symbol"]):
                 self.assertEqual((row["lot_size"], row["tick_size"]), (1.0, 20.0))
                 self.assertEqual(row["listing_date"], "2026-11-26")
-                self.assertEqual(row["spec_effective_at"], "2026-11-26T00:00:00+08:00")
-                self.assertEqual(row["open_fee"]["value"], 1.0)
-                self.assertEqual(row["close_today_fee"]["value"], 0.0)
-                key = exceptions["assumed_expiry"][row["symbol"]]
+                self.assertIsNone(row["spec_effective_at"])
+                self.assertEqual(row["spec_trade_date"], "2026-11-26")
+                self.assertEqual(row["open_fee"], {"TurnoverRatePerTenThousand": {"rate": 1.0}})
+                self.assertEqual(row["close_today_fee"], "Zero")
+                key = exceptions["assumed_expiry"][f"{row['symbol']}@2026-11-26"]
                 self.assertEqual(
                     exceptions["assumptions"][key],
                     self.rules["lifecycle_calendars"]["2027"]["assumption"],

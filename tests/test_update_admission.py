@@ -189,6 +189,95 @@ class AdmissionTests(unittest.TestCase):
         self.read.assert_not_called()
         self.ci.assert_not_called()
 
+    def test_resolve_mode_enforces_one_of_six_and_migration_gates(self):
+        with patch.object(admission.branch, "read_locked_v4_for_migration") as locked:
+            locked.return_value = ("1" * 40, {"schema_version": 4}, self.state)
+
+            # Conflicting boolean flags
+            conflict = admission.resolve_mode(
+                "repo",
+                stage_schema5_candidate=True,
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(conflict["ok"])
+            self.assertEqual(conflict["reason"], "conflicting_modes")
+
+            # Stray migration inputs in normal/other modes
+            stray = admission.resolve_mode(
+                "repo",
+                republish_current=True,
+                expected_data_commit="1" * 40,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stray["ok"])
+            self.assertEqual(stray["reason"], "unexpected_migration_inputs")
+
+            # Non-main branch ref rejected for migration
+            non_main = admission.resolve_mode(
+                "repo",
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/feat",
+            )
+            self.assertFalse(non_main["ok"])
+            self.assertEqual(non_main["reason"], "migration_requires_main_ref")
+
+            # Migration bypasses weekend early-return and requires verified_ci
+            self.ci.return_value = None
+            no_ci = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(no_ci["ok"])
+            self.assertEqual(no_ci["reason"], "ci_not_verified")
+            locked.assert_not_called()
+
+            # Valid candidate staging & cutover admission on weekend
+            self.ci.return_value = "https://github.com/full-ci"
+            staged = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertTrue(staged["ok"])
+            self.assertFalse(staged["should_update"])
+            self.assertEqual(staged["mode"], "stage_schema5_candidate")
+            self.assertEqual(staged["reason"], "stage_schema5_candidate_admitted")
+
+            cutover = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertTrue(cutover["ok"])
+            self.assertFalse(cutover["should_update"])
+            self.assertEqual(cutover["mode"], "migrate_schema5")
+            self.read.assert_not_called()
+            self.write.assert_not_called()
+
+            # emit writes mode output
+            with tempfile.TemporaryDirectory() as temp:
+                out = Path(temp) / "gh-out"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    admission.emit(cutover, out)
+                self.assertIn("mode=migrate_schema5\n", out.read_text())
+
 
 class FullCiTests(unittest.TestCase):
     def setUp(self):

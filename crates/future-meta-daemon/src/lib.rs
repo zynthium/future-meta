@@ -23,6 +23,7 @@ pub mod rebuild;
 pub mod shfe;
 pub mod update_collected;
 
+use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -307,6 +308,8 @@ enum Command {
         #[arg(long)]
         report: PathBuf,
         #[arg(long)]
+        manifest_out: Option<PathBuf>,
+        #[arg(long)]
         json_out: Option<PathBuf>,
         #[arg(long)]
         expected_v4_sha256: Option<String>,
@@ -320,7 +323,11 @@ enum Command {
         #[arg(long)]
         boundaries: PathBuf,
         #[arg(long)]
-        trading_days: PathBuf,
+        trading_days: Option<PathBuf>,
+        #[arg(long)]
+        calendar: Option<PathBuf>,
+        #[arg(long)]
+        through: Option<String>,
         #[arg(long)]
         report: PathBuf,
     },
@@ -336,7 +343,7 @@ pub fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::InspectArchive { archive, out } => {
-            let decoded = future_meta::archive::decode_archive_bytes(&std::fs::read(archive)?)?;
+            let decoded = future_meta::FeeArchive::decode(&std::fs::read(archive)?)?;
             future_meta::FutureMeta::from_archive(decoded.clone())?;
             std::fs::write(out, serde_json::to_vec(&decoded)?)?;
             Ok(())
@@ -811,6 +818,7 @@ pub fn run() -> anyhow::Result<()> {
             calendar,
             out,
             report,
+            manifest_out,
             json_out,
             expected_v4_sha256,
         } => {
@@ -828,6 +836,20 @@ pub fn run() -> anyhow::Result<()> {
             )?;
             std::fs::write(out, &v5_bytes)?;
             std::fs::write(report, serde_json::to_vec_pretty(&rep)?)?;
+            if let Some(manifest_path) = manifest_out {
+                let manifest = serde_json::json!({
+                    "schema_version": future_meta::SCHEMA_VERSION,
+                    "data_version": v5_archive.generated_at.to_string(),
+                    "generated_at": v5_archive.generated_at.to_string(),
+                    "history_start": format!("{}T00:00:00+08:00", v5_archive.history_start),
+                    "history_end": format!("{}T00:00:00+08:00", v5_archive.last_fee_change_date),
+                    "artifact": "latest.fmeta.zst",
+                    "sha256": rep.v5_sha256,
+                    "size": u64::try_from(v5_bytes.len())?,
+                    "mirrors": serde_json::Value::Array(Vec::new()),
+                });
+                std::fs::write(manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+            }
             if let Some(json_path) = json_out {
                 std::fs::write(json_path, serde_json::to_vec(&v5_archive)?)?;
             }
@@ -839,19 +861,44 @@ pub fn run() -> anyhow::Result<()> {
             v5_archive,
             boundaries,
             trading_days,
+            calendar,
+            through,
             report,
         } => {
             let v4_bytes = std::fs::read(v4_archive)?;
             let v5_bytes = std::fs::read(v5_archive)?;
             let boundaries_doc: migrate_schema5::convert::MigrationBoundariesDoc =
                 serde_json::from_slice(&std::fs::read(boundaries)?)?;
-            let td_doc: migrate_schema5::verify::TradingDaysDoc =
-                serde_json::from_slice(&std::fs::read(trading_days)?)?;
+            let derived_days;
+            let days_slice = if let Some(td_path) = trading_days {
+                let td_doc: migrate_schema5::verify::TradingDaysDoc =
+                    serde_json::from_slice(&std::fs::read(td_path)?)?;
+                derived_days = td_doc.trading_days;
+                &derived_days
+            } else {
+                let cal_path = calendar.context(
+                    "verify-schema5-equivalence requires either --trading-days or (--calendar and --through)",
+                )?;
+                let through_str = through.context(
+                    "verify-schema5-equivalence requires --through when --trading-days is omitted",
+                )?;
+                let cal_doc: migrate_schema5::convert::UpdateCalendarDoc =
+                    serde_json::from_slice(&std::fs::read(cal_path)?)?;
+                let v5_decoded = future_meta::FeeArchive::decode(&v5_bytes)?;
+                let through_td = future_meta::TradingDate::parse(&through_str)?;
+                derived_days = migrate_schema5::convert::derive_trading_days(
+                    &boundaries_doc,
+                    &cal_doc,
+                    v5_decoded.history_start,
+                    through_td,
+                )?;
+                &derived_days
+            };
             let rep = migrate_schema5::verify::verify_equivalence(
                 &v4_bytes,
                 &v5_bytes,
                 &boundaries_doc,
-                &td_doc.trading_days,
+                days_slice,
                 true,
             )?;
             std::fs::write(report, serde_json::to_vec_pretty(&rep)?)?;

@@ -6,13 +6,17 @@ from datetime import date
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import ci_scope
 import data_branch as branch
+import publish_data
 import update_schedule as schedule
 
 ROOT = Path(__file__).resolve().parents[1]
+COMMIT_SHA_RE = re.compile(r"^[a-f0-9]{40}$")
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 def verified_ci(repository):
@@ -50,7 +54,7 @@ def verified_ci(repository):
 
 
 def checkpoint(state):
-    # branch.read already validates the six-exchange atomic checkpoint.
+    # branch.read / read_locked_v4_for_migration already validates six-exchange checkpoints.
     return next(iter(state["checked_through"].values()))
 
 
@@ -62,6 +66,7 @@ def verify_through(repository, target):
     return {
         "should_update": False,
         "ok": checked >= target,
+        "mode": "verify",
         "reason": "checkpoint_verified" if checked >= target else "missed_update",
         "target_through": target,
         "checked_through": checked,
@@ -73,7 +78,8 @@ def verify_through(repository, target):
 def assess(repository, now=None, health_only=False):
     now = schedule.china_time(now)
     gate = schedule.decide(now)
-    result = {**gate, "should_update": False, "ok": True}
+    mode = "health_only" if health_only else "normal"
+    result = {**gate, "should_update": False, "ok": True, "mode": mode}
     # Weekends do not even read GitHub state or require calendar coverage.
     if gate["reason"] == "weekend":
         return result
@@ -116,11 +122,173 @@ def assess(repository, now=None, health_only=False):
     return {**result, "reason": "checkpoint_verified"}
 
 
+def _assess_migration(
+    repository,
+    mode,
+    *,
+    ref,
+    expected_data_commit="",
+    expected_v4_sha256="",
+    candidate_release_tag="",
+    candidate_v5_sha256="",
+):
+    if mode == "stage_schema5_candidate" and (
+        candidate_release_tag or candidate_v5_sha256
+    ):
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "unexpected_migration_inputs",
+        }
+    if ref != "refs/heads/main":
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "migration_requires_main_ref",
+        }
+    if not (
+        COMMIT_SHA_RE.fullmatch(expected_data_commit)
+        and SHA256_RE.fullmatch(expected_v4_sha256)
+    ):
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "invalid_migration_inputs",
+        }
+    if mode == "migrate_schema5" and not (
+        re.fullmatch(publish_data.TAG_PATTERN, candidate_release_tag)
+        and SHA256_RE.fullmatch(candidate_v5_sha256)
+        and candidate_v5_sha256 != expected_v4_sha256
+    ):
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "invalid_migration_inputs",
+        }
+    ci_url = verified_ci(repository)
+    if not ci_url:
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "ci_not_verified",
+        }
+    try:
+        commit, _, state = branch.read_locked_v4_for_migration(
+            repository, expected_data_commit, expected_v4_sha256
+        )
+    except ValueError as error:
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "baseline_mismatch",
+            "error": str(error),
+        }
+    if mode == "migrate_schema5" and candidate_release_tag == state["current_release"]:
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "candidate_matches_current_release",
+        }
+    return {
+        "should_update": False,
+        "ok": True,
+        "mode": mode,
+        "reason": f"{mode}_admitted",
+        "ci_url": ci_url,
+        "data_commit": commit,
+        "v4_sha256": expected_v4_sha256,
+        "checked_through": checkpoint(state),
+    }
+
+
+def resolve_mode(
+    repository,
+    *,
+    now=None,
+    republish_current=False,
+    offline_smoke=False,
+    health_only=False,
+    stage_schema5_candidate=False,
+    migrate_schema5=False,
+    expected_data_commit="",
+    expected_v4_sha256="",
+    candidate_release_tag="",
+    candidate_v5_sha256="",
+    ref=None,
+):
+    flags = [
+        ("republish_current", bool(republish_current)),
+        ("offline_smoke", bool(offline_smoke)),
+        ("health_only", bool(health_only)),
+        ("stage_schema5_candidate", bool(stage_schema5_candidate)),
+        ("migrate_schema5", bool(migrate_schema5)),
+    ]
+    active = [name for name, enabled in flags if enabled]
+    if len(active) > 1:
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": "conflict",
+            "reason": "conflicting_modes",
+            "active_modes": active,
+        }
+    mode = active[0] if active else "normal"
+    migration_inputs = (
+        expected_data_commit or "",
+        expected_v4_sha256 or "",
+        candidate_release_tag or "",
+        candidate_v5_sha256 or "",
+    )
+    if mode not in ("stage_schema5_candidate", "migrate_schema5") and any(
+        migration_inputs
+    ):
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "unexpected_migration_inputs",
+        }
+    if mode == "offline_smoke":
+        return {
+            "should_update": True,
+            "ok": True,
+            "mode": "offline_smoke",
+            "reason": "offline_smoke",
+        }
+    if mode == "republish_current":
+        return {
+            "should_update": False,
+            "ok": True,
+            "mode": "republish_current",
+            "reason": "explicit_publication_verification",
+        }
+    if mode in ("stage_schema5_candidate", "migrate_schema5"):
+        effective_ref = os.environ.get("GITHUB_REF", "") if ref is None else ref
+        return _assess_migration(
+            repository,
+            mode,
+            ref=effective_ref,
+            expected_data_commit=expected_data_commit or "",
+            expected_v4_sha256=expected_v4_sha256 or "",
+            candidate_release_tag=candidate_release_tag or "",
+            candidate_v5_sha256=candidate_v5_sha256 or "",
+        )
+    return assess(repository, now=now, health_only=(mode == "health_only"))
+
+
 def emit(result, github_output=None):
     if github_output:
         with github_output.open("a") as output:
             output.write(f"should_update={str(result['should_update']).lower()}\n")
             output.write(f"target_through={result.get('target_through', '')}\n")
+            output.write(f"mode={result.get('mode', 'verify')}\n")
     encoded = json.dumps(result, ensure_ascii=False, indent=2)
     print(encoded)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -142,23 +310,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="zynthium/future-meta")
     parser.add_argument("--github-output", type=Path)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
+    parser.add_argument(
         "--verify-through", help="Only verify the explicit admitted target"
     )
-    mode.add_argument("--republish-current", action="store_true")
-    mode.add_argument("--health-only", action="store_true")
+    parser.add_argument("--republish-current", action="store_true")
+    parser.add_argument("--offline-smoke", action="store_true")
+    parser.add_argument("--health-only", action="store_true")
+    parser.add_argument("--stage-schema5-candidate", action="store_true")
+    parser.add_argument("--migrate-schema5", action="store_true")
+    parser.add_argument("--expected-data-commit", default="")
+    parser.add_argument("--expected-v4-sha256", default="")
+    parser.add_argument("--candidate-release-tag", default="")
+    parser.add_argument("--candidate-v5-sha256", default="")
+    parser.add_argument("--ref", default=None)
     args = parser.parse_args()
-    if args.republish_current:
-        result = {
-            "should_update": False,
-            "ok": True,
-            "reason": "explicit_publication_verification",
-        }
-    elif args.verify_through:
+    if args.verify_through:
         result = verify_through(args.repo, args.verify_through)
     else:
-        result = assess(args.repo, health_only=args.health_only)
+        result = resolve_mode(
+            args.repo,
+            republish_current=args.republish_current,
+            offline_smoke=args.offline_smoke,
+            health_only=args.health_only,
+            stage_schema5_candidate=args.stage_schema5_candidate,
+            migrate_schema5=args.migrate_schema5,
+            expected_data_commit=args.expected_data_commit,
+            expected_v4_sha256=args.expected_v4_sha256,
+            candidate_release_tag=args.candidate_release_tag,
+            candidate_v5_sha256=args.candidate_v5_sha256,
+            ref=args.ref,
+        )
     emit(result, args.github_output)
     if not result["ok"]:
         raise SystemExit(1)

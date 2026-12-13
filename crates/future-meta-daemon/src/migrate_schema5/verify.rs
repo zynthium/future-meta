@@ -3,14 +3,19 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, bail};
-use serde::{Deserialize, Serialize};
-use time::{Date, Month};
-
-use super::convert::{MigrationBoundariesDoc, sha256_hex_bytes};
-use super::model::{
-    Contract, FeeArchive, FeeSpec, PrototypeError, Timestamp, TradingDate, TradingStatus,
+use future_meta::{
+    Contract, ContractFee, ContractHandle, FeeArchive, FeeLeg, FeeSpec, FutureMeta,
+    FutureMetaError, Timestamp, TradingDate, TradingStatus,
 };
-use super::query::FutureMetaV5;
+use serde::{Deserialize, Serialize};
+
+use super::convert::{
+    MigrationBoundariesDoc, exchange_hms_timestamp, sha256_hex_bytes, td_to_time_date,
+};
+use super::v4::{
+    ContractFeeV4, ContractSpecV4, FeeKindV4, FeeSpecV4, TradingStatusV4, V4QueryClient,
+    decode_v4_bytes,
+};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TradingDaysDoc {
@@ -73,9 +78,9 @@ pub struct EquivalenceReport {
     pub unapproved_diffs: Vec<UnapprovedDiff>,
 }
 
-fn project_v4_leg(spec: &future_meta::FeeSpec) -> CanonicalFeeLeg {
+fn project_v4_leg(spec: &FeeSpecV4) -> CanonicalFeeLeg {
     match spec.kind {
-        future_meta::model::FeeKind::CnyPerLot => {
+        FeeKindV4::CnyPerLot => {
             let v = spec.value.unwrap_or(0.0);
             if v == 0.0 {
                 CanonicalFeeLeg::Zero
@@ -83,7 +88,7 @@ fn project_v4_leg(spec: &future_meta::FeeSpec) -> CanonicalFeeLeg {
                 CanonicalFeeLeg::CnyPerLot { bits: v.to_bits() }
             }
         }
-        future_meta::model::FeeKind::TurnoverRatePerTenThousand => {
+        FeeKindV4::TurnoverRatePerTenThousand => {
             let v = spec.value.unwrap_or(0.0);
             if v == 0.0 {
                 CanonicalFeeLeg::Zero
@@ -91,8 +96,8 @@ fn project_v4_leg(spec: &future_meta::FeeSpec) -> CanonicalFeeLeg {
                 CanonicalFeeLeg::TurnoverRatePerTenThousand { bits: v.to_bits() }
             }
         }
-        future_meta::model::FeeKind::Zero => CanonicalFeeLeg::Zero,
-        future_meta::model::FeeKind::Unknown => CanonicalFeeLeg::Unknown {
+        FeeKindV4::Zero => CanonicalFeeLeg::Zero,
+        FeeKindV4::Unknown => CanonicalFeeLeg::Unknown {
             raw_text: spec.raw_text.clone(),
         },
     }
@@ -112,10 +117,11 @@ fn project_v5_leg(spec: &FeeSpec) -> CanonicalFeeLeg {
         FeeSpec::Unknown { raw_text } => CanonicalFeeLeg::Unknown {
             raw_text: raw_text.clone(),
         },
+        _ => unreachable!("unexpected FeeSpec variant"),
     }
 }
 
-fn project_v4_fee(f: &future_meta::ContractFee) -> CanonicalFeeState {
+fn project_v4_fee(f: &ContractFeeV4) -> CanonicalFeeState {
     CanonicalFeeState {
         buy_margin_bits: f.buy_margin_rate.map(f64::to_bits),
         sell_margin_bits: f.sell_margin_rate.map(f64::to_bits),
@@ -124,14 +130,14 @@ fn project_v4_fee(f: &future_meta::ContractFee) -> CanonicalFeeState {
         close_today: project_v4_leg(&f.close_today_fee),
         intraday_open: f.intraday_open_fee.as_ref().map(project_v4_leg),
         status: match f.trading_status {
-            future_meta::model::TradingStatus::Trading => CanonicalStatus::Trading,
-            future_meta::model::TradingStatus::NotTrading => CanonicalStatus::NotTrading,
-            future_meta::model::TradingStatus::Unknown => CanonicalStatus::Unknown,
+            TradingStatusV4::Trading => CanonicalStatus::Trading,
+            TradingStatusV4::NotTrading => CanonicalStatus::NotTrading,
+            TradingStatusV4::Unknown => CanonicalStatus::Unknown,
         },
     }
 }
 
-fn project_v5_fee(f: &super::model::ContractFee) -> CanonicalFeeState {
+fn project_v5_fee(f: &ContractFee) -> CanonicalFeeState {
     CanonicalFeeState {
         buy_margin_bits: f.buy_margin_rate.map(f64::to_bits),
         sell_margin_bits: f.sell_margin_rate.map(f64::to_bits),
@@ -143,36 +149,32 @@ fn project_v5_fee(f: &super::model::ContractFee) -> CanonicalFeeState {
             TradingStatus::Trading => CanonicalStatus::Trading,
             TradingStatus::NotTrading => CanonicalStatus::NotTrading,
             TradingStatus::Unknown => CanonicalStatus::Unknown,
+            _ => unreachable!("unexpected TradingStatus variant"),
         },
     }
 }
 
-fn to_time_date(td: TradingDate) -> anyhow::Result<Date> {
-    Date::from_calendar_date(td.year(), Month::try_from(td.month())?, td.day())
-        .map_err(|e| anyhow::anyhow!("date conversion error: {e}"))
-}
-
-fn first_missing_unknown_leg(f: &CanonicalFeeState) -> Option<super::model::FeeLeg> {
+fn first_missing_unknown_leg(f: &CanonicalFeeState) -> Option<FeeLeg> {
     if matches!(f.open, CanonicalFeeLeg::Unknown { .. }) {
-        return Some(super::model::FeeLeg::Open);
+        return Some(FeeLeg::Open);
     }
     if matches!(f.close_yesterday, CanonicalFeeLeg::Unknown { .. }) {
-        return Some(super::model::FeeLeg::CloseYesterday);
+        return Some(FeeLeg::CloseYesterday);
     }
     if matches!(f.close_today, CanonicalFeeLeg::Unknown { .. }) {
-        return Some(super::model::FeeLeg::CloseToday);
+        return Some(FeeLeg::CloseToday);
     }
     if matches!(f.intraday_open, Some(CanonicalFeeLeg::Unknown { .. })) {
-        return Some(super::model::FeeLeg::IntradayOpen);
+        return Some(FeeLeg::IntradayOpen);
     }
     None
 }
 
 fn leg_amounts(leg: &CanonicalFeeLeg, lot_size: f64, price: f64, lots: f64) -> f64 {
     match leg {
-        CanonicalFeeLeg::CnyPerLot { bits } => f64::from_bits(*bits) * lots,
+        CanonicalFeeLeg::CnyPerLot { bits } => lots * f64::from_bits(*bits),
         CanonicalFeeLeg::TurnoverRatePerTenThousand { bits } => {
-            price * lot_size * lots * (f64::from_bits(*bits) / 10_000.0)
+            lots * ((lot_size * f64::from_bits(*bits) / 10_000.0) * price)
         }
         CanonicalFeeLeg::Zero => 0.0,
         CanonicalFeeLeg::Unknown { .. } => unreachable!(),
@@ -210,26 +212,24 @@ pub fn verify_equivalence(
     let v4_sha256 = sha256_hex_bytes(v4_bytes);
     let v5_sha256 = sha256_hex_bytes(v5_bytes);
 
-    let v4_archive = future_meta::archive::decode_archive_bytes(v4_bytes)
-        .map_err(|e| anyhow::anyhow!("decode v4 failed: {e}"))?;
+    let v4_archive = decode_v4_bytes(v4_bytes).context("decode v4 failed")?;
     let v4_raw_specs = v4_archive.contract_spec_versions.clone();
     let v4_raw_fees = v4_archive.fee_versions.clone();
-    let v4_client = future_meta::FutureMeta::from_archive(v4_archive)
-        .map_err(|e| anyhow::anyhow!("build v4 client failed: {e}"))?;
+    let v4_client = V4QueryClient::from_archive(v4_archive).context("build v4 client failed")?;
 
     let v5_archive = FeeArchive::decode(v5_bytes)?;
-    let v5_client = FutureMetaV5::from_archive(v5_archive.clone())?;
+    let v5_client = FutureMeta::from_archive(v5_archive.clone())?;
 
     let mut trading_days = Vec::with_capacity(trading_days_list.len());
     for raw in trading_days_list {
         let td = TradingDate::parse(raw)?;
-        trading_days.push((td, to_time_date(td)?));
+        trading_days.push((td, td_to_time_date(td)?));
     }
 
     // Build expected 21:00 attribution diffs directly from raw v4 spec records
     let mut expected_21_spec_dates: HashSet<(u32, String)> = HashSet::new();
     let mut spec_21_labels = Vec::new();
-    let mut v4_specs_by_id: BTreeMap<u32, Vec<&future_meta::ContractSpecVersion>> = BTreeMap::new();
+    let mut v4_specs_by_id: BTreeMap<u32, Vec<&ContractSpecV4>> = BTreeMap::new();
     for s in &v4_raw_specs {
         v4_specs_by_id.entry(s.contract_id).or_default().push(s);
     }
@@ -237,7 +237,7 @@ pub fn verify_equivalence(
         sl.sort_by(|a, b| a.valid_from.cmp(&b.valid_from));
     }
 
-    let mut v4_fees_by_id: BTreeMap<u32, Vec<&future_meta::ContractFee>> = BTreeMap::new();
+    let mut v4_fees_by_id: BTreeMap<u32, Vec<&ContractFeeV4>> = BTreeMap::new();
     for f in &v4_raw_fees {
         v4_fees_by_id.entry(f.contract_id).or_default().push(f);
     }
@@ -282,12 +282,8 @@ pub fn verify_equivalence(
     // Part A: Full trading-day x contract matrix
     // Resolve handle once per contract (only when unique in v4; handles in v4 are by exact symbol,
     // and baseline has 7,177 distinct symbols; resolve handles cleanly by ID order).
-    let mut pairs: Vec<(
-        u32,
-        String,
-        future_meta::ContractHandle,
-        super::query::ContractHandle,
-    )> = Vec::with_capacity(v5_archive.contracts.len());
+    let mut pairs: Vec<(u32, String, usize, ContractHandle)> =
+        Vec::with_capacity(v5_archive.contracts.len());
     for (idx, c) in v5_archive.contracts.iter().enumerate() {
         let h4 = v4_client
             .resolve_contract(c.symbol.as_str())
@@ -309,10 +305,10 @@ pub fn verify_equivalence(
         let exp_open_fee = open_fee_with_expiry.get(&cid).copied();
         for &(td5, d4) in &trading_days {
             // Fee axis
-            let r4 = v4_client.contract_fee_for_handle_on(h4, d4);
+            let r4 = v4_client.fee_on(h4, d4);
             let r5 = v5_client.fee_on(h5, td5);
             match (r4, r5) {
-                (Ok(f4), Ok(f5)) => {
+                (Some(f4), Ok(f5)) => {
                     let p4 = project_v4_fee(f4);
                     let p5 = project_v5_fee(f5);
                     if p4 != p5 {
@@ -326,15 +322,15 @@ pub fn verify_equivalence(
                     }
                 }
                 (
-                    Err(_),
-                    Err(PrototypeError::NoVersionAt {
+                    None,
+                    Err(FutureMetaError::NoVersionAt {
                         contract_id: Some(err_cid),
                         ..
                     }),
                 ) if err_cid.get() == cid => {}
                 (
-                    Ok(_),
-                    Err(PrototypeError::NoVersionAt {
+                    Some(_),
+                    Err(FutureMetaError::NoVersionAt {
                         contract_id: Some(err_cid),
                         ..
                     }),
@@ -347,18 +343,18 @@ pub fn verify_equivalence(
                         contract_id: cid,
                         symbol: sym.clone(),
                         when: td5.to_string(),
-                        detail: format!("hit mismatch: v4={:?}, v5={:?}", l.is_ok(), r.is_ok()),
+                        detail: format!("hit mismatch: v4={:?}, v5={:?}", l.is_some(), r.is_ok()),
                     });
                 }
             }
 
             // Spec axis
-            let s4 = v4_client.contract_spec_for_handle_on(h4, d4);
+            let s4 = v4_client.spec_on(h4, d4);
             let s5 = v5_client.spec_on(h5, td5);
             let td_str = td5.to_string();
             let is_expected_21 = expected_21_spec_dates.contains(&(cid, td_str.clone()));
             match (s4, s5) {
-                (Ok(v4s), Ok(v5s)) => {
+                (Some(v4s), Ok(v5s)) => {
                     if v4s.lot_size.to_bits() != v5s.lot_size.to_bits()
                         || v4s.tick_size.to_bits() != v5s.tick_size.to_bits()
                     {
@@ -380,8 +376,8 @@ pub fn verify_equivalence(
                     }
                 }
                 (
-                    Ok(_),
-                    Err(PrototypeError::NoVersionAt {
+                    Some(_),
+                    Err(FutureMetaError::NoVersionAt {
                         contract_id: Some(err_cid),
                         ..
                     }),
@@ -390,8 +386,8 @@ pub fn verify_equivalence(
                     seen_21_diffs.insert((cid, td_str));
                 }
                 (
-                    Err(_),
-                    Err(PrototypeError::NoVersionAt {
+                    None,
+                    Err(FutureMetaError::NoVersionAt {
                         contract_id: Some(err_cid),
                         ..
                     }),
@@ -402,7 +398,7 @@ pub fn verify_equivalence(
                         contract_id: cid,
                         symbol: sym.clone(),
                         when: td_str,
-                        detail: format!("hit mismatch: v4={:?}, v5={:?}", l.is_ok(), r.is_ok()),
+                        detail: format!("hit mismatch: v4={:?}, v5={:?}", l.is_some(), r.is_ok()),
                     });
                 }
             }
@@ -453,7 +449,7 @@ pub fn verify_equivalence(
         let contract = v5_contracts_by_id[&cid];
         let cap_opt = contract
             .expiry_date
-            .map(|e| Timestamp::from_exchange_ymd_hms(e, 21, 0, 0))
+            .map(|e| exchange_hms_timestamp(e, 21, 0, 0))
             .transpose()?;
 
         // Independent spec expectations from raw v4 + whitelist merge BEFORE boundaries lookup + expiry cap
@@ -537,7 +533,7 @@ pub fn verify_equivalence(
         let before_hs = Timestamp::from_unix_nanos(hs_inst.unix_nanos() - 1);
         if !matches!(
             v5_client.spec_at(h5, before_hs),
-            Err(PrototypeError::BeforeHistory { .. })
+            Err(FutureMetaError::BeforeHistory { .. })
         ) {
             unapproved_diffs.push(UnapprovedDiff {
                 axis: "spec_at_before_history".to_owned(),
@@ -549,7 +545,7 @@ pub fn verify_equivalence(
         }
         if !matches!(
             v5_client.cursors([h5], before_hs),
-            Err(PrototypeError::BeforeHistory { .. })
+            Err(FutureMetaError::BeforeHistory { .. })
         ) {
             unapproved_diffs.push(UnapprovedDiff {
                 axis: "cursors_before_history".to_owned(),
@@ -594,7 +590,7 @@ pub fn verify_equivalence(
             boundary_spec_probes_checked += 1;
             let got = v5_client.spec_at(h5, p);
             if p < hs_inst {
-                if !matches!(got, Err(PrototypeError::BeforeHistory { .. })) {
+                if !matches!(got, Err(FutureMetaError::BeforeHistory { .. })) {
                     unapproved_diffs.push(UnapprovedDiff {
                         axis: "spec_at_probe_pre_hs".to_owned(),
                         contract_id: cid,
@@ -623,7 +619,7 @@ pub fn verify_equivalence(
                     }
                     (
                         None,
-                        Err(PrototypeError::NoVersionAt {
+                        Err(FutureMetaError::NoVersionAt {
                             contract_id: Some(ec),
                             ..
                         }),
@@ -654,7 +650,7 @@ pub fn verify_equivalence(
                     if let Some(bad_leg) = first_missing_unknown_leg(&ef.fee) {
                         if !matches!(
                             got,
-                            Err(PrototypeError::UnsupportedFeeRule {
+                            Err(FutureMetaError::UnsupportedFeeRule {
                                 contract_id,
                                 leg,
                                 ..
@@ -718,7 +714,7 @@ pub fn verify_equivalence(
                 _ => {
                     if !matches!(
                         got,
-                        Err(PrototypeError::NoVersionAt {
+                        Err(FutureMetaError::NoVersionAt {
                             contract_id: Some(ec),
                             ..
                         }) if ec.get() == cid
@@ -772,7 +768,7 @@ pub fn verify_equivalence(
         let f_day = TradingDate::parse("2025-10-29")?;
         if !matches!(
             v5_client.spec_at(l2602f, f_before),
-            Err(PrototypeError::NoVersionAt { .. })
+            Err(FutureMetaError::NoVersionAt { .. })
         ) {
             bail!("DCE.l2602F expected NoVersionAt at 2025-10-28T20:59:59+08:00");
         }
@@ -780,7 +776,7 @@ pub fn verify_equivalence(
         let mut cursor_f_contract = v5_client.cursors([l2602f], f_before)?;
         if !matches!(
             cursor_f_contract.current(0),
-            Err(PrototypeError::NoVersionAt { .. })
+            Err(FutureMetaError::NoVersionAt { .. })
         ) {
             bail!("DCE.l2602F cursor expected NoVersionAt before launch night");
         }
@@ -816,10 +812,10 @@ pub fn verify_equivalence(
         let _ = cursor_ic_expiry.advance_and_get(0, ic_pre_cap)?;
         if !matches!(
             cursor_ic_expiry.advance_and_get(0, ic_at_cap),
-            Err(PrototypeError::NoVersionAt { contract_id: Some(id), .. }) if id.get() == 108
+            Err(FutureMetaError::NoVersionAt { contract_id: Some(id), .. }) if id.get() == 108
         ) || !matches!(
             v5_client.spec_at(expiry_ic_handle, ic_night),
-            Err(PrototypeError::NoVersionAt { contract_id: Some(id), .. }) if id.get() == 108
+            Err(FutureMetaError::NoVersionAt { contract_id: Some(id), .. }) if id.get() == 108
         ) {
             bail!("CFFEX.IC2612 expected NoVersionAt at/after 2026-12-18T21:00:00+08:00");
         }
@@ -830,7 +826,7 @@ pub fn verify_equivalence(
         let cu1805 = v5_client.resolve("SHFE.cu1805")?;
         if !matches!(
             v5_client.spec_at(cu1805, hs_d_prev),
-            Err(PrototypeError::BeforeHistory { .. })
+            Err(FutureMetaError::BeforeHistory { .. })
         ) {
             bail!("SHFE.cu1805 before history_start_instant must return BeforeHistory");
         }

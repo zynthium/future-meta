@@ -1,8 +1,9 @@
 //! Import CZCE concrete-contract lifecycle evidence from the official calendar API.
 
 use crate::db;
+use crate::model::parse_futures_symbol;
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::symbol::{SymbolKind, parse_symbol};
+use future_meta::Exchange;
 use rusqlite::{Transaction, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -264,8 +265,8 @@ fn load_lifecycle_manifest(
 
     for row in reader.deserialize::<LifecycleManifestRow>() {
         let row = row?;
-        let parsed = parse_symbol(&row.symbol)?;
-        if parsed.exchange != "CZCE" || parsed.kind != SymbolKind::Futures {
+        let parsed = parse_futures_symbol(&row.symbol)?;
+        if parsed.exchange() != Exchange::CZCE {
             bail!(
                 "CZCE lifecycle manifest requires concrete futures symbol: {}",
                 row.symbol
@@ -495,9 +496,7 @@ fn extract_contracts(text: &str) -> Vec<String> {
         }
         let local = format!("{letters}{}", &digits[1..]);
         let symbol = format!("CZCE.{local}");
-        if parse_symbol(&symbol).is_ok_and(|parsed| parsed.kind == SymbolKind::Futures)
-            && !result.contains(&local)
-        {
+        if parse_futures_symbol(&symbol).is_ok() && !result.contains(&local) {
             result.push(local);
         }
     }

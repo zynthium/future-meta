@@ -72,7 +72,7 @@ history to official provenance.
 The GFEX importer maps `openFee`, `offsetFee`, and `shortOffsetFee` to open,
 close-yesterday, and close-today respectively. `绝对值` means yuan per lot,
 `比例值` means per ten-thousand of turnover, and an explicit numeric zero is
-retained as `FeeKind::Zero`. Only `ok` manifest rows are evidence. An
+retained as `FeeSpec::Zero`. Only `ok` manifest rows are evidence. An
 `official_empty` or `pending` row remains a coverage gap and cannot support a
 completeness claim.
 

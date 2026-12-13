@@ -14,6 +14,9 @@ BRANCH = "data"
 MANIFEST_URL = (
     "https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json"
 )
+EXCEPTION_KEY_RE = re.compile(
+    r"^(CFFEX|CZCE|DCE|GFEX|INE|SHFE)\.[A-Za-z0-9]+@(\d{4}-\d{2}-\d{2})$"
+)
 
 
 def api(repository, endpoint, method="GET", body=None):
@@ -32,49 +35,135 @@ def api(repository, endpoint, method="GET", body=None):
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
-def validate(manifest, state):
-    if state["schema"] != 1 or manifest["schema_version"] != 4:
+def _validate_exception_key(key):
+    if not isinstance(key, str):
+        raise ValueError("Exception identity key must be a string")
+    match = EXCEPTION_KEY_RE.fullmatch(key)
+    if not match:
+        raise ValueError(f"Invalid exception identity key: {key!r}")
+    date.fromisoformat(match.group(2))
+
+
+def _validate_exceptions(state):
+    exceptions = state.get("exceptions")
+    if not isinstance(exceptions, dict):
+        raise ValueError("Invalid exceptions payload")
+    assumptions = exceptions.get("assumptions")
+    if not isinstance(assumptions, dict):
+        raise ValueError("Invalid exception assumptions map")
+    assumed_expiry = exceptions.get("assumed_expiry")
+    if not isinstance(assumed_expiry, dict):
+        raise ValueError("Invalid assumed_expiry map")
+    for key, assumption_key in assumed_expiry.items():
+        _validate_exception_key(key)
+        if not isinstance(assumption_key, str) or assumption_key not in assumptions:
+            raise ValueError(f"Missing assumption reference for {key}")
+    without_obs = exceptions.get("without_observations")
+    if not isinstance(without_obs, list):
+        raise ValueError("Invalid without_observations list")
+    for key in without_obs:
+        _validate_exception_key(key)
+    if without_obs != sorted(set(without_obs)):
+        raise ValueError("without_observations must be sorted and unique")
+
+
+def _validate_manifest_date(raw, field):
+    if not isinstance(raw, str) or not raw.endswith("T00:00:00+08:00"):
+        raise ValueError(f"Manifest {field} must use YYYY-MM-DDT00:00:00+08:00 format")
+    date.fromisoformat(raw[:10])
+    return raw[:10]
+
+
+def _validate_shared(manifest, state, *, schema_version, state_schema):
+    if state.get("schema") != state_schema or manifest.get("schema_version") != schema_version:
         raise ValueError("Unsupported publication schema")
     if (
-        not re.fullmatch(r"[a-f0-9]{64}", manifest["sha256"])
-        or manifest["sha256"] != state["archive_sha256"]
+        not re.fullmatch(r"[a-f0-9]{64}", str(manifest.get("sha256", "")))
+        or manifest["sha256"] != state.get("archive_sha256")
     ):
         raise ValueError("Manifest/checkpoint SHA mismatch")
     if (
-        manifest["artifact"] != "latest.fmeta.zst"
-        or not isinstance(manifest["size"], int)
+        manifest.get("artifact") != "latest.fmeta.zst"
+        or type(manifest.get("size")) is not int
         or manifest["size"] <= 0
     ):
         raise ValueError("Invalid client artifact metadata")
-    checkpoints = state["checked_through"]
-    if set(checkpoints) != set(EXCHANGES) or len(set(checkpoints.values())) != 1:
+    generated = datetime.fromisoformat(str(manifest.get("generated_at", "")))
+    if generated.tzinfo is None:
+        raise ValueError("Manifest generation time requires a timezone")
+    start_day = _validate_manifest_date(manifest.get("history_start"), "history_start")
+    end_day = _validate_manifest_date(manifest.get("history_end"), "history_end")
+    if start_day > end_day:
+        raise ValueError("Invalid manifest history range")
+    checkpoints = state.get("checked_through")
+    if (
+        not isinstance(checkpoints, dict)
+        or set(checkpoints) != set(EXCHANGES)
+        or len(set(checkpoints.values())) != 1
+    ):
         raise ValueError("Six-exchange checkpoint is not atomic")
     for value in checkpoints.values():
         date.fromisoformat(value)
     pattern = r"data-\d{8}T\d{6}Z-[a-f0-9]{12}"
-    if not re.fullmatch(pattern, state["current_release"]):
+    if not re.fullmatch(pattern, str(state.get("current_release", ""))):
         raise ValueError("Invalid current data Release")
     previous = state.get("previous_release")
     if previous and (
         not re.fullmatch(pattern, previous) or previous == state["current_release"]
     ):
         raise ValueError("Invalid previous data Release")
-    if len(manifest["mirrors"]) != 1 or not manifest["mirrors"][0].endswith(
-        f"/releases/download/{state['current_release']}/latest.fmeta.zst"
+    mirrors = manifest.get("mirrors")
+    if (
+        not isinstance(mirrors, list)
+        or len(mirrors) != 1
+        or not str(mirrors[0]).endswith(
+            f"/releases/download/{state['current_release']}/latest.fmeta.zst"
+        )
     ):
         raise ValueError("Manifest and Release tag differ")
+    _validate_exceptions(state)
 
 
-def read(repository):
-    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+def validate(manifest, state):
+    _validate_shared(manifest, state, schema_version=5, state_schema=2)
+    if "fee_effective_from" in manifest:
+        raise ValueError("Schema 5 manifest must not contain fee_effective_from")
+
+
+def _read_at_commit(repository, commit_sha):
     documents = []
     for name in ("manifest.json", "update-state.json"):
         blob = api(repository, f"contents/{name}?ref={commit_sha}")
         if blob["encoding"] != "base64":
             raise ValueError("Expected a small JSON blob")
         documents.append(json.loads(base64.b64decode(blob["content"])))
-    manifest, state = documents
+    return documents[0], documents[1]
+
+
+def read(repository):
+    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+    manifest, state = _read_at_commit(repository, commit_sha)
     validate(manifest, state)
+    return commit_sha, manifest, state
+
+
+def read_locked_v4_for_migration(repository, expected_data_commit, expected_v4_sha256):
+    """Read-only admission/migration loader for the locked pre-cutover Schema 4 + state schema 2 baseline."""
+    if not re.fullmatch(r"[a-f0-9]{40}", str(expected_data_commit or "")):
+        raise ValueError("expected_data_commit must be a 40-char lowercase git SHA")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(expected_v4_sha256 or "")):
+        raise ValueError("expected_v4_sha256 must be a 64-char lowercase SHA-256")
+    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+    if commit_sha != expected_data_commit:
+        raise ValueError(
+            f"Locked data commit drifted: expected {expected_data_commit}, got {commit_sha}"
+        )
+    manifest, state = _read_at_commit(repository, commit_sha)
+    _validate_shared(manifest, state, schema_version=4, state_schema=2)
+    if manifest["sha256"] != expected_v4_sha256:
+        raise ValueError(
+            f"Locked v4 SHA mismatch: expected {expected_v4_sha256}, got {manifest['sha256']}"
+        )
     return commit_sha, manifest, state
 
 

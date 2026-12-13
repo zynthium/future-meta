@@ -12,7 +12,7 @@ import data_branch as branch
 
 def snapshot():
     manifest = {
-        "schema_version": 4,
+        "schema_version": 5,
         "sha256": "a" * 64,
         "size": 123,
         "artifact": "latest.fmeta.zst",
@@ -25,14 +25,18 @@ def snapshot():
         ],
     }
     state = {
-        "schema": 1,
+        "schema": 2,
         "archive_sha256": manifest["sha256"],
         "checked_through": {e: "2026-10-30" for e in branch.EXCHANGES},
         "last_attempt": None,
         "last_success_at": None,
         "current_release": "data-20261030T110000Z-aaaaaaaaaaaa",
         "previous_release": None,
-        "exceptions": {},
+        "exceptions": {
+            "assumed_expiry": {},
+            "assumptions": {},
+            "without_observations": [],
+        },
         "source_versions": {},
     }
     return manifest, state
@@ -143,6 +147,66 @@ class BranchTests(unittest.TestCase):
         state["archive_sha256"] = "b" * 64
         with self.assertRaisesRegex(ValueError, "SHA"):
             branch.validate(manifest, state)
+
+    def test_validate_rejects_v4_schema1_fee_effective_from_and_bare_exception_keys(self):
+        manifest, state = snapshot()
+        branch.validate(manifest, state)
+
+        v4 = dict(manifest, schema_version=4)
+        with self.assertRaisesRegex(ValueError, "Unsupported publication schema"):
+            branch.validate(v4, state)
+
+        s1 = dict(state, schema=1)
+        with self.assertRaisesRegex(ValueError, "Unsupported publication schema"):
+            branch.validate(manifest, s1)
+
+        with_fef = dict(manifest, fee_effective_from="2026-10-30T00:00:00+08:00")
+        with self.assertRaisesRegex(ValueError, "fee_effective_from"):
+            branch.validate(with_fef, state)
+
+        bad_hist = dict(manifest, history_start="2018-01-02")
+        with self.assertRaisesRegex(ValueError, "T00:00:00\\+08:00"):
+            branch.validate(bad_hist, state)
+
+        bad_exc = copy.deepcopy(state)
+        bad_exc["exceptions"]["assumptions"]["calendar-1"] = {"test": True}
+        bad_exc["exceptions"]["assumed_expiry"]["CZCE.SR801"] = "calendar-1"
+        with self.assertRaisesRegex(ValueError, "exception identity key"):
+            branch.validate(manifest, bad_exc)
+
+        bad_wo = copy.deepcopy(state)
+        bad_wo["exceptions"]["without_observations"] = ["CFFEX.IC2702@2026-12-21", "CFFEX.IC2702@2026-12-21"]
+        with self.assertRaisesRegex(ValueError, "sorted and unique"):
+            branch.validate(manifest, bad_wo)
+
+    def test_read_locked_v4_for_migration_is_pinned_and_isolated(self):
+        manifest, state = snapshot()
+        v4_manifest = dict(manifest, schema_version=4, fee_effective_from="2026-10-30T00:00:00+08:00")
+        locked_commit = "1" * 40
+
+        def make_api(head_sha, doc_manifest, doc_state):
+            def api(repo, endpoint, method="GET", body=None):
+                if endpoint == "git/ref/heads/data":
+                    return {"object": {"sha": head_sha}}
+                doc = doc_manifest if f"/manifest.json?ref={head_sha}" in endpoint else doc_state
+                return {"encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()}
+            return api
+
+        with patch.object(branch, "api", side_effect=make_api(locked_commit, v4_manifest, state)):
+            got = branch.read_locked_v4_for_migration("repo", locked_commit, v4_manifest["sha256"])
+        self.assertEqual(got, (locked_commit, v4_manifest, state))
+
+        with patch.object(branch, "api", side_effect=make_api("2" * 40, v4_manifest, state)):
+            with self.assertRaisesRegex(ValueError, "drifted"):
+                branch.read_locked_v4_for_migration("repo", locked_commit, v4_manifest["sha256"])
+
+        with patch.object(branch, "api", side_effect=make_api(locked_commit, manifest, state)):
+            with self.assertRaisesRegex(ValueError, "Unsupported publication schema"):
+                branch.read_locked_v4_for_migration("repo", locked_commit, manifest["sha256"])
+
+        with patch.object(branch, "api", side_effect=make_api(locked_commit, v4_manifest, state)):
+            with self.assertRaisesRegex(ValueError, "SHA mismatch"):
+                branch.read_locked_v4_for_migration("repo", locked_commit, "b" * 64)
 
 
 if __name__ == "__main__":

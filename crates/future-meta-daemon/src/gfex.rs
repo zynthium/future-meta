@@ -1,10 +1,9 @@
 //! Import retained GFEX daily settlement parameters as complete fee tuples.
 
 use crate::db;
-use crate::model::{AllowedRow, ContractStaticMetadata};
+use crate::model::{AllowedRow, ContractStaticMetadata, derive_product_symbol};
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-use future_meta::symbol::derive_underlying_symbol;
+use future_meta::{FeeSpec, TradingStatus};
 use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -219,7 +218,7 @@ fn materialize_rows(
             }
             existing
         } else {
-            let product = derive_underlying_symbol(&first.symbol)?;
+            let product = derive_product_symbol(&first.symbol)?;
             let candidates = product_metadata
                 .get(&product)
                 .ok_or_else(|| anyhow!("GFEX contract metadata missing for {}", first.symbol))?;
@@ -336,22 +335,14 @@ fn parse_fee(value: f64, style: &str) -> Result<FeeSpec> {
         bail!("invalid GFEX fee value");
     }
     if value == 0.0 {
-        return Ok(FeeSpec {
-            kind: FeeKind::Zero,
-            value: Some(0.0),
-            raw_text: Some(format!("0 ({style})")),
-        });
+        return Ok(FeeSpec::zero());
     }
-    let kind = match style.trim() {
-        "比例值" => FeeKind::TurnoverRatePerTenThousand,
-        "绝对值" => FeeKind::CnyPerLot,
+    match style.trim() {
+        "比例值" => FeeSpec::turnover_rate_per_ten_thousand(value),
+        "绝对值" => FeeSpec::cny_per_lot(value),
         other => bail!("unknown GFEX fee style {other}"),
-    };
-    Ok(FeeSpec {
-        kind,
-        value: Some(value),
-        raw_text: Some(format!("{value} ({style})")),
-    })
+    }
+    .ok_or_else(|| anyhow!("invalid GFEX fee value {value}"))
 }
 
 fn is_contract_id(value: &str) -> bool {

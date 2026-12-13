@@ -111,6 +111,29 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
             block = self.workflow.split(f"  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
             self.assertIn("!cancelled()", block)
 
+    def test_schema5_migration_inputs_and_isolated_jobs(self):
+        for expected in (
+            "stage_schema5_candidate:",
+            "migrate_schema5:",
+            "expected_data_commit:",
+            "expected_v4_sha256:",
+            "candidate_release_tag:",
+            "candidate_v5_sha256:",
+            "mode: ${{ steps.slot.outputs.mode }}",
+            "stage-schema5-candidate:",
+            "migrate-schema5:",
+            "scripts/schema5_migration.py stage-candidate",
+            "scripts/schema5_migration.py migrate-cutover",
+        ):
+            self.assertIn(expected, self.workflow)
+        for job in ("primary", "backup", "update", "verify", "cleanup-handoff"):
+            block = self.workflow.split(f"  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
+            self.assertIn("inputs.stage_schema5_candidate != true", block)
+            self.assertIn("inputs.migrate_schema5 != true", block)
+        prepare = self.workflow.split("- name: Prepare one logical attempt", 1)[1].split("  primary:", 1)[0]
+        self.assertIn("inputs.stage_schema5_candidate != true", prepare)
+        self.assertIn("inputs.migrate_schema5 != true", prepare)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,8 @@
 //! Import SHFE and INE retained contract-base lifecycle snapshots.
 
 use crate::db;
+use crate::model::{derive_product_symbol, parse_futures_symbol};
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::symbol::{SymbolKind, derive_underlying_symbol, parse_symbol};
 use rusqlite::{Transaction, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -168,12 +168,9 @@ fn load_lifecycles(
                 bail!("contract-base trading day mismatch for {}", row.report_date);
             }
             let symbol = format!("{}.{}", options.exchange, item.instrument_id.trim());
-            let Ok(parsed) = parse_symbol(&symbol) else {
+            let Ok(_parsed) = parse_futures_symbol(&symbol) else {
                 continue;
             };
-            if parsed.kind != SymbolKind::Futures {
-                continue;
-            }
             let listing_date = item.open_date.trim();
             let expiry_date = item.expiry_date.trim();
             validate_lifecycle_dates(&symbol, listing_date, expiry_date)?;
@@ -240,11 +237,11 @@ fn admit_discovered_contracts(
             continue;
         }
 
-        let parsed = parse_symbol(symbol)?;
-        if parsed.kind != SymbolKind::Futures || parsed.exchange != exchange {
+        let parsed = parse_futures_symbol(symbol)?;
+        if parsed.exchange().to_string() != exchange {
             continue;
         }
-        let product = derive_underlying_symbol(symbol)?;
+        let product = derive_product_symbol(symbol)?;
         // SHFE's retained ContractBaseInfo feed also carries the INE BC
         // product. Match the product component across exchange namespaces so
         // that its official INE specification can seed the SHFE lifecycle

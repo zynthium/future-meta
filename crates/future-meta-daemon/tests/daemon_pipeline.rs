@@ -1,4 +1,4 @@
-use future_meta::query::FutureMeta;
+use future_meta::{FeeArchive, FeeSpec, FutureMeta, Timestamp, TradingDate, TradingStatus};
 use future_meta_daemon::cffex_metadata::{
     CffexMetadataImportOptions, import_contract_metadata as import_cffex_metadata,
 };
@@ -31,7 +31,7 @@ use future_meta_daemon::hash::row_rule_hash;
 use future_meta_daemon::ine::{
     IneParameterImportOptions, import_daily_parameters as import_ine_parameters,
 };
-use future_meta_daemon::model::AllowedRow;
+use future_meta_daemon::model::{AllowedRow, fee_spec_value, parse_fee_spec_json};
 use future_meta_daemon::official::{
     EvidenceKind, OfficialEvidence, OfficialFeeAdjustment, OfficialVerification,
     apply_verified_adjustments, stage_adjustment, stage_adjustment_json, stage_adjustments_json,
@@ -165,11 +165,7 @@ fn czce_daily_parameter_import_records_lower_confidence_official_history() {
     baseline.symbol = "CZCE.SR005".to_owned();
     baseline.listing_date = Some("20191201".to_owned());
     baseline.expiry_date = Some("20200520".to_owned());
-    baseline.open_fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(8.0),
-        raw_text: Some("8元/手".to_owned()),
-    };
+    baseline.open_fee = FeeSpec::cny_per_lot(8.0).unwrap();
     baseline.close_yesterday_fee = baseline.open_fee.clone();
     baseline.close_today_fee = baseline.open_fee.clone();
     baseline.source_updated_at = Some("2019-12-31 22:00:00".to_owned());
@@ -224,13 +220,11 @@ fn czce_daily_parameter_import_records_lower_confidence_official_history() {
     assert_eq!(level, "official_parameter");
     assert_eq!(retained_sha, sha256);
     for json in [open, close_yesterday] {
-        let fee: future_meta::model::FeeSpec = serde_json::from_str(&json).unwrap();
-        assert_eq!(fee.kind, future_meta::model::FeeKind::CnyPerLot);
-        assert_eq!(fee.value, Some(3.0));
+        let fee = parse_fee_spec_json(&json).unwrap();
+        assert_eq!(fee, FeeSpec::cny_per_lot(3.0).unwrap());
     }
-    let fee: future_meta::model::FeeSpec = serde_json::from_str(&close_today).unwrap();
-    assert_eq!(fee.kind, future_meta::model::FeeKind::Zero);
-    assert_eq!(fee.value, Some(0.0));
+    let fee = parse_fee_spec_json(&close_today).unwrap();
+    assert_eq!(fee, FeeSpec::zero());
 }
 
 #[test]
@@ -322,11 +316,7 @@ fn czce_parameter_import_rejects_conflict_with_paired_official_version() {
     baseline.expiry_date = Some("20200520".to_owned());
     baseline.source_updated_at = Some("2019-12-31 22:00:00".to_owned());
     insert_official_fixture_rows(&mut conn, &[baseline], "2026-08-24T00:00:00Z").unwrap();
-    let paired_fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(9.0),
-        raw_text: Some("9元/手".to_owned()),
-    };
+    let paired_fee = FeeSpec::cny_per_lot(9.0).unwrap();
     apply_official_fee_tuple(
         &mut conn,
         "CZCE.SR005",
@@ -379,8 +369,8 @@ fn czce_parameter_import_rejects_conflict_with_paired_official_version() {
             |row| row.get(0),
         )
         .unwrap();
-    let fee: future_meta::model::FeeSpec = serde_json::from_str(&fee_json).unwrap();
-    assert_eq!(fee.value, Some(9.0));
+    let fee = parse_fee_spec_json(&fee_json).unwrap();
+    assert_eq!(fee_spec_value(&fee), Some(9.0));
 }
 
 #[test]
@@ -396,11 +386,7 @@ fn parameter_import_preserves_later_paired_official_evidence_for_same_rule() {
     baseline.source_updated_at = Some("2019-12-31 22:00:00".to_owned());
     insert_official_fixture_rows(&mut conn, &[baseline.clone()], "2026-08-24T00:00:00Z").unwrap();
 
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(3.0),
-        raw_text: Some("3元/手".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(3.0).unwrap();
     apply_official_fee_tuple(
         &mut conn,
         "CZCE.SR005",
@@ -480,13 +466,9 @@ fn official_rebuild_restores_orphaned_evidence_key_without_deleting_evidence() {
     baseline.source_updated_at = Some("2026-07-01 00:00:00".to_owned());
     insert_official_fixture_rows(&mut conn, &[baseline.clone()], "2026-08-24T00:00:00Z").unwrap();
 
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-        value: Some(1.6),
-        raw_text: Some("成交金额的万分之一点六".to_owned()),
-    };
+    let fee = FeeSpec::turnover_rate_per_ten_thousand(1.6).unwrap();
     let mut official_row = baseline;
-    official_row.trading_status = future_meta::model::TradingStatus::Unknown;
+    official_row.trading_status = TradingStatus::Unknown;
     official_row.buy_margin_rate = None;
     official_row.sell_margin_rate = None;
     official_row.is_main_contract = false;
@@ -495,7 +477,7 @@ fn official_rebuild_restores_orphaned_evidence_key_without_deleting_evidence() {
     official_row.close_today_fee = fee;
     official_row.source_updated_at = Some("2026-08-18T00:00:00+08:00".to_owned());
     let mut uncorroborated_row = official_row.clone();
-    uncorroborated_row.trading_status = future_meta::model::TradingStatus::Trading;
+    uncorroborated_row.trading_status = TradingStatus::Trading;
     uncorroborated_row.buy_margin_rate = Some(12.0);
     uncorroborated_row.sell_margin_rate = Some(13.0);
     uncorroborated_row.is_main_contract = true;
@@ -616,11 +598,7 @@ fn review_rekey_restores_orphaned_fee_evidence_without_discarding_it() {
     let db_path = directory.path().join("future-meta.sqlite");
     let mut conn = connect(&db_path).unwrap();
     ensure_schema(&conn).unwrap();
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(0.5),
-        raw_text: Some("0.5元".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(0.5).unwrap();
     conn.execute(
         "insert into contracts(
            symbol, listing_date, expiry_date, lot_size, tick_size,
@@ -694,11 +672,7 @@ fn review_time_repair_requires_explicit_decision_for_reverse_observation() {
     let db_path = directory.path().join("future-meta.sqlite");
     let mut conn = connect(&db_path).unwrap();
     ensure_schema(&conn).unwrap();
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(0.5),
-        raw_text: Some("0.5元".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(0.5).unwrap();
     conn.execute(
         "insert into contracts(
            symbol, listing_date, expiry_date, lot_size, tick_size,
@@ -883,9 +857,10 @@ fn czce_parameter_history_removes_contradicted_lower_confidence_versions() {
     insert_official_fixture_rows(&mut conn, &[baseline.clone()], "2019-12-31T22:00:00+08:00")
         .unwrap();
     let mut lower = baseline;
-    lower.open_fee.value = Some(99.0);
-    lower.close_yesterday_fee.value = Some(99.0);
-    lower.close_today_fee.value = Some(99.0);
+    let fee99 = FeeSpec::cny_per_lot(99.0).unwrap();
+    lower.open_fee = fee99.clone();
+    lower.close_yesterday_fee = fee99.clone();
+    lower.close_today_fee = fee99;
     lower.source_updated_at = Some("2020-01-03 22:00:00".to_owned());
     insert_official_fixture_rows(&mut conn, &[lower], "2020-01-03T22:00:00+08:00").unwrap();
     drop(conn);
@@ -1067,10 +1042,10 @@ fn paired_official_history_reconstructs_partial_adjustment_from_prior_tuple() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    let open: future_meta::model::FeeSpec = serde_json::from_str(&tuple.0).unwrap();
-    let close_today: future_meta::model::FeeSpec = serde_json::from_str(&tuple.1).unwrap();
-    assert_eq!(open.value, Some(0.23));
-    assert_eq!(close_today.value, Some(2.3));
+    let open = parse_fee_spec_json(&tuple.0).unwrap();
+    let close_today = parse_fee_spec_json(&tuple.1).unwrap();
+    assert_eq!(fee_spec_value(&open), Some(0.23));
+    assert_eq!(fee_spec_value(&close_today), Some(2.3));
 }
 
 #[test]
@@ -1719,12 +1694,12 @@ fn gfex_daily_settlement_import_maps_complete_fee_tuple() {
             },
         )
         .unwrap();
-    let open: future_meta::model::FeeSpec = serde_json::from_str(&tuple.0).unwrap();
-    let close_yesterday: future_meta::model::FeeSpec = serde_json::from_str(&tuple.1).unwrap();
-    let close_today: future_meta::model::FeeSpec = serde_json::from_str(&tuple.2).unwrap();
-    assert_eq!(open.value, Some(1.0));
-    assert_eq!(close_yesterday.value, Some(1.0));
-    assert_eq!(close_today.kind, future_meta::model::FeeKind::Zero);
+    let open = parse_fee_spec_json(&tuple.0).unwrap();
+    let close_yesterday = parse_fee_spec_json(&tuple.1).unwrap();
+    let close_today = parse_fee_spec_json(&tuple.2).unwrap();
+    assert_eq!(fee_spec_value(&open), Some(1.0));
+    assert_eq!(fee_spec_value(&close_yesterday), Some(1.0));
+    assert_eq!(close_today, FeeSpec::zero());
     assert_eq!(tuple.3, "official_parameter");
 }
 
@@ -1779,12 +1754,12 @@ fn dce_daily_settlement_import_maps_complete_fee_tuple() {
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
         )
         .unwrap();
-    let open: future_meta::model::FeeSpec = serde_json::from_str(&tuple.0).unwrap();
-    let close_yesterday: future_meta::model::FeeSpec = serde_json::from_str(&tuple.1).unwrap();
-    let close_today: future_meta::model::FeeSpec = serde_json::from_str(&tuple.2).unwrap();
-    assert_eq!(open.value, Some(2.0));
-    assert_eq!(close_yesterday.value, Some(2.0));
-    assert_eq!(close_today.value, Some(4.0));
+    let open = parse_fee_spec_json(&tuple.0).unwrap();
+    let close_yesterday = parse_fee_spec_json(&tuple.1).unwrap();
+    let close_today = parse_fee_spec_json(&tuple.2).unwrap();
+    assert_eq!(fee_spec_value(&open), Some(2.0));
+    assert_eq!(fee_spec_value(&close_yesterday), Some(2.0));
+    assert_eq!(fee_spec_value(&close_today), Some(4.0));
     assert_eq!(tuple.3, "official_parameter");
 }
 
@@ -2135,12 +2110,8 @@ fn ine_daily_parameter_import_requires_and_records_close_today_rule() {
         )
         .unwrap();
     for json in [open, close_yesterday, close_today] {
-        let fee: future_meta::model::FeeSpec = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            fee.kind,
-            future_meta::model::FeeKind::TurnoverRatePerTenThousand
-        );
-        assert_eq!(fee.value, Some(0.1));
+        let fee = parse_fee_spec_json(&json).unwrap();
+        assert_eq!(fee, FeeSpec::turnover_rate_per_ten_thousand(0.1).unwrap());
     }
     assert_eq!(level, "paired_official");
     assert_eq!(evidence_count, 2);
@@ -2326,16 +2297,11 @@ fn shfe_monthly_parameter_import_pairs_general_fee_with_close_today_notice() {
         )
         .unwrap();
     for json in [open, close_yesterday] {
-        let fee: future_meta::model::FeeSpec = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            fee.kind,
-            future_meta::model::FeeKind::TurnoverRatePerTenThousand
-        );
-        assert_eq!(fee.value, Some(0.5));
+        let fee = parse_fee_spec_json(&json).unwrap();
+        assert_eq!(fee, FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap());
     }
-    let close_today: future_meta::model::FeeSpec = serde_json::from_str(&close_today).unwrap();
-    assert_eq!(close_today.kind, future_meta::model::FeeKind::CnyPerLot);
-    assert_eq!(close_today.value, Some(2.0));
+    let close_today = parse_fee_spec_json(&close_today).unwrap();
+    assert_eq!(close_today, FeeSpec::cny_per_lot(2.0).unwrap());
     assert_eq!(level, "paired_official");
     assert_eq!(evidence_count, 2);
 }
@@ -2367,11 +2333,7 @@ fn verified_official_adjustment_is_staged_in_an_isolated_evidence_database() {
         previous_fees: None,
         open_fee: None,
         close_yesterday_fee: None,
-        close_today_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::CnyPerLot,
-            value: Some(60.0),
-            raw_text: Some("60元/手".to_owned()),
-        }),
+        close_today_fee: Some(FeeSpec::cny_per_lot(60.0).unwrap()),
         evidence: vec![
             OfficialEvidence {
                 canonical_url:
@@ -2424,11 +2386,7 @@ fn verified_official_adjustment_is_staged_in_an_isolated_evidence_database() {
 fn paired_settlement_parameters_bracketing_effective_day_verify_complete_tuple() {
     let dir = tempfile::tempdir().unwrap();
     let evidence_db = dir.path().join("official-evidence.sqlite");
-    let rate = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-        value: Some(1.0),
-        raw_text: Some("1/万分之".to_owned()),
-    };
+    let rate = FeeSpec::turnover_rate_per_ten_thousand(1.0).unwrap();
     let adjustment = OfficialFeeAdjustment {
         symbol: "CZCE.SA610".to_owned(),
         effective_at: "2026-06-08T00:00:00+08:00".to_owned(),
@@ -2467,11 +2425,7 @@ fn paired_settlement_parameters_bracketing_effective_day_verify_complete_tuple()
 fn paired_settlement_parameters_must_bracket_effective_day() {
     let dir = tempfile::tempdir().unwrap();
     let evidence_db = dir.path().join("official-evidence.sqlite");
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(3.0),
-        raw_text: Some("3元/手".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(3.0).unwrap();
     let adjustment = OfficialFeeAdjustment {
         symbol: "CZCE.PL610".to_owned(),
         effective_at: "2026-06-08T00:00:00+08:00".to_owned(),
@@ -2479,11 +2433,7 @@ fn paired_settlement_parameters_must_bracket_effective_day() {
         previous_fees: None,
         open_fee: Some(fee.clone()),
         close_yesterday_fee: Some(fee),
-        close_today_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::Zero,
-            value: Some(0.0),
-            raw_text: Some("0元/手".to_owned()),
-        }),
+        close_today_fee: Some(FeeSpec::zero()),
         evidence: vec![
             OfficialEvidence {
                 canonical_url: "https://www.czce.com.cn/cn/DFSStaticFiles/Future/2026/20260608/FutureDataClearParams.htm".to_owned(),
@@ -2519,11 +2469,7 @@ fn paired_settlement_parameters_require_a_complete_fee_tuple() {
         effective_at: "2026-06-08T00:00:00+08:00".to_owned(),
         scope: "CZCE daily settlement parameters".to_owned(),
         previous_fees: None,
-        open_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::CnyPerLot,
-            value: Some(3.0),
-            raw_text: Some("3元/手".to_owned()),
-        }),
+        open_fee: Some(FeeSpec::cny_per_lot(3.0).unwrap()),
         close_yesterday_fee: None,
         close_today_fee: None,
         evidence: vec![
@@ -2562,11 +2508,7 @@ fn verified_official_adjustment_with_incomplete_fee_tuple_cannot_apply() {
         effective_at: "2026-06-06T00:00:00+08:00".to_owned(),
         scope: "CU2607".to_owned(),
         previous_fees: None,
-        open_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::CnyPerLot,
-            value: Some(0.2),
-            raw_text: Some("0.2元/手".to_owned()),
-        }),
+        open_fee: Some(FeeSpec::cny_per_lot(0.2).unwrap()),
         close_yesterday_fee: None,
         close_today_fee: None,
         evidence: vec![
@@ -2613,11 +2555,7 @@ fn complete_verified_official_adjustment_requires_and_uses_matching_snapshots() 
     let schedule_url = "https://www.shfe.com.cn/schedule.doc";
     let notice_body = "official notice";
     let schedule_body = "official schedule";
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(0.2),
-        raw_text: Some("0.2元/手".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(0.2).unwrap();
     let adjustment = OfficialFeeAdjustment {
         symbol: "SHFE.cu2607".to_owned(),
         effective_at: "2026-06-06T00:00:00+08:00".to_owned(),
@@ -2690,21 +2628,9 @@ fn official_staging_accepts_http_only_for_cffex_primary_domain() {
         effective_at: "2020-01-01T00:00:00+08:00".to_owned(),
         scope: "all listed IF contracts".to_owned(),
         previous_fees: None,
-        open_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-            value: Some(0.23),
-            raw_text: Some("万分之0.23".to_owned()),
-        }),
-        close_yesterday_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-            value: Some(0.23),
-            raw_text: Some("万分之0.23".to_owned()),
-        }),
-        close_today_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-            value: Some(3.45),
-            raw_text: Some("万分之3.45".to_owned()),
-        }),
+        open_fee: Some(FeeSpec::turnover_rate_per_ten_thousand(0.23).unwrap()),
+        close_yesterday_fee: Some(FeeSpec::turnover_rate_per_ten_thousand(0.23).unwrap()),
+        close_today_fee: Some(FeeSpec::turnover_rate_per_ten_thousand(3.45).unwrap()),
         evidence: vec![
             OfficialEvidence {
                 canonical_url: "http://www.cffex.com.cn/cn/jystz/20190419/23719.html".to_owned(),
@@ -2858,11 +2784,7 @@ fn restaging_an_official_adjustment_replaces_its_evidence_links() {
         previous_fees: None,
         open_fee: None,
         close_yesterday_fee: None,
-        close_today_fee: Some(future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::CnyPerLot,
-            value: Some(60.0),
-            raw_text: Some("60元/手".to_owned()),
-        }),
+        close_today_fee: Some(FeeSpec::cny_per_lot(60.0).unwrap()),
         evidence: vec![
             OfficialEvidence {
                 canonical_url: "https://www.ine.cn/notice/first.html".to_owned(),
@@ -2884,7 +2806,7 @@ fn restaging_an_official_adjustment_replaces_its_evidence_links() {
     };
     stage_adjustment(&evidence_db, &adjustment).unwrap();
 
-    adjustment.close_today_fee.as_mut().unwrap().value = Some(40.0);
+    adjustment.close_today_fee = Some(FeeSpec::cny_per_lot(40.0).unwrap());
     adjustment.evidence = vec![
         OfficialEvidence {
             canonical_url: "https://www.ine.cn/notice/reviewed.html".to_owned(),
@@ -3126,11 +3048,7 @@ fn verified_official_fee_tuple_creates_forward_official_version() {
     ensure_schema(&conn).unwrap();
     let seeded = official_fixture_rows();
     insert_official_fixture_rows(&mut conn, &seeded, "2026-06-05T22:00:00+08:00").unwrap();
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::CnyPerLot,
-        value: Some(0.2),
-        raw_text: Some("0.2元/手".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(0.2).unwrap();
 
     apply_official_fee_tuple(
         &mut conn,
@@ -3163,32 +3081,16 @@ fn verified_official_transition_repairs_a_premature_single_baseline_rule() {
     let mut premature = official_fixture_rows().remove(0);
     premature.symbol = "CZCE.PL701".to_owned();
     let target = [
-        future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::CnyPerLot,
-            value: Some(3.0),
-            raw_text: Some("3元/手".to_owned()),
-        },
-        future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::CnyPerLot,
-            value: Some(3.0),
-            raw_text: Some("3元/手".to_owned()),
-        },
-        future_meta::model::FeeSpec {
-            kind: future_meta::model::FeeKind::Zero,
-            value: Some(0.0),
-            raw_text: Some("0元/手".to_owned()),
-        },
+        FeeSpec::cny_per_lot(3.0).unwrap(),
+        FeeSpec::cny_per_lot(3.0).unwrap(),
+        FeeSpec::zero(),
     ];
     premature.open_fee = target[0].clone();
     premature.close_yesterday_fee = target[1].clone();
     premature.close_today_fee = target[2].clone();
     premature.source_updated_at = Some("2026-06-05T00:00:00+08:00".to_owned());
     insert_official_fixture_rows(&mut conn, &[premature], "2026-06-05T00:00:00+08:00").unwrap();
-    let previous_fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-        value: Some(1.0),
-        raw_text: Some("1/万分之".to_owned()),
-    };
+    let previous_fee = FeeSpec::turnover_rate_per_ten_thousand(1.0).unwrap();
 
     apply_official_fee_transition(
         &mut conn,
@@ -3234,21 +3136,13 @@ fn official_listing_evidence_can_retime_and_fill_a_missing_baseline_contract() {
     let mut conn = connect(&db_path).unwrap();
     ensure_schema(&conn).unwrap();
 
-    let fee = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-        value: Some(1.0),
-        raw_text: Some("成交金额的万分之一".to_owned()),
-    };
-    let close_today = future_meta::model::FeeSpec {
-        kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-        value: Some(2.5),
-        raw_text: Some("成交金额的万分之二点五".to_owned()),
-    };
+    let fee = FeeSpec::turnover_rate_per_ten_thousand(1.0).unwrap();
+    let close_today = FeeSpec::turnover_rate_per_ten_thousand(2.5).unwrap();
     let seed = AllowedRow {
         symbol: "GFEX.ps2707".to_owned(),
         listing_date: None,
         expiry_date: None,
-        trading_status: future_meta::model::TradingStatus::Unknown,
+        trading_status: TradingStatus::Unknown,
         buy_margin_rate: None,
         sell_margin_rate: None,
         open_fee: fee.clone(),
@@ -3286,21 +3180,9 @@ fn official_listing_evidence_can_retime_and_fill_a_missing_baseline_contract() {
         "GFEX.lc2707",
         "2026-07-15T00:00:00+08:00",
         &[
-            future_meta::model::FeeSpec {
-                kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-                value: Some(1.6),
-                raw_text: Some("成交金额的万分之一点六".to_owned()),
-            },
-            future_meta::model::FeeSpec {
-                kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-                value: Some(1.6),
-                raw_text: Some("成交金额的万分之一点六".to_owned()),
-            },
-            future_meta::model::FeeSpec {
-                kind: future_meta::model::FeeKind::TurnoverRatePerTenThousand,
-                value: Some(3.2),
-                raw_text: Some("成交金额的万分之三点二".to_owned()),
-            },
+            FeeSpec::turnover_rate_per_ten_thousand(1.6).unwrap(),
+            FeeSpec::turnover_rate_per_ten_thousand(1.6).unwrap(),
+            FeeSpec::turnover_rate_per_ten_thousand(3.2).unwrap(),
         ],
         "2026-08-23T00:00:00+08:00",
     )
@@ -3647,20 +3529,27 @@ fn exports_archive_loadable_by_client() {
     export_archive(&db_path, &out).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["schema_version"], 5);
     assert_eq!(manifest["artifact"], "latest.fmeta.zst");
     assert_eq!(manifest["mirrors"], serde_json::json!([]));
     assert!(!out.join("artifacts").exists());
-    assert_eq!(manifest["fee_effective_from"], fee_effective_from);
+    assert!(manifest.get("fee_effective_from").is_none());
     assert_eq!(manifest["history_end"], fee_effective_from);
 
     let bytes = std::fs::read(out.join("latest.fmeta.zst")).unwrap();
-    let archive = future_meta::archive::decode_archive_bytes(&bytes).unwrap();
-    assert_eq!(archive.history_end, fee_effective_from);
-    assert_ne!(archive.generated_at, archive.history_end);
+    let archive = FeeArchive::decode(&bytes).unwrap();
+    assert_eq!(
+        format!("{}T00:00:00+08:00", archive.last_fee_change_date),
+        fee_effective_from
+    );
+    assert_ne!(
+        archive.generated_at,
+        Timestamp::parse(&fee_effective_from).unwrap()
+    );
     let meta = FutureMeta::from_archive(archive).unwrap();
 
     assert!(
-        meta.contract_fee_asof("SHFE.cu2607", "2026-06-04T12:00:00+08:00")
+        meta.fee_on_by_symbol("SHFE.cu2607", TradingDate::from_ymd(2026, 6, 4).unwrap())
             .is_ok()
     );
 }
@@ -4395,12 +4284,7 @@ fn official_metadata_import_discovers_unseeded_contract() {
 }
 
 fn official_fixture_rows() -> Vec<AllowedRow> {
-    use future_meta::model::{FeeKind, FeeSpec, TradingStatus};
-    let fee = FeeSpec {
-        kind: FeeKind::CnyPerLot,
-        value: Some(0.1),
-        raw_text: Some("0.1元".to_owned()),
-    };
+    let fee = FeeSpec::cny_per_lot(0.1).unwrap();
     vec![AllowedRow {
         symbol: "SHFE.cu2607".to_owned(),
         listing_date: Some("20250716".to_owned()),
@@ -4420,8 +4304,7 @@ fn official_fixture_rows() -> Vec<AllowedRow> {
 }
 fn changed_fixture_rows() -> Vec<AllowedRow> {
     let mut rows = source_updated_fixture_rows();
-    rows[0].open_fee.value = Some(0.2);
-    rows[0].open_fee.raw_text = Some("0.2元".to_owned());
+    rows[0].open_fee = FeeSpec::cny_per_lot(0.2).unwrap();
     rows
 }
 fn source_updated_fixture_rows() -> Vec<AllowedRow> {
@@ -4437,7 +4320,7 @@ fn insert_official_fixture_rows(
     rows: &[AllowedRow],
     observed: &str,
 ) -> anyhow::Result<()> {
-    use rusqlite::params;
+    use rusqlite::{OptionalExtension, params};
     for row in rows {
         let source = row.source_updated_at.as_deref().unwrap_or(observed);
         let day = &source[..10];
@@ -4452,18 +4335,33 @@ fn insert_official_fixture_rows(
             "{}T00:00:00+08:00",
             listing.as_deref().map_or(day, |listing| day.max(listing))
         );
-        conn.execute("insert into contracts(symbol,listing_date,expiry_date,lot_size,tick_size,first_seen_at,last_seen_at,active) values(?1,?2,?3,?4,?5,?6,?6,0) on conflict(symbol) do update set listing_date=excluded.listing_date,expiry_date=excluded.expiry_date,lot_size=excluded.lot_size,tick_size=excluded.tick_size,last_seen_at=excluded.last_seen_at",params![row.symbol,row.listing_date,row.expiry_date,row.lot_size,row.tick_size,observed])?;
-        let contract: i64 = conn.query_row(
-            "select id from contracts where symbol=?1",
-            [&row.symbol],
-            |r| r.get(0),
-        )?;
+        let existing: Option<i64> = conn
+            .query_row(
+                "select id from contracts where symbol=?1 and listing_date is ?2 limit 1",
+                params![row.symbol, row.listing_date],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let contract: i64 = if let Some(id) = existing {
+            conn.execute(
+                "update contracts set listing_date=?1,expiry_date=?2,lot_size=?3,tick_size=?4,last_seen_at=?5 where id=?6",
+                params![row.listing_date, row.expiry_date, row.lot_size, row.tick_size, observed, id],
+            )?;
+            id
+        } else {
+            conn.execute(
+                "insert into contracts(symbol,listing_date,expiry_date,lot_size,tick_size,first_seen_at,last_seen_at,active) values(?1,?2,?3,?4,?5,?6,?6,0)",
+                params![row.symbol, row.listing_date, row.expiry_date, row.lot_size, row.tick_size, observed],
+            )?;
+            conn.last_insert_rowid()
+        };
         conn.execute("insert or ignore into contract_spec_versions(contract_id,lot_size,tick_size,valid_from,valid_to,source_kind,source_url,first_seen_at,last_seen_at) values(?1,?2,?3,?4,null,'official','https://www.shfe.com.cn/specification',?5,?5)",params![contract,row.lot_size,row.tick_size,from,observed])?;
         conn.execute("update fee_versions set valid_to=?1 where contract_id=?2 and valid_to is null and julianday(valid_from)<julianday(?1)",params![from,contract])?;
         let status = match row.trading_status {
-            future_meta::model::TradingStatus::Trading => "Trading",
-            future_meta::model::TradingStatus::NotTrading => "NotTrading",
-            future_meta::model::TradingStatus::Unknown => "Unknown",
+            TradingStatus::Trading => "Trading",
+            TradingStatus::NotTrading => "NotTrading",
+            TradingStatus::Unknown => "Unknown",
+            other => anyhow::bail!("unsupported trading status {other:?}"),
         };
         conn.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'official',?11,?12,null,?13,?13)",params![contract,row_rule_hash(row),row.buy_margin_rate,row.sell_margin_rate,serde_json::to_string(&row.open_fee)?,serde_json::to_string(&row.close_yesterday_fee)?,serde_json::to_string(&row.close_today_fee)?,row.intraday_open_fee.as_ref().map(serde_json::to_string).transpose()?,status,i64::from(row.is_main_contract),row.source_updated_at,from,observed])?;
     }
@@ -4508,4 +4406,177 @@ fn schema_initialization_preserves_legacy_source_labels_and_audit_records() {
         .query_row("select count(*) from baseline_state", [], |row| row.get(0))
         .unwrap();
     assert_eq!(baselines, 1);
+}
+
+fn seed_legacy_compacted_provenance_db(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "pragma foreign_keys = on;
+         create table contracts(
+           id integer primary key,
+           symbol text not null unique,
+           listing_date text,
+           expiry_date text,
+           lot_size real not null check(lot_size > 0),
+           tick_size real not null check(tick_size > 0),
+           first_seen_at text not null,
+           last_seen_at text not null,
+           active integer not null check(active in (0, 1))
+         );
+         create table contract_spec_versions(
+           id integer primary key,
+           contract_id integer not null,
+           lot_size real not null check(lot_size > 0),
+           tick_size real not null check(tick_size > 0),
+           valid_from text not null,
+           valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
+           source_kind text not null check(source_kind in ('9qihuo', 'jin10', 'v11_baseline', 'official')),
+           source_url text,
+           first_seen_at text not null,
+           last_seen_at text not null,
+           foreign key(contract_id) references contracts(id)
+         );
+         create table fee_versions(
+           id integer primary key,
+           contract_id integer not null,
+           rule_hash text not null check(length(rule_hash) > 0),
+           buy_margin_rate real,
+           sell_margin_rate real,
+           open_fee_json text not null check(json_valid(open_fee_json)),
+           close_yesterday_fee_json text not null check(json_valid(close_yesterday_fee_json)),
+           close_today_fee_json text not null check(json_valid(close_today_fee_json)),
+           intraday_open_fee_json text check(intraday_open_fee_json is null or json_valid(intraday_open_fee_json)),
+           trading_status text not null check(trading_status in ('Trading', 'NotTrading', 'Unknown')),
+           is_main_contract integer not null check(is_main_contract in (0, 1)),
+           source_kind text not null default 'official' check(source_kind in ('9qihuo', 'jin10', 'v11_baseline', 'official')),
+           source_updated_at text,
+           valid_from text not null,
+           valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
+           first_seen_at text not null,
+           last_seen_at text not null,
+           foreign key(contract_id) references contracts(id)
+         );
+         create table provenance_json_values(
+           id integer primary key,
+           value text not null check(json_valid(value))
+         );
+         create table rebuild_spec_provenance_parts(
+           spec_id integer primary key references contract_spec_versions(id),
+           p0 integer not null references provenance_json_values(id)
+         );
+         insert into provenance_json_values(id, value) values (1, '\"official\"');
+         insert into contracts(id, symbol, listing_date, expiry_date, lot_size, tick_size, first_seen_at, last_seen_at, active)
+         values
+           (4487, 'DCE.y2605', '20250520', '20260519', 10.0, 1.0, '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00', 0),
+           (2062, 'CZCE.SR801', '20170117', '20180115', 10.0, 1.0, '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00', 0);
+         insert into contract_spec_versions(id, contract_id, lot_size, tick_size, valid_from, valid_to, source_kind, source_url, first_seen_at, last_seen_at)
+         values
+           (4540, 4487, 10.0, 2.0, '2025-05-20T00:00:00+08:00', '2026-04-09T21:00:00+08:00', 'official', 'http://www.dce.com.cn/dce/his/doc', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00'),
+           (4541, 4487, 10.0, 1.0, '2026-04-09T21:00:00+08:00', '2026-05-20T00:00:00+08:00', 'official', 'http://www.dce.com.cn/dce/content/clientDf.do?id=8004932', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00'),
+           (2100, 2062, 10.0, 1.0, '2017-01-17T00:00:00+08:00', '2018-01-16T00:00:00+08:00', 'official', 'https://www.czce.com.cn/spec', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00');
+         insert into rebuild_spec_provenance_parts(spec_id, p0) values (4540, 1), (4541, 1), (2100, 1);
+         insert into fee_versions(id, contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json, trading_status, is_main_contract, source_kind, source_updated_at, valid_from, valid_to, first_seen_at, last_seen_at)
+         values
+           (1, 4487, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 10.0, 10.0, '{\"CnyPerLot\":{\"amount\":2.5}}', '{\"CnyPerLot\":{\"amount\":2.5}}', '{\"CnyPerLot\":{\"amount\":2.5}}', null, 'Trading', 0, 'official', null, '2025-05-20T00:00:00+08:00', '2026-05-20T00:00:00+08:00', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00'),
+           (2, 2062, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 8.0, 8.0, '{\"CnyPerLot\":{\"amount\":3.0}}', '{\"CnyPerLot\":{\"amount\":3.0}}', '\"Zero\"', null, 'Trading', 0, 'official', null, '2018-01-02T00:00:00+08:00', '2018-01-16T00:00:00+08:00', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00');",
+    )
+    .unwrap();
+}
+
+#[test]
+fn multi_gen_sqlite_migration_preserves_rebuild_provenance_and_exports_v5() {
+    use rusqlite::OptionalExtension;
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("compacted-legacy.sqlite");
+    let export_dir = dir.path().join("exported");
+    let mut conn = connect(&db_path).unwrap();
+    seed_legacy_compacted_provenance_db(&conn);
+
+    // Before the fix, migrate_known_contract_spec_history failed with SQLite Error code 787
+    // because replace_contract_spec_transition deleted contract_spec_versions referenced by
+    // rebuild_spec_provenance_parts.
+    let changed = migrate_known_contract_spec_history(&mut conn, "2026-12-10T12:00:00Z").unwrap();
+    assert_eq!(changed, 0);
+
+    let fk_bad: Option<String> = conn
+        .query_row("pragma foreign_key_check", [], |r| r.get(0))
+        .optional()
+        .unwrap();
+    assert_eq!(fk_bad, None);
+
+    let preserved_from: String = conn
+        .query_row(
+            "select valid_from from contract_spec_versions where id = 4541",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(preserved_from, "2026-04-09T21:00:00+08:00");
+
+    let provenance_count: i64 = conn
+        .query_row(
+            "select count(*) from rebuild_spec_provenance_parts",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(provenance_count, 3);
+
+    // Confirm contracts UNIQUE(symbol) was migrated to UNIQUE(symbol, listing_date).
+    conn.execute(
+        "insert into contracts(id, symbol, listing_date, expiry_date, lot_size, tick_size, first_seen_at, last_seen_at, active)
+         values (9001, 'CZCE.SR801', '20270118', '20280114', 10.0, 1.0, '2026-12-10T00:00:00+08:00', '2026-12-10T00:00:00+08:00', 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "insert into contract_spec_versions(id, contract_id, lot_size, tick_size, valid_from, valid_to, source_kind, source_url, first_seen_at, last_seen_at)
+         values (9001, 9001, 10.0, 1.0, '2027-01-18T00:00:00+08:00', '2028-01-15T00:00:00+08:00', 'official', 'https://www.czce.com.cn/spec', '2026-12-10T00:00:00+08:00', '2026-12-10T00:00:00+08:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "insert into fee_versions(id, contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json, trading_status, is_main_contract, source_kind, source_updated_at, valid_from, valid_to, first_seen_at, last_seen_at)
+         values (9001, 9001, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 9.0, 9.0, '{\"CnyPerLot\":{\"amount\":3.5}}', '{\"CnyPerLot\":{\"amount\":3.5}}', '\"Zero\"', null, 'Trading', 0, 'official', null, '2027-01-18T00:00:00+08:00', '2028-01-15T00:00:00+08:00', '2026-12-10T00:00:00+08:00', '2026-12-10T00:00:00+08:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "insert into fee_version_evidence(contract_id, valid_from, rule_hash, evidence_level, canonical_url, body_sha256, recorded_at)
+         values
+           (4487, '2025-05-20T00:00:00+08:00', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'official_parameter', 'https://www.dce.com.cn/param', '1111111111111111111111111111111111111111111111111111111111111111', '2026-10-19T00:00:00+08:00'),
+           (2062, '2018-01-02T00:00:00+08:00', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'official_parameter', 'https://www.czce.com.cn/param', '2222222222222222222222222222222222222222222222222222222222222222', '2026-10-19T00:00:00+08:00'),
+           (9001, '2027-01-18T00:00:00+08:00', 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'official_parameter', 'https://www.czce.com.cn/param2', '3333333333333333333333333333333333333333333333333333333333333333', '2026-12-10T00:00:00+08:00');",
+    )
+    .unwrap();
+    let dup = conn.execute(
+        "insert into contracts(id, symbol, listing_date, expiry_date, lot_size, tick_size, first_seen_at, last_seen_at, active)
+         values (9002, 'CZCE.SR801', '20270118', '20280114', 10.0, 1.0, '2026-12-10T00:00:00+08:00', '2026-12-10T00:00:00+08:00', 1)",
+        [],
+    );
+    assert!(dup.is_err());
+
+    drop(conn);
+    future_meta_daemon::export::export_archive(&db_path, &export_dir).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(export_dir.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["schema_version"], 5);
+    assert!(manifest.get("fee_effective_from").is_none());
+
+    let meta =
+        future_meta::FutureMeta::from_encoded_file(export_dir.join("latest.fmeta.zst")).unwrap();
+    assert_eq!(meta.contracts().len(), 3);
+    let h_2018 = meta
+        .resolve_on(
+            "CZCE.SR801",
+            future_meta::TradingDate::parse("2018-01-05").unwrap(),
+        )
+        .unwrap();
+    let h_2028 = meta
+        .resolve_on(
+            "CZCE.SR801",
+            future_meta::TradingDate::parse("2027-02-01").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(h_2018.contract_id().get(), 2062);
+    assert_eq!(h_2028.contract_id().get(), 9001);
 }

@@ -93,7 +93,11 @@ def update(args):
     slot = f"{evaluated.date().isoformat()}:{gate['slot']}"
     if old_state.get("last_attempt") and old_state["last_attempt"]["slot"] == slot:
         return {"publish": False, "reason": "slot_already_attempted"}
-    from incremental_inputs import collect_interval, trading_dates
+    from incremental_inputs import (
+        closed_weekdays_for_range,
+        collect_interval,
+        trading_dates,
+    )
 
     prior = next(iter(old_state["checked_through"].values()))
     start = (datetime.fromisoformat(prior).date() + timedelta(days=1)).isoformat()
@@ -121,7 +125,7 @@ def update(args):
         rules = json.loads(args.rules.read_text())
         if rules["schema"] != 1:
             raise ValueError("Unsupported approved rules schema")
-        snapshots, versions, exceptions = collect_interval(
+        snapshots, versions, exceptions, expiry_revisions = collect_interval(
             archive, started, rules, days, args.work_dir / "collected"
         )
         batch = {
@@ -130,6 +134,11 @@ def update(args):
             "trading_days": days,
             "generated_at": started["last_attempt"]["started_at"],
             "snapshots": snapshots,
+            "without_observations": exceptions.get("without_observations", []),
+            "expiry_revisions": expiry_revisions,
+            "closed_weekdays": closed_weekdays_for_range(
+                int(prior[:4]), int(days[-1][:4])
+            ),
         }
         batch_path = args.work_dir / "batch.json"
         batch_path.write_text(json.dumps(batch))

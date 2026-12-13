@@ -1,9 +1,10 @@
 //! Import CFFEX contract lifecycle and specification history from retained official evidence.
 
 use crate::db;
+use crate::model::parse_futures_symbol;
 use crate::official::validate_official_canonical_url;
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::symbol::{SymbolKind, parse_symbol};
+use future_meta::Exchange;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -327,22 +328,19 @@ fn load_contracts(connection: &rusqlite::Connection) -> Result<Vec<ContractRow>>
         })?
         .map(|record| {
             let (id, symbol, listing_date) = record?;
-            let parsed = parse_symbol(&symbol)?;
-            if parsed.kind != SymbolKind::Futures || parsed.exchange != "CFFEX" {
+            let parsed = parse_futures_symbol(&symbol)?;
+            if parsed.exchange() != Exchange::CFFEX {
                 bail!("invalid CFFEX metadata symbol: {symbol}");
             }
-            let product_len = parsed
-                .local
-                .chars()
-                .take_while(char::is_ascii_alphabetic)
-                .count();
+            let local = parsed.local();
+            let product_len = local.chars().take_while(char::is_ascii_alphabetic).count();
             let listing_date = listing_date
                 .ok_or_else(|| anyhow!("CFFEX contract lacks listing date: {symbol}"))?;
             Ok(ContractRow {
                 id,
-                symbol,
-                local: parsed.local.clone(),
-                product: parsed.local[..product_len].to_owned(),
+                symbol: symbol.clone(),
+                local: local.to_owned(),
+                product: local[..product_len].to_owned(),
                 listing: parse_compact_date(&listing_date)?,
             })
         })

@@ -96,7 +96,7 @@ python3 scripts/collect_contract_specs.py   --offline   --evidence-dir data/offi
 
 ## 基于 archive 的官方日更
 
-`update_official.py` 从同一数据分支 commit 读取 manifest 和检查点，下载上一版客户端 archive，串行补齐所有缺失交易日。`incremental_inputs.py` 使用已批准的小规则配置及新日期 CBI 生成参数；日更只访问日度参数、CBI 和必要的中金所参数目录/快照，不检查全量规格文档。`update-archive` 验证并追加业务变化，不使用 SQLite 或 bootstrap。
+`update_official.py` 从同一数据分支 commit 读取 Schema 5 `manifest.json` 和 `update-state.json`（`schema = 2`），下载上一版客户端 archive，串行补齐所有缺失交易日。`incremental_inputs.py` 按 `(symbol, listing_date)` 交割身份与适用区间选取已批准规格、支持已有合约官方到期日修订传播，并以 Schema 5 externally tagged `FeeSpec` JSON（`0.0` 输出 `"Zero"`，仅官方明确时刻写 `spec_effective_at`，其余传 `null`）写入 `batch.json`；`cffex_baseline` 直接从 Schema 5 `archive["fees"]` 恢复基线。日更只访问日度参数、CBI 和必要的中金所参数目录/快照，不检查全量规格文档。`update-archive` 验证并追加业务变化，不使用 SQLite 或 bootstrap。
 
 ```bash
 xvfb-run -a python3 scripts/update_official.py \
@@ -105,15 +105,15 @@ xvfb-run -a python3 scripts/update_official.py \
 
 该命令会真实写数据分支和发布数据，必须已有更新/发布授权；工作目录必须不存在。普通运行始终执行离线日历和实际时段门禁，不提供绕过窗口的在线参数。Linux 需要 `requests`、Playwright Chrome 和 `xvfb-run`。
 
-`data_branch.py` 原子更新 manifest 与小状态，记录尝试、成功和六所检查点。`publish_data.py` 上传并核验不可变附件、公开读回及安全清理。无变化保持原 archive 和 manifest。
+`data_branch.py` 原子校验并提交 Schema 5 `manifest` 与 `schema = 2` 状态（校验 `exceptions` 键为 `EXCHANGE.local@YYYY-MM-DD` 格式，拒绝仍带 `fee_effective_from` 的索引），记录尝试、成功和六所检查点。`publish_data.py` 上传并核验不可变附件、公开读回及安全清理。无变化保持原 archive 和 manifest。
 
 生产 workflow 使用 `runner_update.py` 的 prepare/primary/backup/finalize 阶段，`collection_transport.py` 在 GitHub Ubuntu/macOS 间共享请求预算。失败后只接续未取回文件，最终统一发布。临时原件和账本只供本轮交接，结束即删，不作下轮维护包。`runner_smoke.py` 以模拟传输验证交接，不访问交易所、不写生产状态；详见[部署说明](../docs/deployment.md#验证与故障诊断)。生产传输还需 `curl_cffi`；普通本地历史 CLI 的重试入口保持原行为。
 
-`update_admission.py` 是无采集器依赖的只读前置检查：先按实际时间准入，再核对 GitHub 检查点、同一时段尝试和匹配执行代码的完整 CI；重复候选不安装 Chrome、不编译 Rust。`--health-only` 永不采集，按已结束时段报告漏更；`--verify-through YYYY-MM-DD` 核对一次运行明确要求的目标。二者均不写数据分支。工作流在窗口内多次候选唤醒，但每时段最多采集一轮，窗口后另作健康检查；GitHub 调度延迟不能保证消除，详见 [部署说明](../docs/deployment.md#交易所访问窗口)。
+`update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only, stage_schema5_candidate, migrate_schema5}` 1-of-6 互斥；普通模式先按实际时间准入，再核对 GitHub 检查点、同一时段尝试和匹配执行代码的完整 CI；重复候选不安装 Chrome、不编译 Rust。`--health-only` 永不采集，按已结束时段报告漏更；`--verify-through YYYY-MM-DD` 核对一次运行明确要求的目标。临时迁移工具 `schema5_migration.py`（`stage-candidate` 与 `migrate-cutover`）绑定 `refs/heads/main`、`verified_ci` 与锁定基线，待切流及首次真实日更验证完成后按 §10.6 清理。
 
 `audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<日期>-<时段>/` 写出单独带时间的 `rule-audit.json`，不发布、不推进日更检查点。同一时段原子占用一次，运行中或失败后重复触发均跳过。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍受官方日历和访问窗口限制。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
 
-`migrate_archive_state.py` 是一次性本地迁移工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
+`migrate_archive_state.py` 是一次性本地状态工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态（`schema = 2`、`symbol@listing_date` 例外键）与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
 
 ## 日更新品种自动接入
 

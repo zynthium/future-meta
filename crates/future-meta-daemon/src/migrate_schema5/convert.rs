@@ -6,11 +6,15 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::model::{
+use future_meta::{
     Contract, ContractFee, ContractId, ContractSpec, ContractSymbol, Exchange, FeeArchive, FeeSpec,
-    PrototypeError, Timestamp, TradingDate, TradingStatus,
+    FutureMeta, Timestamp, TradingDate, TradingStatus,
 };
-use super::query::FutureMetaV5;
+use time::{Date, Month};
+
+use super::v4::{
+    self, ContractFeeV4, ContractSpecV4, FeeKindV4, FeeSpecV4, TradingStatusV4, V4DecodeError,
+};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BoundarySource {
@@ -51,6 +55,8 @@ pub struct BoundaryEntry {
 pub struct MigrationBoundariesDoc {
     pub schema: u32,
     pub sources: BTreeMap<String, BoundarySource>,
+    #[serde(default)]
+    pub historical_closed_weekdays: BTreeMap<String, Vec<String>>,
     pub sunday_20230402_spec_merge_whitelist: Vec<WhitelistMergeEntry>,
     pub boundaries: Vec<BoundaryEntry>,
 }
@@ -214,7 +220,95 @@ fn validate_boundary_entry<'a>(
             }
         }
     }
+    if !doc.historical_closed_weekdays.is_empty() {
+        for sday in &b.skipped_closed_weekdays {
+            if let Some((y, _)) = sday.split_once('-')
+                && ("2018".."2026").contains(&y)
+            {
+                let closed = doc
+                    .historical_closed_weekdays
+                    .get(y)
+                    .with_context(|| format!("missing historical_closed_weekdays for year {y}"))?;
+                if !closed.iter().any(|d| d == sday) {
+                    bail!("skipped weekday {sday} missing from historical_closed_weekdays[{y}]");
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// Convert a [`TradingDate`] and `hour:minute:second` (+08:00 exchange time) into a [`Timestamp`].
+///
+/// # Errors
+///
+/// Returns an error if the formatted RFC 3339 instant fails timestamp validation.
+pub fn exchange_hms_timestamp(
+    date: TradingDate,
+    hour: u8,
+    minute: u8,
+    second: u8,
+) -> anyhow::Result<Timestamp> {
+    Timestamp::parse(&format!("{date}T{hour:02}:{minute:02}:{second:02}+08:00")).map_err(Into::into)
+}
+
+/// Convert a [`TradingDate`] into [`time::Date`].
+///
+/// # Errors
+///
+/// Returns an error if `month` or `Date::from_calendar_date` is invalid.
+pub fn td_to_time_date(td: TradingDate) -> anyhow::Result<Date> {
+    Date::from_calendar_date(td.year(), Month::try_from(td.month())?, td.day())
+        .map_err(|e| anyhow::anyhow!("date conversion error for {td}: {e}"))
+}
+
+/// Derive all exchange trading days in `from..=through` from historical & official closed weekdays.
+///
+/// # Errors
+///
+/// Fails if `from > through` or if any year in `from.year()..=through.year()` lacks calendar data.
+pub fn derive_trading_days(
+    doc: &MigrationBoundariesDoc,
+    calendar: &UpdateCalendarDoc,
+    from: TradingDate,
+    through: TradingDate,
+) -> anyhow::Result<Vec<String>> {
+    if from > through {
+        bail!("derive_trading_days invalid range {from} > {through}");
+    }
+    let mut closed: HashSet<TradingDate> = HashSet::new();
+    for year in from.year()..=through.year() {
+        let key = year.to_string();
+        let days = if year < 2026 {
+            doc.historical_closed_weekdays
+                .get(&key)
+                .with_context(|| format!("missing historical_closed_weekdays for {key}"))?
+        } else {
+            &calendar
+                .years
+                .get(&key)
+                .with_context(|| format!("missing update-calendar.json entry for {key}"))?
+                .closed_weekdays
+        };
+        for raw in days {
+            closed.insert(TradingDate::parse(raw)?);
+        }
+    }
+    let mut out = Vec::new();
+    let mut cur = from;
+    loop {
+        let weekday = td_to_time_date(cur)?.weekday();
+        if !matches!(weekday, time::Weekday::Saturday | time::Weekday::Sunday)
+            && !closed.contains(&cur)
+        {
+            out.push(cur.to_string());
+        }
+        if cur == through {
+            break;
+        }
+        cur = cur.next_day()?;
+    }
+    Ok(out)
 }
 
 /// Validate `boundaries` self-consistency and alignment with `calendar` (§4.3 & §10.2).
@@ -258,6 +352,32 @@ pub fn validate_boundaries_doc(
         }
     }
 
+    for (y, days) in &doc.historical_closed_weekdays {
+        let year_num: i32 = y
+            .parse()
+            .with_context(|| format!("invalid historical_closed_weekdays year key `{y}`"))?;
+        if year_num >= 2026 {
+            bail!("historical_closed_weekdays must only cover < 2026, got `{y}`");
+        }
+        let mut prev_td: Option<TradingDate> = None;
+        for raw in days {
+            let td = TradingDate::parse(raw)?;
+            if td.year() != year_num {
+                bail!("historical_closed_weekdays[{y}] contains out-of-year date `{raw}`");
+            }
+            if matches!(
+                td_to_time_date(td)?.weekday(),
+                time::Weekday::Saturday | time::Weekday::Sunday
+            ) {
+                bail!("historical_closed_weekdays[{y}] contains weekend `{raw}`");
+            }
+            if prev_td.is_some_and(|p| p >= td) {
+                bail!("historical_closed_weekdays[{y}] is not strictly ascending at `{raw}`");
+            }
+            prev_td = Some(td);
+        }
+    }
+
     let cal_2026_closed: Option<HashSet<&str>> = calendar.and_then(|c| {
         c.years
             .get("2026")
@@ -295,8 +415,7 @@ pub fn migrate_v4_to_v5(
     }
 
     // Step 1: Decode v4 archive, record pre-sort inversions, retain identities & microsecond precision.
-    let v4 = future_meta::archive::decode_archive_bytes(v4_bytes)
-        .map_err(|e| anyhow::anyhow!("decode v4 archive failed: {e}"))?;
+    let v4 = v4::decode_v4_bytes(v4_bytes).context("decode v4 archive failed")?;
     let fee_id_inversions = v4
         .fee_versions
         .windows(2)
@@ -319,8 +438,7 @@ pub fn migrate_v4_to_v5(
     }
     contracts.sort_by_key(|c| c.id);
 
-    let mut raw_specs_by_id: BTreeMap<u32, Vec<&future_meta::ContractSpecVersion>> =
-        BTreeMap::new();
+    let mut raw_specs_by_id: BTreeMap<u32, Vec<&ContractSpecV4>> = BTreeMap::new();
     for s in &v4.contract_spec_versions {
         if !contract_by_id.contains_key(&s.contract_id) {
             bail!("spec references unknown v4 contract id {}", s.contract_id);
@@ -331,7 +449,7 @@ pub fn migrate_v4_to_v5(
         sl.sort_by(|a, b| a.valid_from.cmp(&b.valid_from));
     }
 
-    let mut raw_fees_by_id: BTreeMap<u32, Vec<&future_meta::ContractFee>> = BTreeMap::new();
+    let mut raw_fees_by_id: BTreeMap<u32, Vec<&ContractFeeV4>> = BTreeMap::new();
     for f in &v4.fee_versions {
         if !contract_by_id.contains_key(&f.contract_id) {
             bail!("fee references unknown v4 contract id {}", f.contract_id);
@@ -383,7 +501,7 @@ pub fn migrate_v4_to_v5(
                 |e| -> anyhow::Result<(TradingDate, String, TradingDate, Timestamp)> {
                     let next = e.next_day()?;
                     let cap_v4 = format!("{next}T00:00:00+08:00");
-                    let cap_inst = Timestamp::from_exchange_ymd_hms(e, 21, 0, 0)?;
+                    let cap_inst = exchange_hms_timestamp(e, 21, 0, 0)?;
                     Ok((e, cap_v4, next, cap_inst))
                 },
             )
@@ -603,9 +721,9 @@ pub fn migrate_v4_to_v5(
                     .transpose()?;
 
                 let trading_status = match fv.trading_status {
-                    future_meta::model::TradingStatus::Trading => TradingStatus::Trading,
-                    future_meta::model::TradingStatus::NotTrading => TradingStatus::NotTrading,
-                    future_meta::model::TradingStatus::Unknown => TradingStatus::Unknown,
+                    TradingStatusV4::Trading => TradingStatus::Trading,
+                    TradingStatusV4::NotTrading => TradingStatus::NotTrading,
+                    TradingStatusV4::Unknown => TradingStatus::Unknown,
                 };
 
                 v5_fees.push(ContractFee::new(
@@ -653,7 +771,7 @@ pub fn migrate_v4_to_v5(
         .max()
         .context("converted archive has zero fees")?;
 
-    let mut hs_inst = Timestamp::from_exchange_ymd_hms(min_fee_td, 0, 0, 0)?;
+    let mut hs_inst = exchange_hms_timestamp(min_fee_td, 0, 0, 0)?;
     for f in &v5_fees {
         if f.trading_date == min_fee_td && f.effective_from < hs_inst {
             hs_inst = f.effective_from;
@@ -683,15 +801,22 @@ pub fn migrate_v4_to_v5(
         bail!("Wire v5 decode(&encode(archive)) round-trip inequality");
     }
     // Verify query engine builds cleanly
-    let _meta_v5 = FutureMetaV5::from_archive(archive.clone())?;
+    let _meta_v5 = FutureMeta::from_archive(archive.clone())?;
 
-    // Verify 0.9.1 SDK returns UnsupportedSchemaVersion { found: 5, supported: 4 }
-    let rejected_091 = match future_meta::archive::decode_archive_bytes(&v5_bytes) {
-        Err(future_meta::FutureMetaError::UnsupportedSchemaVersion {
-            found: 5,
-            supported: 4,
-        }) => true,
-        other => bail!("0.9.1 decode_archive_bytes on v5 did not return expected error: {other:?}"),
+    // Verify Schema 4 decoder returns UnsupportedSchemaVersion { found: 5, supported: 4 }
+    let rejected_091 = match v4::decode_v4_bytes(&v5_bytes) {
+        Err(err)
+            if matches!(
+                err.downcast_ref::<V4DecodeError>(),
+                Some(V4DecodeError::UnsupportedSchemaVersion {
+                    found: 5,
+                    supported: 4,
+                })
+            ) =>
+        {
+            true
+        }
+        other => bail!("v4 decode_v4_bytes on v5 did not return expected error: {other:?}"),
     };
 
     let fee_cids: HashSet<ContractId> = archive.fees.iter().map(|f| f.contract_id).collect();
@@ -734,12 +859,12 @@ pub fn migrate_v4_to_v5(
 }
 
 fn convert_fee_spec(
-    raw: &future_meta::FeeSpec,
+    raw: &FeeSpecV4,
     zero_cny: &mut usize,
     zero_turnover: &mut usize,
 ) -> anyhow::Result<FeeSpec> {
     match raw.kind {
-        future_meta::model::FeeKind::CnyPerLot => {
+        FeeKindV4::CnyPerLot => {
             let v = raw
                 .value
                 .context("v4 CnyPerLot fee missing numeric value")?;
@@ -751,7 +876,7 @@ fn convert_fee_spec(
                     .with_context(|| format!("invalid v4 CnyPerLot fee value {v}"))
             }
         }
-        future_meta::model::FeeKind::TurnoverRatePerTenThousand => {
+        FeeKindV4::TurnoverRatePerTenThousand => {
             let v = raw
                 .value
                 .context("v4 TurnoverRatePerTenThousand fee missing numeric value")?;
@@ -763,37 +888,37 @@ fn convert_fee_spec(
                     .with_context(|| format!("invalid v4 TurnoverRatePerTenThousand fee value {v}"))
             }
         }
-        future_meta::model::FeeKind::Zero => {
+        FeeKindV4::Zero => {
             if raw.value.is_some_and(|v| v != 0.0) {
                 bail!("v4 Zero fee has non-zero value {:?}", raw.value);
             }
             Ok(FeeSpec::zero())
         }
-        future_meta::model::FeeKind::Unknown => Ok(FeeSpec::unknown(raw.raw_text.clone())),
+        FeeKindV4::Unknown => Ok(FeeSpec::unknown(raw.raw_text.clone())),
     }
 }
 
-fn parse_v4_date(raw: &str) -> Result<TradingDate, PrototypeError> {
+fn parse_v4_date(raw: &str) -> anyhow::Result<TradingDate> {
     if raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_digit()) {
         let y: i32 = raw[0..4]
             .parse()
-            .map_err(|_| PrototypeError::invalid_trading_date(format!("bad year in {raw}")))?;
+            .with_context(|| format!("bad year in {raw}"))?;
         let m: u8 = raw[4..6]
             .parse()
-            .map_err(|_| PrototypeError::invalid_trading_date(format!("bad month in {raw}")))?;
+            .with_context(|| format!("bad month in {raw}"))?;
         let d: u8 = raw[6..8]
             .parse()
-            .map_err(|_| PrototypeError::invalid_trading_date(format!("bad day in {raw}")))?;
-        TradingDate::from_ymd(y, m, d)
+            .with_context(|| format!("bad day in {raw}"))?;
+        TradingDate::from_ymd(y, m, d).map_err(Into::into)
     } else {
-        TradingDate::parse(raw)
+        TradingDate::parse(raw).map_err(Into::into)
     }
 }
 
-fn weekday_neighbor_next(day: TradingDate) -> Result<TradingDate, PrototypeError> {
+fn weekday_neighbor_next(day: TradingDate) -> anyhow::Result<TradingDate> {
     let mut cur = day.next_day()?;
     while matches!(
-        cur.to_time_date().weekday(),
+        td_to_time_date(cur)?.weekday(),
         time::Weekday::Saturday | time::Weekday::Sunday
     ) {
         cur = cur.next_day()?;
@@ -801,15 +926,12 @@ fn weekday_neighbor_next(day: TradingDate) -> Result<TradingDate, PrototypeError
     Ok(cur)
 }
 
-fn weekdays_between(
-    start_excl: TradingDate,
-    end_excl: TradingDate,
-) -> Result<Vec<String>, PrototypeError> {
+fn weekdays_between(start_excl: TradingDate, end_excl: TradingDate) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     let mut cur = start_excl.next_day()?;
     while cur < end_excl {
         if !matches!(
-            cur.to_time_date().weekday(),
+            td_to_time_date(cur)?.weekday(),
             time::Weekday::Saturday | time::Weekday::Sunday
         ) {
             out.push(cur.to_string());

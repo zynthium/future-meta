@@ -1,9 +1,9 @@
 //! Import reviewed official lifecycle and contract-specification history.
 
 use crate::db;
+use crate::model::parse_futures_symbol;
 use crate::official::validate_official_canonical_url;
 use anyhow::{Context, Result, anyhow, bail};
-use future_meta::symbol::{SymbolKind, parse_symbol};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -219,10 +219,8 @@ fn insert_specification_interval(
 }
 
 fn validate_row(row: ManifestRow, snapshot_dir: &Path) -> Result<ValidatedRow> {
-    let parsed = parse_symbol(&row.symbol)?;
-    if parsed.kind != SymbolKind::Futures {
-        bail!("official metadata requires concrete futures symbol");
-    }
+    let parsed = parse_futures_symbol(&row.symbol)
+        .context("official metadata requires concrete futures symbol")?;
     let listing = parse_date(&row.listing_date)?;
     let expiry = parse_date(&row.expiry_date)?;
     if listing > expiry {
@@ -244,8 +242,9 @@ fn validate_row(row: ManifestRow, snapshot_dir: &Path) -> Result<ValidatedRow> {
     if !row.tick_size.is_finite() || row.tick_size <= 0.0 {
         bail!("official metadata invalid tick size: {}", row.symbol);
     }
-    validate_official_canonical_url(&parsed.exchange, &row.lifecycle_url)?;
-    validate_official_canonical_url(&parsed.exchange, &row.specification_url)?;
+    let exchange = parsed.exchange().to_string();
+    validate_official_canonical_url(&exchange, &row.lifecycle_url)?;
+    validate_official_canonical_url(&exchange, &row.specification_url)?;
     verify_retained_evidence(snapshot_dir, &row.lifecycle_sha256)?;
     verify_retained_evidence(snapshot_dir, &row.specification_sha256)?;
     Ok(ValidatedRow {

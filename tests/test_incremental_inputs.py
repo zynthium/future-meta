@@ -166,13 +166,21 @@ class NormalizedRecordTests(unittest.TestCase):
         archive = {
             "contracts": [
                 {
+                    "id": 1,
                     "symbol": "DCE.m2701",
-                    "listing_date": "20260101",
-                    "expiry_date": "20270115",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2027-01-15",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
                     "lot_size": 10.0,
                     "tick_size": 1.0,
+                    "trading_date": "2026-01-01",
+                    "trading_date_to": "2027-01-16",
                 }
-            ]
+            ],
         }
         record = {
             "date": "2026-11-02",
@@ -258,13 +266,21 @@ class DatedMetadataCompletenessTests(unittest.TestCase):
         archive = {
             "contracts": [
                 {
+                    "id": 1,
                     "symbol": "SHFE.cu2701",
-                    "listing_date": "20260101",
-                    "expiry_date": "20270115",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2027-01-15",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
                     "lot_size": 5.0,
                     "tick_size": 10.0,
+                    "trading_date": "2026-01-01",
+                    "trading_date_to": "2027-01-16",
                 }
-            ]
+            ],
         }
         record = {
             "date": "2026-11-02",
@@ -305,9 +321,210 @@ class CbiConflictTests(unittest.TestCase):
 
 
 class FeeNormalizationTests(unittest.TestCase):
-    def test_zero_preserves_the_official_numeric_fee_unit(self):
-        self.assertEqual(inputs.fee("cny_per_lot", 0)["kind"], "CnyPerLot")
+    def test_zero_and_externally_tagged_fee_specs(self):
+        self.assertEqual(inputs.fee("cny_per_lot", 0), "Zero")
+        self.assertEqual(inputs.fee("rate_per_10k", -0.0), "Zero")
         self.assertEqual(
-            inputs.fee("rate_per_10k", 0)["kind"], "TurnoverRatePerTenThousand"
+            inputs.fee("cny_per_lot", 2.5), {"CnyPerLot": {"amount": 2.5}}
+        )
+        self.assertEqual(
+            inputs.fee("rate_per_10k", 0.5),
+            {"TurnoverRatePerTenThousand": {"rate": 0.5}},
         )
         self.assertIsNone(inputs.fee("cny_per_lot", None, optional=True))
+
+
+class Schema5InputAdaptationTests(unittest.TestCase):
+    def test_cffex_baseline_recovers_unit_from_nonzero_legs(self):
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CFFEX.IF2611",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2026-12-31",
+                },
+                {
+                    "id": 2,
+                    "symbol": "CFFEX.IC2612",
+                    "listing_date": "2026-01-01",
+                    "expiry_date": "2026-12-31",
+                },
+            ],
+            "fees": [
+                {
+                    "contract_id": 1,
+                    "trading_date": "2026-10-29",
+                    "trading_date_to": "2027-01-01",
+                    "buy_margin_rate": 12.0,
+                    "sell_margin_rate": 12.0,
+                    "open_fee": "Zero",
+                    "close_yesterday_fee": "Zero",
+                    "close_today_fee": {"TurnoverRatePerTenThousand": {"rate": 0.23}},
+                    "intraday_open_fee": None,
+                },
+                {
+                    "contract_id": 2,
+                    "trading_date": "2026-10-29",
+                    "trading_date_to": "2027-01-01",
+                    "buy_margin_rate": 12.0,
+                    "sell_margin_rate": 12.0,
+                    "open_fee": "Zero",
+                    "close_yesterday_fee": "Zero",
+                    "close_today_fee": "Zero",
+                    "intraday_open_fee": None,
+                },
+            ],
+        }
+        rows = inputs.cffex_baseline(archive, "2026-10-30")
+        by_sym = {r["symbol"]: r for r in rows}
+        self.assertEqual(by_sym["IF2611"]["fee_type"], "rate_per_10k")
+        self.assertEqual(by_sym["IF2611"]["open_fee"], 0.0)
+        self.assertEqual(by_sym["IF2611"]["close_today_fee"], 0.23)
+        self.assertEqual(by_sym["IC2612"]["fee_type"], "cny_per_lot")
+
+        archive["fees"][0]["open_fee"] = {"CnyPerLot": {"amount": 1.0}}
+        with self.assertRaisesRegex(ValueError, "mixed nonzero"):
+            inputs.cffex_baseline(archive, "2026-10-30")
+
+    def test_multigen_identity_lookup_and_spec_effective_at_gates(self):
+        rules = {
+            "specifications": [
+                {
+                    "exchange": "CZCE",
+                    "product": "SR",
+                    "full_symbol": "",
+                    "valid_from": "2026-10-29T21:00:00+08:00",
+                    "valid_to": "",
+                    "lot_size": 10.0,
+                    "tick_size": 1.0,
+                    "valid_from_phase": "instant",
+                    "valid_from_trade_date": "2026-10-30",
+                }
+            ],
+            "lifecycle_calendars": {
+                "2026": {"closed_weekdays": []},
+                "2027": {"closed_weekdays": []},
+                "2028": {"closed_weekdays": [], "assumption": {"test": 2028}},
+            },
+        }
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CZCE.SR801",
+                    "listing_date": "2017-01-16",
+                    "expiry_date": "2018-01-12",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
+                    "lot_size": 10.0,
+                    "tick_size": 1.0,
+                    "trading_date": "2017-01-16",
+                    "trading_date_to": "2018-01-13",
+                }
+            ],
+        }
+        record = {
+            "date": "2027-01-18",
+            "exchange": "CZCE",
+            "symbol": "SR801",
+            "fee_type": "cny_per_lot",
+            "long_margin_ratio": 7.0,
+            "short_margin_ratio": 7.0,
+            "open_fee": 3.0,
+            "offset_fee": 3.0,
+            "close_today_fee": 0.0,
+        }
+        exceptions = {}
+        rows = inputs.normalized_rows([record], archive, rules, {}, exceptions)
+        self.assertEqual(len(rows), 1)
+        # New 2028 generation listed after 2026-10-30 does not collide with 2018 generation
+        # and drops instant pre-history timestamp.
+        self.assertIsNone(rows[0]["spec_effective_at"])
+        self.assertEqual(rows[0]["spec_trade_date"], rows[0]["listing_date"])
+        self.assertIn(f"CZCE.SR801@{rows[0]['listing_date']}", exceptions["assumed_expiry"])
+
+    def test_observed_and_pending_expiry_revisions_propagate_and_clear_assumptions(self):
+        rules = {
+            "specifications": [
+                {
+                    "exchange": "CFFEX",
+                    "product": "IF",
+                    "full_symbol": "",
+                    "valid_from": "2020-01-01",
+                    "valid_to": "",
+                    "lot_size": 300.0,
+                    "tick_size": 0.2,
+                    "valid_from_phase": "date",
+                }
+            ],
+            "lifecycle_calendars": {
+                "2026": {"closed_weekdays": []},
+                "2027": {"closed_weekdays": []},
+            },
+        }
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CFFEX.IF2701",
+                    "listing_date": "2026-11-23",
+                    "expiry_date": "2027-01-22",  # Stale assumed date -> real 3rd Friday is 2027-01-15
+                },
+                {
+                    "id": 2,
+                    "symbol": "CFFEX.IF2702",
+                    "listing_date": "2026-12-21",
+                    "expiry_date": "2027-02-26",  # Stale pending -> real 3rd Friday is 2027-02-19
+                },
+            ],
+            "specs": [
+                {"contract_id": 1, "lot_size": 300.0, "tick_size": 0.2, "trading_date": "2026-11-23", "trading_date_to": "2027-01-23"},
+                {"contract_id": 2, "lot_size": 300.0, "tick_size": 0.2, "trading_date": "2026-12-21", "trading_date_to": "2027-02-27"},
+            ],
+        }
+        exceptions = {
+            "assumptions": {"calendar-old": {"placeholder": True}},
+            "assumed_expiry": {
+                "CFFEX.IF2701@2026-11-23": "calendar-old",
+                "CFFEX.IF2702@2026-12-21": "calendar-old",
+            },
+            "without_observations": ["CFFEX.IF2702@2026-12-21"],
+        }
+        revisions = []
+        seen = {}
+        rows = inputs.normalized_rows(
+            [
+                {
+                    "date": "2026-12-11",
+                    "exchange": "CFFEX",
+                    "symbol": "IF2701",
+                    "fee_type": "rate_per_10k",
+                    "long_margin_ratio": 12.0,
+                    "short_margin_ratio": 12.0,
+                    "open_fee": 0.23,
+                    "offset_fee": 0.23,
+                    "close_today_fee": 2.3,
+                }
+            ],
+            archive,
+            rules,
+            {},
+            exceptions,
+            expiry_revisions=revisions,
+            seen_revisions=seen,
+        )
+        inputs.reconcile_pending_expiry_revisions(archive, rules, exceptions, revisions, seen)
+        self.assertEqual(rows[0]["expiry_date"], "2027-01-15")
+        self.assertEqual(
+            revisions,
+            [
+                {"symbol": "CFFEX.IF2701", "listing_date": "2026-11-23", "expiry_date": "2027-01-15"},
+                {"symbol": "CFFEX.IF2702", "listing_date": "2026-12-21", "expiry_date": "2027-02-19"},
+            ],
+        )
+        self.assertEqual(exceptions["assumed_expiry"], {})
+        self.assertEqual(exceptions["assumptions"], {})

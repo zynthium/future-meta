@@ -1,7 +1,5 @@
-//! Temporary Phase 1/5 Schema 4 -> Schema 5 migration bridge & equivalence gate (§10.2).
+//! Temporary Phase 1/5–7 Schema 4 -> Schema 5 migration bridge & equivalence gate (§10.2 & §10.4).
 
 pub mod convert;
-pub mod model;
-pub mod query;
+pub mod v4;
 pub mod verify;
-pub mod wire;

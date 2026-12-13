@@ -144,6 +144,19 @@ class PublicationTests(unittest.TestCase):
                     )
                 release.assert_not_called()
 
+    def test_staged_archive_rejects_v4_and_fee_effective_from(self):
+        manifest, _ = snapshot()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "latest.fmeta.zst").write_bytes(b"ok")
+            for bad in (
+                dict(manifest, schema_version=4),
+                dict(manifest, fee_effective_from="2026-10-30T00:00:00+08:00"),
+            ):
+                (root / "manifest.json").write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "Unsupported staged"):
+                    publish.staged_archive(root)
+
     def test_cleanup_requires_canonical_readback_and_never_deletes_sdk(self):
         manifest, state = snapshot()
         managed = {

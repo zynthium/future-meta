@@ -34,9 +34,16 @@ class NewProductCollectionTests(unittest.TestCase):
         self.work = Path(self.temp.name)
         self.rules = json.loads((ROOT / "config/official-rules.json").read_text())
         self.symbols = dict(SHFE="cu2701", INE="sc2701", CZCE="SR701", GFEX="si2701", DCE="m2701", CFFEX="IF2612")
-        self.archive = {"contracts": [dict(symbol=f"{ex}.{symbol}", listing_date="2026-01-01",
-                                         expiry_date="2027-12-31", lot_size=10, tick_size=1)
-                                      for ex, symbol in self.symbols.items()]}
+        self.archive = {
+            "contracts": [
+                dict(id=idx, symbol=f"{ex}.{symbol}", listing_date="2026-01-01", expiry_date="2027-12-31")
+                for idx, (ex, symbol) in enumerate(self.symbols.items(), start=1)
+            ],
+            "specs": [
+                dict(contract_id=idx, lot_size=10.0, tick_size=1.0, trading_date="2026-01-01", trading_date_to=None)
+                for idx in range(1, len(self.symbols) + 1)
+            ],
+        }
         self.manifest, self.state = snapshot()
         self.state["checked_through"] = {ex: "2026-11-25" for ex in branch.EXCHANGES}
         self.anchor = {"date": "2026-11-25", "url": "https://www.cffex.com.cn/anchor.csv",
@@ -87,20 +94,40 @@ class NewProductCollectionTests(unittest.TestCase):
     def test_daily_batch_preserves_missing_day_change_reversion_and_reuses_registry(self):
         original = copy.deepcopy(self.state)
         days = ["2026-11-26", "2026-11-27", "2026-11-30"]
-        snapshots, versions, exceptions = self.collect(days)
+        snapshots, versions, exceptions, _ = self.collect(days)
         self.assertEqual(len(snapshots), 18)
         new = [row for snapshot in snapshots for row in snapshot["rows"] if row["symbol"] == "GFEX.aa2706"]
-        self.assertEqual([row["open_fee"]["value"] for row in new], [1, 2, 1])
+        self.assertEqual(
+            [row["open_fee"] for row in new],
+            [{"TurnoverRatePerTenThousand": {"rate": v}} for v in (1.0, 2.0, 1.0)],
+        )
         self.assertEqual(self.state, original)
         self.assertEqual(len(self.calls), 4)
         self.assertIn("GFEX.aa", versions["new_products"]["products"])
-        self.assertIn("GFEX.aa2706", exceptions["assumed_expiry"])
+        self.assertIn("GFEX.aa2706@2026-11-26", exceptions["assumed_expiry"])
         self.state["source_versions"] = versions
         self.state["exceptions"] = exceptions
         self.state["checked_through"] = {ex: days[-1] for ex in branch.EXCHANGES}
-        self.archive["contracts"].append(new[-1])
+        next_id = len(self.archive["contracts"]) + 1
+        self.archive["contracts"].append(
+            {
+                "id": next_id,
+                "symbol": new[-1]["symbol"],
+                "listing_date": new[-1]["listing_date"],
+                "expiry_date": new[-1]["expiry_date"],
+            }
+        )
+        self.archive["specs"].append(
+            {
+                "contract_id": next_id,
+                "lot_size": new[-1]["lot_size"],
+                "tick_size": new[-1]["tick_size"],
+                "trading_date": new[-1]["listing_date"],
+                "trading_date_to": None,
+            }
+        )
         self.calls.clear()
-        _, reused, _ = self.collect(["2026-12-01"], self.work / "second-round")
+        _, reused, _, _ = self.collect(["2026-12-01"], self.work / "second-round")
         self.assertEqual(self.calls, [])
         self.assertEqual(reused["new_products"], versions["new_products"])
 
@@ -122,19 +149,44 @@ class NewProductCollectionTests(unittest.TestCase):
                        parent="started", manifest=manifest, started=state, days=["2026-11-26"], previous_through="2026-11-25")
         runner.write(work / "session.json", session)
         (work / "baseline.fmeta.zst").write_bytes(archive_body)
-        snapshots, versions, exceptions = copy.deepcopy(collected)
+        snapshots, versions, exceptions, expiry_revisions = copy.deepcopy(collected)
         if corrupt_registry:
             versions["new_products"]["products"]["GFEX.aa"]["tick_size"] = 99
         if drop_registry:
             versions.pop("new_products")
         runner.write(work / "collection.json", dict(session_sha256=runner.session_digest(session), snapshots=snapshots,
-                                                    source_versions=versions, exceptions=exceptions))
+                                                    source_versions=versions, exceptions=exceptions,
+                                                    expiry_revisions=expiry_revisions))
         current = ["started", manifest, state]
         events = []
 
         def validate(*args):
             if args[0] == "inspect-archive":
-                runner.write(Path(args[-1]), {"contracts": [row for snap in snapshots for row in snap["rows"]]})
+                rows = [row for snap in snapshots for row in snap["rows"]]
+                runner.write(
+                    Path(args[-1]),
+                    {
+                        "contracts": [
+                            {
+                                "id": idx,
+                                "symbol": row["symbol"],
+                                "listing_date": row["listing_date"],
+                                "expiry_date": row["expiry_date"],
+                            }
+                            for idx, row in enumerate(rows, start=1)
+                        ],
+                        "specs": [
+                            {
+                                "contract_id": idx,
+                                "lot_size": row["lot_size"],
+                                "tick_size": row["tick_size"],
+                                "trading_date": row["listing_date"],
+                                "trading_date_to": None,
+                            }
+                            for idx, row in enumerate(rows, start=1)
+                        ],
+                    },
+                )
                 return
             batch = json.loads((work / "batch.json").read_text())
             self.assertEqual({s["exchange"] for s in batch["snapshots"]}, set(branch.EXCHANGES))
@@ -208,7 +260,7 @@ class NewProductCollectionTests(unittest.TestCase):
 
     def test_serialized_collection_cannot_rewrite_original_rule_provenance(self):
         import new_product_admission as admission
-        snapshots, versions, _ = self.collect(["2026-11-26"])
+        snapshots, versions, _, _ = self.collect(["2026-11-26"])
         changed = copy.deepcopy(versions)
         bundle = changed["new_products"]["products"]["GFEX.aa"]
         bundle["sources"][0]["sha256"] = "b" * 64

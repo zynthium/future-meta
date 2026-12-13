@@ -105,6 +105,29 @@ class MigrationBoundariesTests(unittest.TestCase):
         self.assertEqual(seen_2026_closed & cal_2026_closed, seen_2026_closed)
         self.assertEqual(seen_2026_dates & cal_2026_closed, set())
 
+    def test_historical_closed_weekdays_are_complete_and_consistent(self) -> None:
+        hist = self.doc["historical_closed_weekdays"]
+        self.assertEqual(sorted(hist.keys()), [str(y) for y in range(2018, 2026)])
+        hist_closed: set[str] = set()
+        for year_str, days in hist.items():
+            self.assertGreater(len(days), 0, year_str)
+            self.assertEqual(days, sorted(set(days)), year_str)
+            for raw in days:
+                parsed = dt.date.fromisoformat(raw)
+                self.assertEqual(parsed.isoformat(), raw)
+                self.assertEqual(str(parsed.year), year_str)
+                self.assertLess(parsed.weekday(), 5, raw)
+                hist_closed.add(raw)
+
+        for entry in self.doc["boundaries"]:
+            for day_key in ("applicable_trading_date", "prev_trading_day"):
+                d_str = entry[day_key]
+                if 2018 <= int(d_str[:4]) <= 2025:
+                    self.assertNotIn(d_str, hist_closed)
+            for skipped in entry["skipped_closed_weekdays"]:
+                if 2018 <= int(skipped[:4]) <= 2025:
+                    self.assertIn(skipped, hist_closed)
+
     def test_whitelist_20230402_integrity(self) -> None:
         wl = self.doc["sunday_20230402_spec_merge_whitelist"]
         self.assertEqual(len(wl), 143)

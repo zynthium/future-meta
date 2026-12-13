@@ -111,7 +111,7 @@ fn merge(seed: &Path, delta: &Path, work: &Path) -> Result<Value> {
     for (old, symbol, listing, expiry, lot, tick) in contract_rows {
         let complete: bool = tx.query_row("select exists(select 1 from delta.rebuild_contract_provenance where contract_id=?1) and exists(select 1 from delta.contract_lifecycle_evidence where contract_id=?1) and exists(select 1 from delta.contract_spec_versions s join delta.rebuild_spec_provenance p on p.spec_id=s.id join delta.contract_spec_evidence e on e.contract_id=s.contract_id and e.valid_from=s.valid_from where s.contract_id=?1 and s.source_kind='official')", [old], |r| r.get(0))?;
         ensure!(complete, "incomplete official contract metadata: {symbol}");
-        let existing: Option<(i64,String,String,f64,f64)> = tx.query_row("select id,listing_date,expiry_date,lot_size,tick_size from contracts where symbol=?1", [&symbol], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        let existing: Option<(i64,String,String,f64,f64)> = tx.query_row("select id,listing_date,expiry_date,lot_size,tick_size from contracts where symbol=?1 and listing_date=?2", [&symbol, &listing], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
         let id = if let Some((id, l, e, a, b)) = existing {
             ensure!(
                 (l, e, a, b) == (listing, expiry, lot, tick),

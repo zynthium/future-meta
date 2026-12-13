@@ -202,11 +202,16 @@ def collect(args):
                     update.daemon("inspect-archive", "--archive", args.work_dir / "baseline.fmeta.zst",
                                   "--out", args.work_dir / "baseline.json")
                     archive = json.loads((args.work_dir / "baseline.json").read_text())
-                    snapshots, versions, exceptions = collect_interval(
+                    snapshots, versions, exceptions, expiry_revisions = collect_interval(
                         archive, session["started"], json.loads(args.rules.read_text()),
                         session["days"], args.work_dir / "collected",
                     )
-                    collected = {"snapshots": snapshots, "source_versions": versions, "exceptions": exceptions}
+                    collected = {
+                        "snapshots": snapshots,
+                        "source_versions": versions,
+                        "exceptions": exceptions,
+                        "expiry_revisions": expiry_revisions,
+                    }
                 collected["session_sha256"] = session_digest(session)
                 write(args.work_dir / "collection.json", collected)
                 report["complete"] = True
@@ -248,11 +253,18 @@ def finalize(args):
             from runner_smoke import verify
 
             return verify(args, session, result)
+        from incremental_inputs import closed_weekdays_for_range
+
         batch = {
             "baseline_sha256": session["manifest"]["sha256"],
             "previous_through": session["previous_through"], "trading_days": session["days"],
             "generated_at": session["started"]["last_attempt"]["started_at"],
             "snapshots": result["snapshots"],
+            "without_observations": result["exceptions"].get("without_observations", []),
+            "expiry_revisions": result.get("expiry_revisions", []),
+            "closed_weekdays": closed_weekdays_for_range(
+                int(session["previous_through"][:4]), int(session["days"][-1][:4])
+            ),
         }
         write(args.work_dir / "batch.json", batch)
         source = args.work_dir / "publication"
