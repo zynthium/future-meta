@@ -59,7 +59,7 @@ let meta = future_meta::load(config)?;
 
 [GitHub 的定时事件可能延迟甚至丢弃](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。工作流 20:17 只读健康检查即使延迟至其他时间也不会启动采集，仅判断窗口结束 10 分钟后六所检查点是否落后于最近应覆盖时段。
 
-访问窗口为 **18:30–20:00** 与 **08:00–08:20**。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别全轮最多三次（主机 `requests`、`curl_cffi` 各一次，备用机 Chrome 一次）；每次 HTTP 重定向与浏览器网络请求均复核截止时间。大商所初始化单阶段上限 30 秒并受剩余窗口约束，全轮最多两个会话。CBI 优先复用覆盖当日全量 SHFE/INE 合约的官方上期所文件，缺失时补充 INE 独立文件。准入日历目前核验至 2026 年，缺少年份停止，绝不将生命周期假期假设充当采集日历。
+访问窗口为 **18:30–20:00** 与 **08:00–08:20**。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别全轮最多三次（主机 `requests`、`curl_cffi` 各一次，备用机 Chrome 一次）；每次 HTTP 重定向与浏览器网络请求均复核截止时间。大商所初始化单阶段上限 30 秒并受剩余窗口约束，全轮最多两个会话。CBI 优先复用覆盖当日全量 SHFE/INE 合约的官方上期所文件，缺失时补充 INE 独立文件。准入日历目前核验至 2026 年；缺少年份停止，不把明确标注的生命周期假期假设或国务院通用放假通知直接当作交易所准入日历。每年 11–12 月工作日由独立定时工作流 `.github/workflows/sync-calendar.yml` 运行 `scripts/sync_update_calendar.py`：先纯离线检查下一年份是否缺失，缺失且处于官方访问窗口内时同步拉取中金所 12 个月交易日历 XML（`index_6782.xml`）与上期所官网同年《休市安排》公告并做严格交叉核验，双方完全一致后方可将新一年休市日历、中金所月度 SHA-256 及上期所校验来源写入 `config/update-calendar.json` 并自动向 `main` 创建 PR（未发布则在 12 月 26 日前安全跳过，12 月 26 日起仍缺失则失败告警；由于 `GITHUB_TOKEN` 创建的 PR 不会自动触发 `pull_request` CI，合并前需由维护者关闭重开或推送空提交触发完整 `ci.yml` 以满足 `verified_ci`）。
 
 ## 独立规则维护
 

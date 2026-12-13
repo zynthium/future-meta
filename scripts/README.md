@@ -111,6 +111,8 @@ xvfb-run -a python3 scripts/update_official.py \
 
 `update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only, stage_schema5_candidate, migrate_schema5}` 1-of-6 互斥；普通模式先按实际时间准入，再核对 GitHub 检查点、同一时段尝试和匹配执行代码的完整 CI；重复候选不安装 Chrome、不编译 Rust。`--health-only` 永不采集，按已结束时段报告漏更；`--verify-through YYYY-MM-DD` 核对一次运行明确要求的目标。临时迁移工具 `schema5_migration.py`（`stage-candidate` 与 `migrate-cutover`）绑定 `refs/heads/main`、`verified_ci` 与锁定基线，待切流及首次真实日更验证完成后按 §10.6 清理。
 
+`sync_update_calendar.py` 负责每年更新 `config/update-calendar.json`：`--check-needed` 可在不联网、零第三方依赖下判断下一年份是否缺失；同步阶段遵循同一官方访问窗口门禁，双源交叉校验中金所全年 12 份月度 `index_6782.xml` 与上期所官网同年休市公告，完全一致后才原子更新配置及来源摘要，绝不使用国务院放假通知或生命周期假设替代交易所公告（未发布在 12 月 26 日前正常退出，12 月 26 日起未发布返回非零告警）。
+
 `audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<日期>-<时段>/` 写出单独带时间的 `rule-audit.json`，不发布、不推进日更检查点。同一时段原子占用一次，运行中或失败后重复触发均跳过。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍受官方日历和访问窗口限制。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
 
 `migrate_archive_state.py` 是一次性本地状态工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态（`schema = 2`、`symbol@listing_date` 例外键）与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
