@@ -1,6 +1,6 @@
 //! Private Wire v5 encoding and streaming zstd/bincode decoding (§2).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 
 use serde::{Deserialize, Serialize};
@@ -226,11 +226,10 @@ impl FeeArchive {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn decode_reader<R: Read>(reader: R) -> Result<FeeArchive> {
     let mut decoder =
         zstd::stream::Decoder::new(reader).map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
-    let mut raw = Vec::new();
+    let mut raw = Vec::with_capacity(256 * 1024);
     let cap = (MAX_DECOMPRESSED_BYTES + 1) as u64;
     decoder
         .by_ref()
@@ -515,23 +514,40 @@ fn unpack_fee_histories(
     margins_dict: &[(Option<f64>, Option<f64>)],
     fee_histories: Vec<WireFeeHistory>,
 ) -> Result<Vec<ContractFee>> {
-    let mut seen_history_contracts = HashSet::with_capacity(fee_histories.len());
-    let mut fees = Vec::new();
+    let decoded_fees_dict: Vec<(FeeSpec, FeeSpec, FeeSpec, Option<FeeSpec>)> = fees_dict
+        .iter()
+        .map(|(o, cy, ct, io)| {
+            (
+                FeeSpec::from(o.clone()),
+                FeeSpec::from(cy.clone()),
+                FeeSpec::from(ct.clone()),
+                io.clone().map(FeeSpec::from),
+            )
+        })
+        .collect();
+    let total_fees: usize = fee_histories.iter().map(|h| h.changes.len()).sum();
+    let mut seen = vec![false; contracts.len()];
+    let mut fees = Vec::with_capacity(total_fees);
+    let mut days = Vec::new();
+    let mut instants = Vec::new();
+
     for h in fee_histories {
         let contract = lookup(contracts, h.contract_idx, "fee_history contract")?;
-        if !seen_history_contracts.insert(h.contract_idx) {
+        let cidx = h.contract_idx as usize;
+        if seen[cidx] {
             return Err(FutureMetaError::corrupt(format!(
                 "duplicate wire v5 fee history for contract {}",
                 contract.id
             )));
         }
+        seen[cidx] = true;
         if h.changes.is_empty() {
             return Err(FutureMetaError::corrupt("empty wire v5 fee history"));
         }
         validate_overrides(&h.day_end_overrides, h.changes.len())?;
         validate_overrides(&h.sec_end_overrides, h.changes.len())?;
 
-        let (days, instants) = decode_change_starts(&h)?;
+        decode_change_starts(&h, &mut days, &mut instants)?;
 
         let mut day_ov = h.day_end_overrides.iter().peekable();
         let mut sec_ov = h.sec_end_overrides.iter().peekable();
@@ -573,17 +589,17 @@ fn unpack_fee_histories(
             };
 
             let (open_fee, close_yesterday_fee, close_today_fee, intraday_open_fee) =
-                lookup(fees_dict, ch.fee_id, "fees_dict")?;
+                lookup(&decoded_fees_dict, ch.fee_id, "fees_dict")?;
             let &(buy_margin_rate, sell_margin_rate) =
                 lookup(margins_dict, ch.margin_id, "margins_dict")?;
             fees.push(ContractFee::new(
                 contract.id,
                 buy_margin_rate,
                 sell_margin_rate,
-                FeeSpec::from(open_fee.clone()),
-                FeeSpec::from(close_yesterday_fee.clone()),
-                FeeSpec::from(close_today_fee.clone()),
-                intraday_open_fee.clone().map(FeeSpec::from),
+                open_fee.clone(),
+                close_yesterday_fee.clone(),
+                close_today_fee.clone(),
+                intraday_open_fee.clone(),
                 TradingStatus::from(ch.trading_status),
                 days[i],
                 td_to,
@@ -595,9 +611,13 @@ fn unpack_fee_histories(
     Ok(fees)
 }
 
-fn decode_change_starts(h: &WireFeeHistory) -> Result<(Vec<TradingDate>, Vec<Timestamp>)> {
-    let mut days = Vec::with_capacity(h.changes.len());
-    let mut instants = Vec::with_capacity(h.changes.len());
+fn decode_change_starts(
+    h: &WireFeeHistory,
+    days: &mut Vec<TradingDate>,
+    instants: &mut Vec<Timestamp>,
+) -> Result<()> {
+    days.clear();
+    instants.clear();
     let mut cur_day = h.first_day;
     let mut cur_sec = h.first_sec;
     for (i, ch) in h.changes.iter().enumerate() {
@@ -628,7 +648,7 @@ fn decode_change_starts(h: &WireFeeHistory) -> Result<(Vec<TradingDate>, Vec<Tim
                 .map_err(|e| FutureMetaError::corrupt(e.to_string()))?,
         );
     }
-    Ok((days, instants))
+    Ok(())
 }
 
 fn validate_overrides<T>(overrides: &[(u32, T)], len: usize) -> Result<()> {

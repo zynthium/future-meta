@@ -1,6 +1,6 @@
 //! Core archive domain records, constructors, canonical ordering, and 13 invariant checks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -315,23 +315,28 @@ impl FeeArchive {
     ///
     /// Returns [`FutureMetaError::InvalidArchive`] naming the first invariant violation.
     pub fn validate(&self) -> Result<(), FutureMetaError> {
-        let (contract_idx_by_id, by_symbol) = self.index_and_validate_contracts()?;
-        let specs_by_contract = self.group_and_validate_specs(&contract_idx_by_id)?;
-        let fees_by_contract = self.group_and_validate_fees(&contract_idx_by_id)?;
+        let multi_symbols = self.index_and_validate_contracts()?;
+        let spec_ranges = self.group_and_validate_specs()?;
+        let fee_ranges = self.group_and_validate_fees()?;
         self.validate_history_bounds()?;
-        self.validate_per_contract_chains(&specs_by_contract, &fees_by_contract)?;
-        validate_multi_generation_identities(&by_symbol, &specs_by_contract, &fees_by_contract)
+        self.validate_per_contract_chains(&spec_ranges, &fee_ranges)?;
+        self.validate_multi_generation_identities(multi_symbols, &spec_ranges, &fee_ranges)
     }
 
-    fn index_and_validate_contracts(&self) -> Result<ContractIndexMaps<'_>, FutureMetaError> {
-        let mut contract_idx_by_id: HashMap<ContractId, usize> =
-            HashMap::with_capacity(self.contracts.len());
-        let mut by_symbol: BTreeMap<&ContractSymbol, Vec<(usize, &Contract)>> = BTreeMap::new();
+    fn index_and_validate_contracts(&self) -> Result<HashMap<&str, Vec<usize>>, FutureMetaError> {
+        let mut seen_symbol: HashMap<&str, usize> = HashMap::with_capacity(self.contracts.len());
+        let mut multi_symbols: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut prev_id: Option<ContractId> = None;
+        let mut strictly_ascending = true;
 
         for (idx, contract) in self.contracts.iter().enumerate() {
-            if contract_idx_by_id.insert(contract.id, idx).is_some() {
-                return Err(InvalidArchiveError::DuplicateContractId(contract.id).into());
+            if let Some(prev) = prev_id
+                && contract.id <= prev
+            {
+                strictly_ascending = false;
             }
+            prev_id = Some(contract.id);
+
             if let (Some(l), Some(e)) = (contract.listing_date, contract.expiry_date)
                 && l > e
             {
@@ -348,30 +353,60 @@ impl FeeArchive {
                 }
                 .into());
             }
-            by_symbol
-                .entry(&contract.symbol)
-                .or_default()
-                .push((idx, contract));
+
+            let sym_str = contract.symbol.as_str();
+            if let Some(list) = multi_symbols.get_mut(sym_str) {
+                list.push(idx);
+            } else if let Some(first_idx) = seen_symbol.insert(sym_str, idx) {
+                multi_symbols.insert(sym_str, vec![first_idx, idx]);
+            }
         }
 
-        if self.contracts.windows(2).any(|w| w[0].id > w[1].id) {
+        if !strictly_ascending {
+            let mut seen_ids = HashSet::with_capacity(self.contracts.len());
+            for c in &self.contracts {
+                if !seen_ids.insert(c.id) {
+                    return Err(InvalidArchiveError::DuplicateContractId(c.id).into());
+                }
+            }
             return Err(InvalidArchiveError::NonCanonicalOrder { field: "contracts" }.into());
         }
 
-        Ok((contract_idx_by_id, by_symbol))
+        Ok(multi_symbols)
     }
 
-    fn group_and_validate_specs(
-        &self,
-        contract_idx_by_id: &HashMap<ContractId, usize>,
-    ) -> Result<Vec<Vec<&ContractSpec>>, FutureMetaError> {
-        let mut grouped: Vec<Vec<&ContractSpec>> = vec![Vec::new(); self.contracts.len()];
-        for s in &self.specs {
-            let &cidx = contract_idx_by_id
-                .get(&s.contract_id)
-                .ok_or(InvalidArchiveError::UnknownContractId(s.contract_id))?;
-            let contract = &self.contracts[cidx];
+    fn group_and_validate_specs(&self) -> Result<Vec<(usize, usize)>, FutureMetaError> {
+        let mut ranges = vec![(0usize, 0usize); self.contracts.len()];
+        let mut cursor = 0usize;
+        let mut prev_key: Option<(ContractId, Timestamp)> = None;
+        let mut out_of_order = false;
 
+        for (idx, s) in self.specs.iter().enumerate() {
+            let target_cidx = if out_of_order
+                || prev_key.is_some_and(|(pcid, _)| s.contract_id < pcid)
+            {
+                out_of_order = true;
+                self.contracts
+                    .binary_search_by_key(&s.contract_id, |c| c.id)
+                    .map_err(|_| InvalidArchiveError::UnknownContractId(s.contract_id))?
+            } else {
+                while cursor < self.contracts.len() && self.contracts[cursor].id < s.contract_id {
+                    cursor += 1;
+                }
+                if cursor >= self.contracts.len() || self.contracts[cursor].id != s.contract_id {
+                    return Err(InvalidArchiveError::UnknownContractId(s.contract_id).into());
+                }
+                if let Some((pcid, peff)) = prev_key
+                    && pcid == s.contract_id
+                    && s.effective_from < peff
+                {
+                    out_of_order = true;
+                }
+                cursor
+            };
+            prev_key = Some((s.contract_id, s.effective_from));
+
+            let contract = &self.contracts[target_cidx];
             if !s.lot_size.is_finite() || s.lot_size <= 0.0 {
                 return Err(InvalidArchiveError::InvalidNumber {
                     contract: s.contract_id,
@@ -403,31 +438,55 @@ impl FeeArchive {
                 s.effective_to,
             )?;
 
-            grouped[cidx].push(s);
+            if !out_of_order {
+                let r = &mut ranges[target_cidx];
+                if r.0 == r.1 {
+                    *r = (idx, idx + 1);
+                } else {
+                    r.1 = idx + 1;
+                }
+            }
         }
 
-        if self.specs.windows(2).any(|w| {
-            w[0].contract_id > w[1].contract_id
-                || (w[0].contract_id == w[1].contract_id
-                    && w[0].effective_from > w[1].effective_from)
-        }) {
+        if out_of_order {
             return Err(InvalidArchiveError::NonCanonicalOrder { field: "specs" }.into());
         }
 
-        Ok(grouped)
+        Ok(ranges)
     }
 
-    fn group_and_validate_fees(
-        &self,
-        contract_idx_by_id: &HashMap<ContractId, usize>,
-    ) -> Result<Vec<Vec<&ContractFee>>, FutureMetaError> {
-        let mut grouped: Vec<Vec<&ContractFee>> = vec![Vec::new(); self.contracts.len()];
-        for f in &self.fees {
-            let &cidx = contract_idx_by_id
-                .get(&f.contract_id)
-                .ok_or(InvalidArchiveError::UnknownContractId(f.contract_id))?;
-            let contract = &self.contracts[cidx];
+    fn group_and_validate_fees(&self) -> Result<Vec<(usize, usize)>, FutureMetaError> {
+        let mut ranges = vec![(0usize, 0usize); self.contracts.len()];
+        let mut cursor = 0usize;
+        let mut prev_key: Option<(ContractId, Timestamp)> = None;
+        let mut out_of_order = false;
 
+        for (idx, f) in self.fees.iter().enumerate() {
+            let target_cidx = if out_of_order
+                || prev_key.is_some_and(|(pcid, _)| f.contract_id < pcid)
+            {
+                out_of_order = true;
+                self.contracts
+                    .binary_search_by_key(&f.contract_id, |c| c.id)
+                    .map_err(|_| InvalidArchiveError::UnknownContractId(f.contract_id))?
+            } else {
+                while cursor < self.contracts.len() && self.contracts[cursor].id < f.contract_id {
+                    cursor += 1;
+                }
+                if cursor >= self.contracts.len() || self.contracts[cursor].id != f.contract_id {
+                    return Err(InvalidArchiveError::UnknownContractId(f.contract_id).into());
+                }
+                if let Some((pcid, peff)) = prev_key
+                    && pcid == f.contract_id
+                    && f.effective_from < peff
+                {
+                    out_of_order = true;
+                }
+                cursor
+            };
+            prev_key = Some((f.contract_id, f.effective_from));
+
+            let contract = &self.contracts[target_cidx];
             for (field, margin) in [
                 ("buy_margin_rate", f.buy_margin_rate),
                 ("sell_margin_rate", f.sell_margin_rate),
@@ -475,18 +534,21 @@ impl FeeArchive {
                 f.effective_to,
             )?;
 
-            grouped[cidx].push(f);
+            if !out_of_order {
+                let r = &mut ranges[target_cidx];
+                if r.0 == r.1 {
+                    *r = (idx, idx + 1);
+                } else {
+                    r.1 = idx + 1;
+                }
+            }
         }
 
-        if self.fees.windows(2).any(|w| {
-            w[0].contract_id > w[1].contract_id
-                || (w[0].contract_id == w[1].contract_id
-                    && w[0].effective_from > w[1].effective_from)
-        }) {
+        if out_of_order {
             return Err(InvalidArchiveError::NonCanonicalOrder { field: "fees" }.into());
         }
 
-        Ok(grouped)
+        Ok(ranges)
     }
 
     fn validate_history_bounds(&self) -> Result<(), FutureMetaError> {
@@ -539,11 +601,12 @@ impl FeeArchive {
 
     fn validate_per_contract_chains(
         &self,
-        specs_by_contract: &[Vec<&ContractSpec>],
-        fees_by_contract: &[Vec<&ContractFee>],
+        spec_ranges: &[(usize, usize)],
+        fee_ranges: &[(usize, usize)],
     ) -> Result<(), FutureMetaError> {
         for (cidx, contract) in self.contracts.iter().enumerate() {
-            let sl = &specs_by_contract[cidx];
+            let (ss, se) = spec_ranges[cidx];
+            let sl = &self.specs[ss..se];
             if sl.is_empty() {
                 return Err(InvalidArchiveError::MissingSpec {
                     contract: contract.id,
@@ -552,7 +615,8 @@ impl FeeArchive {
             }
             validate_spec_chain(contract.id, sl)?;
 
-            let fl = &fees_by_contract[cidx];
+            let (fs, fe) = fee_ranges[cidx];
+            let fl = &self.fees[fs..fe];
             if fl.is_empty() {
                 if contract
                     .listing_date
@@ -567,17 +631,9 @@ impl FeeArchive {
             }
             validate_fee_chain(contract.id, fl)?;
 
-            let spec_dates: Vec<(TradingDate, Option<TradingDate>)> = sl
-                .iter()
-                .map(|s| (s.trading_date, s.trading_date_to))
-                .collect();
-            let spec_instants: Vec<(Timestamp, Option<Timestamp>)> = sl
-                .iter()
-                .map(|s| (s.effective_from, s.effective_to))
-                .collect();
             for f in fl {
-                if !is_interval_covered(f.trading_date, f.trading_date_to, &spec_dates)
-                    || !is_interval_covered(f.effective_from, f.effective_to, &spec_instants)
+                if !is_spec_dates_covered(f.trading_date, f.trading_date_to, sl)
+                    || !is_spec_instants_covered(f.effective_from, f.effective_to, sl)
                 {
                     return Err(InvalidArchiveError::MissingSpecCoverage {
                         contract: contract.id,
@@ -588,12 +644,65 @@ impl FeeArchive {
         }
         Ok(())
     }
-}
 
-type ContractIndexMaps<'a> = (
-    HashMap<ContractId, usize>,
-    BTreeMap<&'a ContractSymbol, Vec<(usize, &'a Contract)>>,
-);
+    fn validate_multi_generation_identities(
+        &self,
+        multi_symbols: HashMap<&str, Vec<usize>>,
+        spec_ranges: &[(usize, usize)],
+        fee_ranges: &[(usize, usize)],
+    ) -> Result<(), FutureMetaError> {
+        if multi_symbols.is_empty() {
+            return Ok(());
+        }
+        let mut entries: Vec<_> = multi_symbols.into_iter().collect();
+        entries.sort_unstable_by_key(|&(sym, _)| sym);
+
+        for (_, indices) in entries {
+            let symbol = &self.contracts[indices[0]].symbol;
+            let mut sorted = Vec::with_capacity(indices.len());
+            for idx in indices {
+                let c = &self.contracts[idx];
+                let (Some(l), Some(e)) = (c.listing_date, c.expiry_date) else {
+                    return Err(InvalidArchiveError::ConflictingIdentity {
+                        symbol: symbol.clone(),
+                    }
+                    .into());
+                };
+                sorted.push((idx, c, l, e));
+            }
+            sorted.sort_by_key(|&(_, c, l, e)| (l, e, c.id));
+
+            for w in sorted.windows(2) {
+                if w[0].3 >= w[1].2 {
+                    return Err(InvalidArchiveError::ConflictingIdentity {
+                        symbol: symbol.clone(),
+                    }
+                    .into());
+                }
+            }
+
+            for w in sorted.windows(2) {
+                let idx_a = w[0].0;
+                let idx_b = w[1].0;
+                let (sa, sea) = spec_ranges[idx_a];
+                let (fa, fea) = fee_ranges[idx_a];
+                let (sb, seb) = spec_ranges[idx_b];
+                let (fb, feb) = fee_ranges[idx_b];
+                let max_end_a = max_instant_end(&self.specs[sa..sea], &self.fees[fa..fea]);
+                let min_start_b = min_instant_start(&self.specs[sb..seb], &self.fees[fb..feb]);
+                if let (Some(end_a), Some(start_b)) = (max_end_a, min_start_b)
+                    && end_a > start_b
+                {
+                    return Err(InvalidArchiveError::ConflictingIdentity {
+                        symbol: symbol.clone(),
+                    }
+                    .into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 fn validate_version_subseconds(
     contract: ContractId,
@@ -617,9 +726,9 @@ fn validate_version_subseconds(
     Ok(())
 }
 
-fn validate_spec_chain(contract: ContractId, sl: &[&ContractSpec]) -> Result<(), FutureMetaError> {
+fn validate_spec_chain(contract: ContractId, sl: &[ContractSpec]) -> Result<(), FutureMetaError> {
     for w in sl.windows(2) {
-        let (a, b) = (w[0], w[1]);
+        let (a, b) = (&w[0], &w[1]);
         if a.effective_from == b.effective_from
             || a.effective_to.is_none()
             || a.effective_to.is_some_and(|et| et > b.effective_from)
@@ -644,9 +753,9 @@ fn validate_spec_chain(contract: ContractId, sl: &[&ContractSpec]) -> Result<(),
     Ok(())
 }
 
-fn validate_fee_chain(contract: ContractId, fl: &[&ContractFee]) -> Result<(), FutureMetaError> {
+fn validate_fee_chain(contract: ContractId, fl: &[ContractFee]) -> Result<(), FutureMetaError> {
     for w in fl.windows(2) {
-        let (a, b) = (w[0], w[1]);
+        let (a, b) = (&w[0], &w[1]);
         if a.effective_from == b.effective_from
             || a.effective_to.is_none()
             || a.effective_to.is_some_and(|et| et > b.effective_from)
@@ -666,55 +775,6 @@ fn validate_fee_chain(contract: ContractId, fl: &[&ContractFee]) -> Result<(), F
                 kind: VersionKind::Fee,
             }
             .into());
-        }
-    }
-    Ok(())
-}
-
-fn validate_multi_generation_identities(
-    by_symbol: &BTreeMap<&ContractSymbol, Vec<(usize, &Contract)>>,
-    specs_by_contract: &[Vec<&ContractSpec>],
-    fees_by_contract: &[Vec<&ContractFee>],
-) -> Result<(), FutureMetaError> {
-    for (&symbol, members) in by_symbol {
-        if members.len() <= 1 {
-            continue;
-        }
-        let mut sorted = Vec::with_capacity(members.len());
-        for &(idx, c) in members {
-            let (Some(l), Some(e)) = (c.listing_date, c.expiry_date) else {
-                return Err(InvalidArchiveError::ConflictingIdentity {
-                    symbol: symbol.clone(),
-                }
-                .into());
-            };
-            sorted.push((idx, c, l, e));
-        }
-        sorted.sort_by_key(|&(_, c, l, e)| (l, e, c.id));
-
-        for w in sorted.windows(2) {
-            if w[0].3 >= w[1].2 {
-                return Err(InvalidArchiveError::ConflictingIdentity {
-                    symbol: symbol.clone(),
-                }
-                .into());
-            }
-        }
-
-        for w in sorted.windows(2) {
-            let idx_a = w[0].0;
-            let idx_b = w[1].0;
-            let max_end_a = max_instant_end(&specs_by_contract[idx_a], &fees_by_contract[idx_a]);
-            let min_start_b =
-                min_instant_start(&specs_by_contract[idx_b], &fees_by_contract[idx_b]);
-            if let (Some(end_a), Some(start_b)) = (max_end_a, min_start_b)
-                && end_a > start_b
-            {
-                return Err(InvalidArchiveError::ConflictingIdentity {
-                    symbol: symbol.clone(),
-                }
-                .into());
-            }
         }
     }
     Ok(())
@@ -797,21 +857,24 @@ fn validate_lifecycle_bounds(
     Ok(())
 }
 
-fn is_interval_covered<T: Ord + Copy>(
-    target_start: T,
-    target_end: Option<T>,
-    intervals: &[(T, Option<T>)],
+fn is_spec_dates_covered(
+    target_start: TradingDate,
+    target_end: Option<TradingDate>,
+    specs: &[ContractSpec],
 ) -> bool {
-    let pos = intervals.partition_point(|&(start, _)| start <= target_start);
+    let pos = specs.partition_point(|s| s.trading_date <= target_start);
     if pos == 0 {
         return false;
     }
     let mut idx = pos - 1;
-    if intervals[idx].1.is_some_and(|end| end <= target_start) {
+    if specs[idx]
+        .trading_date_to
+        .is_some_and(|end| end <= target_start)
+    {
         return false;
     }
     loop {
-        let (_, cur_end) = intervals[idx];
+        let cur_end = specs[idx].trading_date_to;
         let covered = match (cur_end, target_end) {
             (None, _) => true,
             (Some(_), None) => false,
@@ -823,14 +886,50 @@ fn is_interval_covered<T: Ord + Copy>(
         let Some(ce) = cur_end else {
             unreachable!("open end already covered target");
         };
-        if idx + 1 >= intervals.len() || intervals[idx + 1].0 != ce {
+        if idx + 1 >= specs.len() || specs[idx + 1].trading_date != ce {
             return false;
         }
         idx += 1;
     }
 }
 
-fn max_instant_end(specs: &[&ContractSpec], fees: &[&ContractFee]) -> Option<Timestamp> {
+fn is_spec_instants_covered(
+    target_start: Timestamp,
+    target_end: Option<Timestamp>,
+    specs: &[ContractSpec],
+) -> bool {
+    let pos = specs.partition_point(|s| s.effective_from <= target_start);
+    if pos == 0 {
+        return false;
+    }
+    let mut idx = pos - 1;
+    if specs[idx]
+        .effective_to
+        .is_some_and(|end| end <= target_start)
+    {
+        return false;
+    }
+    loop {
+        let cur_end = specs[idx].effective_to;
+        let covered = match (cur_end, target_end) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(ce), Some(te)) => ce >= te,
+        };
+        if covered {
+            return true;
+        }
+        let Some(ce) = cur_end else {
+            unreachable!("open end already covered target");
+        };
+        if idx + 1 >= specs.len() || specs[idx + 1].effective_from != ce {
+            return false;
+        }
+        idx += 1;
+    }
+}
+
+fn max_instant_end(specs: &[ContractSpec], fees: &[ContractFee]) -> Option<Timestamp> {
     let s_max = specs.last().map(|s| s.effective_to);
     let f_max = fees.last().map(|f| f.effective_to);
     match (s_max, f_max) {
@@ -841,7 +940,7 @@ fn max_instant_end(specs: &[&ContractSpec], fees: &[&ContractFee]) -> Option<Tim
     }
 }
 
-fn min_instant_start(specs: &[&ContractSpec], fees: &[&ContractFee]) -> Option<Timestamp> {
+fn min_instant_start(specs: &[ContractSpec], fees: &[ContractFee]) -> Option<Timestamp> {
     match (specs.first(), fees.first()) {
         (Some(s), Some(f)) => Some(s.effective_from.min(f.effective_from)),
         (Some(s), None) => Some(s.effective_from),

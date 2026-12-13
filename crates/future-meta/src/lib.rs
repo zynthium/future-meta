@@ -35,8 +35,13 @@
 //! }
 //! ```
 
+//! ```compile_fail
+//! use future_meta::query;
+//! ```
+
 mod error;
 mod model;
+mod query;
 mod symbol;
 mod time;
 mod wire;
@@ -47,6 +52,7 @@ pub use crate::error::{
 pub use crate::model::{
     Contract, ContractFee, ContractSpec, FeeArchive, FeeLeg, FeeSpec, TradingStatus,
 };
+pub use crate::query::{ContractHandle, FeeCursors, FutureMeta, PreparedFee};
 pub use crate::symbol::{ContractId, ContractSymbol, Exchange, NonContractKind, ProductSymbol};
 pub use crate::time::{Timestamp, TradingDate};
 

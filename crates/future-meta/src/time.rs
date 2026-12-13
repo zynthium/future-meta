@@ -5,12 +5,16 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::format_description::well_known::Rfc3339;
-use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+use time::{Date, Month, OffsetDateTime, UtcOffset};
 
 use crate::error::FutureMetaError;
 
 const UNIX_EPOCH_JDN: i32 = 2_440_588;
+const MIN_EPOCH_DAYS: i32 = -719_162; // 0001-01-01
+const MAX_EPOCH_DAYS: i32 = 2_932_896; // 9999-12-31
 const NANOS_PER_SEC: i64 = 1_000_000_000;
+const SECS_PER_DAY: i64 = 86_400;
+const EXCHANGE_UTC_OFFSET_SECS: i64 = 8 * 3_600;
 
 const fn exchange_offset() -> UtcOffset {
     match UtcOffset::from_hms(8, 0, 0) {
@@ -43,16 +47,11 @@ impl TradingDate {
         Ok(Self(date.to_julian_day() - UNIX_EPOCH_JDN))
     }
 
+    #[inline]
     pub(crate) fn from_epoch_days(days: i32) -> Result<Self, FutureMetaError> {
-        let jdn = UNIX_EPOCH_JDN
-            .checked_add(days)
-            .ok_or_else(|| FutureMetaError::invalid_trading_date("epoch days overflow"))?;
-        let date = Date::from_julian_day(jdn)
-            .map_err(|err| FutureMetaError::invalid_trading_date(err.to_string()))?;
-        if !(1..=9999).contains(&date.year()) {
+        if !(MIN_EPOCH_DAYS..=MAX_EPOCH_DAYS).contains(&days) {
             return Err(FutureMetaError::invalid_trading_date(format!(
-                "year out of 1..=9999 range: {}",
-                date.year()
+                "epoch days out of 0001-01-01..=9999-12-31 range: {days}"
             )));
         }
         Ok(Self(days))
@@ -133,12 +132,9 @@ impl TradingDate {
     /// # Errors
     ///
     /// Returns [`FutureMetaError::InvalidTradingDate`] if incrementing past `9999-12-31`.
+    #[inline]
     pub fn next_day(self) -> Result<Self, FutureMetaError> {
-        let next = self
-            .to_time_date()?
-            .next_day()
-            .ok_or_else(|| FutureMetaError::invalid_trading_date("date exceeds 9999-12-31"))?;
-        if !(1..=9999).contains(&next.year()) {
+        if self.0 >= MAX_EPOCH_DAYS {
             return Err(FutureMetaError::invalid_trading_date(
                 "date exceeds 9999-12-31",
             ));
@@ -151,12 +147,9 @@ impl TradingDate {
     /// # Errors
     ///
     /// Returns [`FutureMetaError::InvalidTradingDate`] if decrementing before `0001-01-01`.
+    #[inline]
     pub fn prev_day(self) -> Result<Self, FutureMetaError> {
-        let prev = self
-            .to_time_date()?
-            .previous_day()
-            .ok_or_else(|| FutureMetaError::invalid_trading_date("date precedes 0001-01-01"))?;
-        if !(1..=9999).contains(&prev.year()) {
+        if self.0 <= MIN_EPOCH_DAYS {
             return Err(FutureMetaError::invalid_trading_date(
                 "date precedes 0001-01-01",
             ));
@@ -164,6 +157,7 @@ impl TradingDate {
         Ok(Self(self.0 - 1))
     }
 
+    #[inline]
     pub(crate) fn add_days(self, delta: i32) -> Result<Self, FutureMetaError> {
         let days = self
             .0
@@ -284,22 +278,28 @@ impl Timestamp {
         self.0.rem_euclid(NANOS_PER_SEC) as u32
     }
 
+    #[inline]
     pub(crate) fn from_exchange_ymd_hms(
         date: TradingDate,
         hour: u8,
         minute: u8,
         second: u8,
     ) -> Result<Self, FutureMetaError> {
-        let time_hms = Time::from_hms(hour, minute, second)
-            .map_err(|err| FutureMetaError::invalid_timestamp(err.to_string()))?;
-        let dt =
-            PrimitiveDateTime::new(date.to_time_date()?, time_hms).assume_offset(exchange_offset());
-        let nanos = i64::try_from(dt.unix_timestamp_nanos()).map_err(|_| {
+        if hour >= 24 || minute >= 60 || second >= 60 {
+            return Err(FutureMetaError::invalid_timestamp(format!(
+                "invalid exchange time {hour:02}:{minute:02}:{second:02}"
+            )));
+        }
+        let secs = i64::from(date.epoch_days()) * SECS_PER_DAY
+            + i64::from(hour) * 3_600
+            + i64::from(minute) * 60
+            + i64::from(second)
+            - EXCHANGE_UTC_OFFSET_SECS;
+        secs.checked_mul(NANOS_PER_SEC).map(Self).ok_or_else(|| {
             FutureMetaError::invalid_timestamp(format!(
                 "timestamp for {date} {hour:02}:{minute:02}:{second:02}+08:00 exceeds i64 nanos"
             ))
-        })?;
-        Ok(Self(nanos))
+        })
     }
 }
 
