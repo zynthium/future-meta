@@ -401,15 +401,12 @@ name = "future-meta"
 version = "0.9.1"
 dependencies = [
  "bincode",
- "hex",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "time",
- "tokio",
  "zstd",
 ]
 
