@@ -17,86 +17,196 @@ class OfficialScheduleTests(unittest.TestCase):
     def plan(self, at):
         return schedule.decide(datetime.fromisoformat(at).replace(tzinfo=ZoneInfo('Asia/Shanghai')))
 
-    def test_weekends_and_makeup_workdays_do_not_open_network_window(self):
-        for at in ('2026-10-31T18:45', '2026-11-01T08:05', '2026-02-15T18:45'):
+    def test_anytime_admission_and_settlement_cutoff_target(self):
+        cases = (
+            ('2026-12-14T04:17', '2026-12-11'),
+            ('2026-12-14T18:29', '2026-12-11'),
+            ('2026-12-14T18:30', '2026-12-14'),
+            ('2026-10-31T18:45', '2026-10-30'),
+            ('2026-11-01T08:05', '2026-10-30'),
+            ('2026-02-15T18:45', '2026-02-13'),
+            ('2026-09-30T18:45', '2026-09-30'),
+            ('2026-10-01T12:00', '2026-09-30'),
+            ('2026-10-08T08:05', '2026-09-30'),
+            ('2026-12-31T18:45', '2026-12-31'),
+        )
+        for at, expected in cases:
             with self.subTest(at=at):
-                self.assertFalse(self.plan(at)['should_update'])
-
-    def test_friday_night_runs_and_normal_monday_morning_skips(self):
-        self.assertEqual(self.plan('2026-10-30T18:45')['slot'], 'evening')
-        self.assertFalse(self.plan('2026-11-02T08:05')['should_update'])
-
-    def test_holidays_and_last_evening_before_holiday_skip(self):
-        for at in ('2026-10-01T18:45', '2026-09-30T18:45', '2026-09-24T18:45'):
-            with self.subTest(at=at):
-                self.assertFalse(self.plan(at)['should_update'])
-
-    def test_first_morning_after_weekday_holiday_runs(self):
-        for at in ('2026-10-08T08:05', '2026-09-28T08:05', '2026-02-24T08:05'):
-            with self.subTest(at=at):
-                self.assertEqual(self.plan(at)['slot'], 'holiday_morning')
-                self.assertTrue(self.plan(at)['should_update'])
-        self.assertTrue(self.plan('2026-10-08T18:45')['should_update'])
-
-    def test_delayed_runs_outside_admission_windows_skip(self):
-        for at in ('2026-11-02T20:00', '2026-10-08T08:20', '2026-11-02T12:00'):
-            with self.subTest(at=at):
-                self.assertFalse(self.plan(at)['should_update'])
-        self.assertTrue(self.plan('2026-10-30T18:30')['should_update'])
+                decision = self.plan(at)
+                self.assertTrue(decision['should_update'])
+                self.assertEqual(decision['slot'], 'catchup')
+                self.assertEqual(decision['reason'], 'catchup_admitted')
+                self.assertEqual(decision['target_through'], expected)
 
     def test_utc_time_is_converted_and_naive_time_rejected(self):
-        self.assertTrue(schedule.decide(datetime.fromisoformat('2026-10-30T10:45:00+00:00'))['should_update'])
+        decision = schedule.decide(datetime.fromisoformat('2026-10-30T10:45:00+00:00'))
+        self.assertTrue(decision['should_update'])
+        self.assertEqual(decision['target_through'], '2026-10-30')
         with self.assertRaisesRegex(ValueError, 'timezone'):
             schedule.decide(datetime(2026, 10, 30, 18, 45))
 
-    def test_shared_deadline_matches_each_admitted_window(self):
+    def test_shared_deadline_adds_per_run_budget_and_rejects_unadmitted(self):
         for at, expected in (
-            ('2026-11-02T18:45', '2026-11-02T20:00:00+08:00'),
-            ('2026-10-08T08:05', '2026-10-08T08:20:00+08:00'),
+            ('2026-11-02T18:45', '2026-11-02T19:15:00+08:00'),
+            ('2026-12-14T04:17', '2026-12-14T04:47:00+08:00'),
+            ('2026-10-08T08:05', '2026-10-08T08:35:00+08:00'),
         ):
             with self.subTest(at=at):
                 self.assertEqual(schedule.access_deadline(self.plan(at)), expected)
         with self.assertRaisesRegex(ValueError, 'No admitted'):
-            schedule.access_deadline(self.plan('2026-11-01T18:45'))
+            schedule.access_deadline({'should_update': False, 'reason': 'blocked'})
 
-    def test_missing_calendar_fails_without_guessing_holidays(self):
+    def test_missing_calendar_fails_closed_on_decide_target_and_health(self):
         with tempfile.TemporaryDirectory() as temp:
-            calendar = Path(temp)/'calendar.json'
+            calendar = Path(temp) / 'calendar.json'
             calendar.write_text(json.dumps({'schema': 1, 'years': {}}))
-            with patch.object(schedule, 'CALENDAR', calendar), self.assertRaisesRegex(ValueError, '2027'):
-                self.plan('2027-01-04T18:45')
+            with patch.object(schedule, 'CALENDAR', calendar):
+                with self.assertRaisesRegex(ValueError, '2027'):
+                    self.plan('2027-01-04T18:45')
+                with self.assertRaisesRegex(ValueError, '2027'):
+                    schedule.collection_target(
+                        datetime.fromisoformat('2027-01-03T18:45+08:00')
+                    )
+                with self.assertRaisesRegex(ValueError, '2027'):
+                    schedule.latest_completed_slot(
+                        datetime.fromisoformat('2027-01-03T20:17+08:00')
+                    )
 
-    def test_current_weekend_cli_has_no_network_or_collector_dependency(self):
-        result = subprocess.run([sys.executable, 'scripts/update_schedule.py', '--at', '2026-10-31T10:45:00+00:00'],
-                                check=True, capture_output=True, text=True)
-        self.assertFalse(json.loads(result.stdout)['should_update'])
+    def test_cli_returns_admitted_target_without_collector_dependency(self):
+        result = subprocess.run(
+            [sys.executable, 'scripts/update_schedule.py', '--at', '2026-10-31T10:45:00+00:00'],
+            check=True, capture_output=True, text=True,
+        )
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload['should_update'])
+        self.assertEqual(payload['target_through'], '2026-10-30')
 
-    def test_completed_slot_waits_for_close_and_publication_grace(self):
+    def test_completed_slot_waits_for_20_10_cutoff_including_holiday_eve(self):
         for at, expected in (
             ('2026-11-03T20:09:59+08:00', '2026-11-02'),
             ('2026-11-03T20:10:00+08:00', '2026-11-03'),
             ('2026-11-03T12:10:00+00:00', '2026-11-03'),
+            ('2026-09-30T20:09:59+08:00', '2026-09-29'),
+            ('2026-09-30T20:10:00+08:00', '2026-09-30'),
+            ('2026-10-01T20:17:00+08:00', '2026-09-30'),
+            ('2026-10-08T08:30:00+08:00', '2026-09-30'),
         ):
             with self.subTest(at=at):
-                self.assertEqual(schedule.latest_completed_slot(datetime.fromisoformat(at))['target_through'], expected)
+                completed = schedule.latest_completed_slot(datetime.fromisoformat(at))
+                self.assertEqual(completed['target_through'], expected)
+                self.assertEqual(completed['slot'], f'{expected}:daily')
 
-    def test_holiday_eve_and_break_do_not_invent_due_evening_updates(self):
-        for at in ('2026-09-30T20:17', '2026-10-01T20:17', '2026-10-07T20:17', '2026-10-08T08:29'):
-            with self.subTest(at=at):
-                completed = schedule.latest_completed_slot(datetime.fromisoformat(at).replace(tzinfo=schedule.CHINA))
-                self.assertEqual(completed['target_through'], '2026-09-29')
-        completed = schedule.latest_completed_slot(datetime.fromisoformat('2026-10-08T08:30+08:00'))
-        self.assertEqual(completed['target_through'], '2026-09-30')
-        self.assertEqual(completed['slot'], '2026-10-08:holiday_morning')
-
-    def test_holiday_morning_collects_pre_break_day_and_evening_collects_today(self):
+    def test_collection_target_respects_18_30_cutoff(self):
         for at, target in (
             ('2026-10-08T08:07+08:00', '2026-09-30'),
             ('2026-09-28T08:07+08:00', '2026-09-24'),
-            ('2026-10-08T18:35+08:00', '2026-10-08'),
+            ('2026-10-08T18:29+08:00', '2026-09-30'),
+            ('2026-10-08T18:30+08:00', '2026-10-08'),
         ):
             with self.subTest(at=at):
                 self.assertEqual(schedule.collection_target(datetime.fromisoformat(at)), target)
+
+    def test_attempt_guard_enforces_cooldown_budget_rollover_and_force_retry(self):
+        now = datetime.fromisoformat('2026-11-03T19:20:00+08:00')
+        self.assertEqual(
+            schedule.evaluate_attempt_guard({}, '2026-11-03', now),
+            {'allowed': True, 'attempt_number': 1},
+        )
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(
+                {'last_attempt': {'status': 'unchanged', 'slot': '2026-11-02:a1'}},
+                '2026-11-03',
+                now,
+            ),
+            {'allowed': True, 'attempt_number': 1},
+        )
+
+        # Within 30-min cooldown (UTC Z timestamp)
+        recent_fail = {
+            'last_attempt': {
+                'status': 'failed',
+                'slot': '2026-11-03:a1',
+                'target_through': '2026-11-03',
+                'attempt_number': 1,
+                'finished_at': '2026-11-03T11:05:00Z',  # 19:05+08:00
+            }
+        }
+        blocked = schedule.evaluate_attempt_guard(recent_fail, '2026-11-03', now)
+        self.assertFalse(blocked['allowed'])
+        self.assertEqual(blocked['reason'], 'cooldown_active')
+        self.assertEqual(blocked['cooldown_remaining_seconds'], 900)
+        self.assertEqual(blocked['retry_after'], '2026-11-03T11:35:00+00:00')
+
+        # Running attempt without timestamps fails closed into cooldown
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(
+                {'last_attempt': {'status': 'running', 'slot': '2026-11-03:a1'}},
+                '2026-11-03',
+                now,
+            )['reason'],
+            'cooldown_active',
+        )
+
+        # Past 30-min cooldown retries same target with incremented attempt number
+        cooled = {
+            'last_attempt': {
+                'status': 'failed',
+                'slot': '2026-11-03:a1',
+                'target_through': '2026-11-03',
+                'attempt_number': 1,
+                'finished_at': '2026-11-03T18:50:00+08:00',
+            }
+        }
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(cooled, '2026-11-03', now),
+            {'allowed': True, 'attempt_number': 2},
+        )
+
+        # Legacy slot prefix without target_through/attempt_number still increments
+        legacy = {
+            'last_attempt': {
+                'status': 'failed',
+                'slot': '2026-11-03:evening',
+                'finished_at': '2026-11-03T18:50:00+08:00',
+            }
+        }
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(legacy, '2026-11-03', now),
+            {'allowed': True, 'attempt_number': 2},
+        )
+
+        # Exhausted retry cap blocks automatic attempts, rollover resets cap after cooldown
+        exhausted = {
+            'last_attempt': {
+                'status': 'failed',
+                'slot': '2026-11-03:a3',
+                'target_through': '2026-11-03',
+                'attempt_number': 3,
+                'finished_at': '2026-11-03T18:00:00+08:00',
+            }
+        }
+        cap_blocked = schedule.evaluate_attempt_guard(exhausted, '2026-11-03', now)
+        self.assertEqual(cap_blocked['reason'], 'retry_budget_exhausted')
+        self.assertEqual(cap_blocked['max_attempts'], 3)
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(exhausted, '2026-11-04', now),
+            {'allowed': True, 'attempt_number': 1},
+        )
+        # Recent failure still enforces cooldown even when target rolls over
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(recent_fail, '2026-11-04', now)['reason'],
+            'cooldown_active',
+        )
+
+        # force_retry bypasses both cooldown and retry cap
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(recent_fail, '2026-11-03', now, force_retry=True),
+            {'allowed': True, 'attempt_number': 2},
+        )
+        self.assertEqual(
+            schedule.evaluate_attempt_guard(exhausted, '2026-11-03', now, force_retry=True),
+            {'allowed': True, 'attempt_number': 4},
+        )
 
     def test_health_checks_also_fail_closed_on_missing_calendar_year(self):
         missing_year = max(int(y) for y in schedule.load_calendar()['years']) + 1

@@ -1,7 +1,7 @@
 """Read-only hosted review never publishes or opens a new collection budget."""
 
 import copy
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -46,13 +46,18 @@ class VerifyNewProductTests(unittest.TestCase):
         self.assertTrue(report['production_state_unchanged'])
         self.assertEqual(sum(len(r['attempts']) for r in report['attempts']), 5)
 
-    def test_ordinary_morning_or_closed_window_stops_before_baseline_or_transport(self):
-        for timestamp in ('2026-12-04T08:05:00+08:00', '2026-12-03T20:30:00+08:00'):
-            with self.subTest(timestamp=timestamp), patch.object(review, 'decide', return_value=review.decide(
-                    datetime.fromisoformat(timestamp))), patch.object(review.branch, 'read') as read:
-                with self.assertRaisesRegex(ValueError, 'not admitted'):
-                    review.prepare(self.work, False)
-                read.assert_not_called()
+    def test_unadmitted_gate_or_missing_calendar_stops_before_baseline_or_transport(self):
+        with patch.object(review, 'decide', return_value={'should_update': False, 'reason': 'missing_calendar'}), patch.object(
+                review.branch, 'read') as read:
+            with self.assertRaisesRegex(ValueError, 'not admitted'):
+                review.prepare(self.work, False)
+            read.assert_not_called()
+        real_decide = review.decide
+        with patch.object(review, 'decide', side_effect=lambda: real_decide(
+                datetime.fromisoformat('2027-01-04T18:30:00+08:00'))), patch.object(review.branch, 'read') as read:
+            with self.assertRaisesRegex(ValueError, '2027'):
+                review.prepare(self.work, False)
+            read.assert_not_called()
         self.assertFalse(self.work.exists())
 
     def test_reruns_and_existing_claim_or_production_attempt_cannot_reset_budget(self):
@@ -61,10 +66,37 @@ class VerifyNewProductTests(unittest.TestCase):
         with patch.object(review.branch, 'api', return_value={
                 'artifacts': [{'name': review.claim_name(self.gate)}]}), self.assertRaisesRegex(ValueError, 'already claimed'):
             review.ensure_unclaimed('test/repo', review.claim_name(self.gate))
-        self.baseline[2]['last_attempt'] = {'slot': '2026-12-04:evening'}
+        for attempt in (
+            {'status': 'running', 'slot': '2026-12-03:a1'},
+            {'status': 'failed', 'target_through': '2026-12-04', 'slot': '2026-12-04:a1'},
+            {'slot': '2026-12-04:evening'},
+        ):
+            with self.subTest(attempt=attempt):
+                self.baseline[2]['last_attempt'] = attempt
+                with patch.object(review, 'decide', return_value=self.gate), patch.object(
+                        review.branch, 'read', return_value=tuple(copy.deepcopy(self.baseline))), self.assertRaisesRegex(ValueError, 'consumed'):
+                    review.prepare(self.work, False)
+
+    def test_review_continuation_allows_same_day_within_budget_and_rejects_tampered_deadline(self):
         with patch.object(review, 'decide', return_value=self.gate), patch.object(
-                review.branch, 'read', return_value=tuple(self.baseline)), self.assertRaisesRegex(ValueError, 'consumed'):
+                review.branch, 'api', return_value={'artifacts': []}):
             review.prepare(self.work, False)
+        cont_gate = review.decide(datetime.fromisoformat('2026-12-04T18:32:00+08:00'))
+        with patch.object(review, 'decide', return_value=cont_gate), patch.object(review, 'datetime') as mock_dt:
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.now.return_value = datetime.fromisoformat('2026-12-04T10:32:00+00:00')
+            loaded = review.load(self.work, False, check_window=True)
+        self.assertEqual(loaded['deadline'], '2026-12-04T19:00:00+08:00')
+
+        session_path = self.work / 'session.json'
+        tampered = json.loads(session_path.read_text())
+        tampered['deadline'] = '2026-12-04T19:30:00+08:00'
+        review.write(session_path, tampered)
+        with patch.object(review, 'decide', return_value=cont_gate), patch.object(review, 'datetime') as mock_dt:
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.now.return_value = datetime.fromisoformat('2026-12-04T10:32:00+00:00')
+            with self.assertRaisesRegex(ValueError, 'access budget'):
+                review.load(self.work, False, check_window=True)
 
     def test_handoff_identity_rules_and_baseline_are_rechecked(self):
         review.prepare(self.work, True)

@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 
 ROOT = Path(__file__).resolve().parents[1]
 CALENDAR = ROOT / "config/update-calendar.json"
@@ -179,45 +179,15 @@ def select_target_year(calendar, now=None, explicit_year=None):
 
 
 def access_gate(now, calendar, target_year):
-    """Check the official exchange window, handling year-boundary rollover safely."""
+    """Admit bounded calendar sync requests at any time."""
+    del calendar, target_year
     now_cn = update_schedule.china_time(now)
-    try:
-        return update_schedule.decide(now_cn, calendar=calendar)
-    except ValueError:
-        day = now_cn.date()
-        evening = time(18, 30) <= now_cn.time() < time(20)
-        morning = time(8) <= now_cn.time() < time(8, 20)
-        if day.weekday() >= 5:
-            return {"should_update": False, "slot": None, "reason": "weekend", "evaluated_at": now_cn.isoformat()}
-        if not evening and not morning:
-            return {
-                "should_update": False,
-                "slot": None,
-                "reason": "outside_access_window",
-                "evaluated_at": now_cn.isoformat(),
-            }
-        if str(day.year) in calendar["years"]:
-            if not update_schedule.trading_day(day, calendar):
-                return {
-                    "should_update": False,
-                    "slot": None,
-                    "reason": "exchange_holiday",
-                    "evaluated_at": now_cn.isoformat(),
-                }
-            if evening and update_schedule.weekday_neighbor(day, 1).year == target_year:
-                return {
-                    "should_update": True,
-                    "slot": "evening",
-                    "reason": "session_due",
-                    "evaluated_at": now_cn.isoformat(),
-                }
-            raise
-        return {
-            "should_update": True,
-            "slot": "evening" if evening else "holiday_morning",
-            "reason": "session_due",
-            "evaluated_at": now_cn.isoformat(),
-        }
+    return {
+        "should_update": True,
+        "slot": "calendar_sync",
+        "reason": "calendar_sync_admitted",
+        "evaluated_at": now_cn.isoformat(),
+    }
 
 
 def is_cffex_not_published(status_code, content_type, body):

@@ -37,25 +37,42 @@ class AdmissionTests(unittest.TestCase):
         ).start()
         self.addCleanup(patch.stopall)
 
-    def test_weekend_skips_without_github_or_calendar_access(self):
-        with patch.object(
-            admission.schedule,
-            "load_calendar",
-            side_effect=AssertionError("calendar read"),
-        ):
-            result = admission.assess("repo", at("2027-01-03T18:35"))
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["reason"], "weekend")
+    def test_missing_calendar_fails_closed_even_on_weekend(self):
+        with self.assertRaisesRegex(ValueError, "2027"):
+            admission.assess("repo", at("2027-01-03T18:35"))
         self.read.assert_not_called()
         self.ci.assert_not_called()
 
-    def test_first_candidate_admits_one_catchup_batch(self):
-        result = admission.assess("repo", at("2026-11-03T18:35"))
-        self.assertTrue(result["should_update"])
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["slot"], "2026-11-03:evening")
-        self.assertEqual(result["target_through"], "2026-11-03")
-        self.ci.assert_called_once_with("repo")
+    def test_weekend_and_daytime_skip_before_ci_when_already_checked(self):
+        for value in ("2026-11-01T18:35", "2026-11-02T08:07", "2026-11-02T12:47"):
+            for force in (False, True):
+                with self.subTest(value=value, force=force):
+                    result = admission.assess("repo", at(value), force_retry=force)
+                    self.assertTrue(result["ok"])
+                    self.assertFalse(result["should_update"])
+                    self.assertEqual(result["reason"], "already_checked")
+                    self.assertEqual(result["target_through"], "2026-10-30")
+        self.ci.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_anytime_catchup_admits_when_behind_checkpoint(self):
+        for value, checked, expected_target in (
+            ("2026-11-03T18:35", "2026-10-30", "2026-11-03"),
+            ("2026-09-30T18:45", "2026-09-29", "2026-09-30"),
+            ("2026-11-07T14:00", "2026-11-05", "2026-11-06"),
+            ("2026-12-14T04:17", "2026-12-10", "2026-12-11"),
+        ):
+            with self.subTest(value=value):
+                self.state["checked_through"] = {
+                    e: checked for e in admission.branch.EXCHANGES
+                }
+                result = admission.assess("repo", at(value))
+                self.assertTrue(result["should_update"])
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["slot"], f"{expected_target}:a1")
+                self.assertEqual(result["attempt_number"], 1)
+                self.assertEqual(result["target_through"], expected_target)
+                self.assertEqual(result["reason"], "catchup_admitted")
         self.write.assert_not_called()
 
     def test_no_change_success_skips_later_wakes_before_ci_or_installation(self):
@@ -63,7 +80,7 @@ class AdmissionTests(unittest.TestCase):
             e: "2026-11-03" for e in admission.branch.EXCHANGES
         }
         self.state["last_attempt"] = {
-            "slot": "2026-11-03:evening",
+            "slot": "2026-11-03:a1",
             "status": "unchanged",
         }
         before = copy.deepcopy(self.state)
@@ -74,18 +91,62 @@ class AdmissionTests(unittest.TestCase):
         self.ci.assert_not_called()
         self.assertEqual(self.state, before)
 
-    def test_failed_or_interrupted_slot_is_red_without_recollection(self):
+    def test_failed_or_interrupted_attempt_within_cooldown_is_red_before_ci(self):
         for status in ("failed", "running"):
             with self.subTest(status=status):
                 self.state["last_attempt"] = {
-                    "slot": "2026-11-03:evening",
+                    "slot": "2026-11-03:a1",
+                    "target_through": "2026-11-03",
+                    "attempt_number": 1,
+                    "started_at": "2026-11-03T18:50:00+08:00",
+                    "finished_at": "2026-11-03T18:52:00+08:00" if status == "failed" else None,
                     "status": status,
                 }
                 result = admission.assess("repo", at("2026-11-03T19:05"))
                 self.assertFalse(result["should_update"])
                 self.assertFalse(result["ok"])
-                self.assertEqual(result["reason"], "slot_already_attempted")
+                self.assertEqual(result["reason"], "cooldown_active")
+                self.assertIn("retry_after", result)
+                self.assertGreater(result["cooldown_remaining_seconds"], 0)
         self.ci.assert_not_called()
+
+    def test_failed_attempt_retries_automatically_after_cooldown_until_cap(self):
+        self.state["last_attempt"] = {
+            "slot": "2026-11-03:a1",
+            "target_through": "2026-11-03",
+            "attempt_number": 1,
+            "started_at": "2026-11-03T18:50:00+08:00",
+            "finished_at": "2026-11-03T18:52:00+08:00",
+            "status": "failed",
+        }
+        retried = admission.assess("repo", at("2026-11-03T19:25"))
+        self.assertTrue(retried["should_update"])
+        self.assertTrue(retried["ok"])
+        self.assertEqual(retried["slot"], "2026-11-03:a2")
+        self.assertEqual(retried["attempt_number"], 2)
+
+        self.ci.reset_mock()
+        self.state["last_attempt"] = {
+            "slot": "2026-11-03:a3",
+            "target_through": "2026-11-03",
+            "attempt_number": 3,
+            "started_at": "2026-11-03T18:00:00+08:00",
+            "finished_at": "2026-11-03T18:05:00+08:00",
+            "status": "failed",
+        }
+        exhausted = admission.assess("repo", at("2026-11-03T19:25"))
+        self.assertFalse(exhausted["should_update"])
+        self.assertFalse(exhausted["ok"])
+        self.assertEqual(exhausted["reason"], "retry_budget_exhausted")
+        self.assertEqual(exhausted["max_attempts"], 3)
+        self.ci.assert_not_called()
+
+        forced = admission.assess("repo", at("2026-11-03T19:25"), force_retry=True)
+        self.assertTrue(forced["should_update"])
+        self.assertTrue(forced["ok"])
+        self.assertTrue(forced["force_retry"])
+        self.assertEqual(forced["slot"], "2026-11-03:a4")
+        self.assertEqual(forced["attempt_number"], 4)
 
     def test_missing_full_ci_blocks_collection_without_reserving_slot(self):
         self.ci.return_value = None
@@ -96,34 +157,30 @@ class AdmissionTests(unittest.TestCase):
         self.assertIsNone(self.state["last_attempt"])
         self.write.assert_not_called()
 
-    def test_observed_delayed_wakes_detect_missed_previous_evening(self):
+    def test_health_only_checks_20_10_cutoff_and_stays_read_only(self):
         for value, target in (
             ("2026-11-02T12:47", "2026-10-30"),
             ("2026-11-03T04:30", "2026-11-02"),
             ("2026-11-03T13:38", "2026-11-02"),
+            ("2026-11-03T18:35", "2026-11-02"),
+            ("2026-11-03T20:09", "2026-11-02"),
             ("2026-11-03T20:17", "2026-11-03"),
         ):
             with self.subTest(value=value):
-                result = admission.assess("repo", at(value))
+                result = admission.assess("repo", at(value), health_only=True)
                 self.assertFalse(result["should_update"])
+                self.assertEqual(result["mode"], "health_only")
                 self.assertEqual(result["target_through"], target)
                 self.assertEqual(result["ok"], target == "2026-10-30")
                 if not result["ok"]:
                     self.assertEqual(result["reason"], "missed_update")
         self.ci.assert_not_called()
 
-    def test_ordinary_monday_morning_needs_only_friday_checkpoint(self):
-        result = admission.assess("repo", at("2026-11-02T08:07"))
+    def test_ordinary_monday_morning_health_only_needs_only_friday_checkpoint(self):
+        result = admission.assess("repo", at("2026-11-02T08:07"), health_only=True)
         self.assertTrue(result["ok"])
         self.assertFalse(result["should_update"])
         self.assertEqual(result["target_through"], "2026-10-30")
-        self.ci.assert_not_called()
-
-    def test_health_wake_delayed_into_valid_window_stays_read_only(self):
-        result = admission.assess("repo", at("2026-11-03T18:35"), health_only=True)
-        self.assertFalse(result["should_update"])
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["target_through"], "2026-11-02")
         self.ci.assert_not_called()
 
     def test_explicit_postcheck_catches_setup_crossing_window(self):
@@ -156,7 +213,7 @@ class AdmissionTests(unittest.TestCase):
         self.read.assert_not_called()
 
     def test_failed_check_exits_nonzero_and_emits_reviewable_outputs(self):
-        result = admission.assess("repo", at("2026-11-03T20:17"))
+        result = admission.assess("repo", at("2026-11-03T20:17"), health_only=True)
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
             summary = Path(temp) / "summary"
@@ -201,6 +258,24 @@ class AdmissionTests(unittest.TestCase):
                 {"schema_version": 4},
                 self.state,
             )
+
+            # force_retry is only allowed in normal mode
+            for flag in (
+                "republish_current",
+                "offline_smoke",
+                "health_only",
+                "stage_schema5_candidate",
+            ):
+                with self.subTest(flag=flag):
+                    bad_force = admission.resolve_mode(
+                        "repo",
+                        now=at("2026-11-03T18:35"),
+                        force_retry=True,
+                        ref="refs/heads/main",
+                        **({flag: True}),
+                    )
+                    self.assertFalse(bad_force["ok"])
+                    self.assertEqual(bad_force["reason"], "unexpected_force_retry")
 
             # Conflicting boolean flags
             conflict = admission.resolve_mode(

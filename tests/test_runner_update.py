@@ -53,20 +53,86 @@ class RunnerUpdateTests(unittest.TestCase):
         read.assert_not_called()
 
     def test_outside_window_does_not_read_or_write_production(self):
-        with patch.object(update, "scheduled_decision", return_value={"should_update": False, "reason": "outside_access_window"}), patch.object(branch, "read") as read, patch.object(branch, "commit") as commit:
+        with patch.object(update, "scheduled_decision", return_value={"should_update": False, "reason": "missing_calendar"}), patch.object(branch, "read") as read, patch.object(branch, "commit") as commit:
             result = runner.prepare(self.args)
         self.assertFalse(result["prepared"])
         read.assert_not_called()
         commit.assert_not_called()
 
-    def test_duplicate_slot_never_downloads_or_starts_a_second_round(self):
+    def test_cooldown_and_retry_budget_block_without_download_unless_forced(self):
         manifest, state = snapshot()
-        state = branch.begin_attempt(state, "2026-11-02:evening", "2026-11-02T10:45:00Z", "url", "old")
-        with patch.object(update, "scheduled_decision", return_value={"should_update": True, "slot": "evening", "evaluated_at": "2026-11-02T18:45:00+08:00"}), patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(branch, "commit") as commit, patch.object(update.publish_data, "download_asset") as download:
+        gate = {"should_update": True, "slot": "catchup", "target_through": "2026-11-02", "evaluated_at": "2026-11-02T19:00:00+08:00"}
+        running_state = branch.begin_attempt(state, "2026-11-02:a1", "2026-11-02T10:45:00Z", "url", "old", target_through="2026-11-02", attempt_number=1)
+        with patch.object(update, "scheduled_decision", return_value=gate), patch.object(branch, "read", return_value=("parent", manifest, running_state)), patch.object(branch, "commit") as commit, patch.object(update.publish_data, "download_asset") as download:
             result = runner.prepare(self.args)
         self.assertFalse(result["prepared"])
+        self.assertEqual(result["reason"], "cooldown_active")
         commit.assert_not_called()
         download.assert_not_called()
+
+        exhausted = branch.begin_attempt(state, "2026-11-02:a3", "2026-11-02T09:00:00Z", "url", "old", target_through="2026-11-02", attempt_number=3)
+        exhausted = branch.finish_attempt(exhausted, "failed", "2026-11-02T09:05:00Z", error="boom")
+        with patch.object(update, "scheduled_decision", return_value=gate), patch.object(branch, "read", return_value=("parent", manifest, exhausted)), patch.object(branch, "commit") as commit, patch.object(update.publish_data, "download_asset") as download:
+            result = runner.prepare(self.args)
+        self.assertFalse(result["prepared"])
+        self.assertEqual(result["reason"], "retry_budget_exhausted")
+        commit.assert_not_called()
+        download.assert_not_called()
+
+        # force_retry still skips if already_checked, and retries if behind
+        self.args.force_retry = True
+        caught_up = copy.deepcopy(exhausted)
+        caught_up["checked_through"] = {e: "2026-11-02" for e in branch.EXCHANGES}
+        with patch.object(update, "scheduled_decision", return_value=gate), patch.object(branch, "read", return_value=("parent", manifest, caught_up)), patch.object(branch, "commit") as commit, patch.object(update.publish_data, "download_asset") as download:
+            skipped = runner.prepare(self.args)
+        self.assertFalse(skipped["prepared"])
+        self.assertEqual(skipped["reason"], "already_checked")
+        commit.assert_not_called()
+        download.assert_not_called()
+
+        body = b"v5"
+        manifest.update(size=len(body), sha256=hashlib.sha256(body).hexdigest())
+        exhausted["archive_sha256"] = manifest["sha256"]
+        with patch.object(update, "scheduled_decision", return_value=gate), patch.object(branch, "read", return_value=("parent", manifest, exhausted)), patch.object(branch, "commit", return_value="started") as commit, patch.object(update.publish_data, "download_asset", return_value=body):
+            retried = runner.prepare(self.args)
+        self.assertTrue(retried["prepared"])
+        self.assertEqual(commit.call_args.args[3]["last_attempt"]["attempt_number"], 4)
+        self.assertEqual(commit.call_args.args[3]["last_attempt"]["slot"], "2026-11-02:a4")
+
+    def test_handoff_window_continuation_and_budget_enforcement(self):
+        manifest, state = snapshot()
+        body = b"v5 baseline"
+        manifest.update(size=len(body), sha256=hashlib.sha256(body).hexdigest())
+        state["archive_sha256"] = manifest["sha256"]
+        prep_gate = {"should_update": True, "slot": "catchup", "target_through": "2026-11-02", "evaluated_at": "2026-11-02T18:45:00+08:00"}
+        prep_utc = "2026-11-02T10:45:00+00:00"
+        with patch.object(update, "scheduled_decision", return_value=prep_gate), patch.object(update, "utcnow", return_value=prep_utc), patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(branch, "commit", return_value="started"), patch.object(update.publish_data, "download_asset", return_value=body):
+            self.assertTrue(runner.prepare(self.args)["prepared"])
+        session = json.loads((self.work / "session.json").read_text())
+        self.assertEqual(session["deadline"], "2026-11-02T19:15:00+08:00")
+
+        # 2 minutes later on another runner, check_window=True succeeds with no moving-deadline drift
+        cont_gate = {"should_update": True, "slot": "catchup", "target_through": "2026-11-02", "evaluated_at": "2026-11-02T18:47:00+08:00"}
+        cont_utc = datetime.fromisoformat("2026-11-02T10:47:00+00:00")
+        with patch.object(runner, "now", return_value=cont_utc), patch.object(update, "scheduled_decision", return_value=cont_gate), patch.object(branch, "read", return_value=(session["parent"], manifest, session["started"])):
+            loaded = runner.load(self.args, check_window=True)
+        self.assertEqual(loaded["days"], ["2026-11-02"])
+
+        # Tampered deadline > 30m access budget fails
+        tampered = copy.deepcopy(session)
+        tampered["deadline"] = "2026-11-02T19:30:00+08:00"
+        runner.write(self.work / "session.json", tampered)
+        with patch.object(runner, "now", return_value=cont_utc), patch.object(branch, "read", return_value=(session["parent"], manifest, session["started"])):
+            with self.assertRaisesRegex(ValueError, "access budget"):
+                runner.load(self.args, check_window=True)
+
+        # Target beyond current official target fails
+        over_target = copy.deepcopy(session)
+        over_target["days"] = ["2026-11-03"]
+        runner.write(self.work / "session.json", over_target)
+        with patch.object(runner, "now", return_value=cont_utc), patch.object(update, "scheduled_decision", return_value=cont_gate), patch.object(branch, "read", return_value=(session["parent"], manifest, session["started"])):
+            with self.assertRaisesRegex(ValueError, "matching official target"):
+                runner.load(self.args, check_window=True)
 
     def test_orphaned_owned_round_is_failed_without_advancing_checkpoint(self):
         manifest, state = snapshot()

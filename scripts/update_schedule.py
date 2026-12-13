@@ -2,23 +2,26 @@
 """Offline admission for official updates; never import or contact a collector."""
 import argparse
 import json
-from datetime import datetime, time, timedelta
+import re
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 CALENDAR = Path(__file__).resolve().parents[1] / 'config/update-calendar.json'
 CHINA = ZoneInfo('Asia/Shanghai')
+DAILY_SETTLEMENT_CUTOFF = time(18, 30)
+HEALTH_CHECK_CUTOFF = time(20, 10)
+ACCESS_BUDGET_MINUTES = 30
+RETRY_COOLDOWN_MINUTES = 30
+MAX_AUTO_ATTEMPTS_PER_TARGET = 3
+_ISO_DAY_PREFIX = re.compile(r'^\d{4}-\d{2}-\d{2}')
 
 
-def access_deadline(gate):
+def access_deadline(gate, *, budget_minutes=ACCESS_BUDGET_MINUTES):
     if not gate['should_update']:
         raise ValueError('No admitted official access window')
     evaluated = datetime.fromisoformat(gate['evaluated_at']).astimezone(CHINA)
-    return evaluated.replace(
-        hour=20 if gate['slot'] == 'evening' else 8,
-        minute=0 if gate['slot'] == 'evening' else 20,
-        second=0, microsecond=0,
-    ).isoformat()
+    return (evaluated + timedelta(minutes=budget_minutes)).isoformat()
 
 
 def weekday_neighbor(day, direction):
@@ -49,42 +52,97 @@ def trading_day(day, calendar):
     return day.weekday() < 5 and day.isoformat() not in year['closed_weekdays']
 
 
+def attempt_slot(target_through, attempt_number):
+    return f'{target_through}:a{attempt_number}'
+
+
+def _attempt_target(attempt):
+    raw = attempt.get('target_through')
+    if isinstance(raw, str) and _ISO_DAY_PREFIX.fullmatch(raw):
+        return raw
+    slot = str(attempt.get('slot', ''))
+    match = _ISO_DAY_PREFIX.match(slot)
+    return match.group(0) if match else None
+
+
+def _attempt_anchor(attempt):
+    raw = (
+        attempt.get('finished_at') or attempt.get('started_at')
+        if attempt.get('status') == 'failed'
+        else attempt.get('started_at')
+    )
+    if not isinstance(raw, str) or not raw:
+        return None
+    parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def evaluate_attempt_guard(
+    state,
+    target_through,
+    now,
+    *,
+    force_retry=False,
+    cooldown_minutes=RETRY_COOLDOWN_MINUTES,
+    max_auto_attempts=MAX_AUTO_ATTEMPTS_PER_TARGET,
+):
+    attempt = state.get('last_attempt')
+    if not attempt or attempt.get('status') not in ('failed', 'running'):
+        return {'allowed': True, 'attempt_number': 1}
+    same_target = _attempt_target(attempt) == target_through
+    prev_attempts = max(1, int(attempt.get('attempt_number') or 1)) if same_target else 0
+    next_attempt = prev_attempts + 1
+    if force_retry:
+        return {'allowed': True, 'attempt_number': next_attempt}
+    anchor = _attempt_anchor(attempt)
+    if anchor is None:
+        return {
+            'allowed': False,
+            'reason': 'cooldown_active',
+            'retry_after': None,
+            'attempt_number': prev_attempts,
+        }
+    retry_after = anchor + timedelta(minutes=cooldown_minutes)
+    now_utc = china_time(now).astimezone(timezone.utc)
+    if now_utc < retry_after:
+        return {
+            'allowed': False,
+            'reason': 'cooldown_active',
+            'retry_after': retry_after.isoformat(),
+            'cooldown_remaining_seconds': max(1, int((retry_after - now_utc).total_seconds())),
+            'attempt_number': prev_attempts,
+        }
+    if prev_attempts >= max_auto_attempts:
+        return {
+            'allowed': False,
+            'reason': 'retry_budget_exhausted',
+            'attempt_number': prev_attempts,
+            'max_attempts': max_auto_attempts,
+        }
+    return {'allowed': True, 'attempt_number': next_attempt}
+
+
 def decide(now=None, calendar=None):
     now = china_time(now)
-    day = now.date()
-    result = {'should_update': False, 'slot': None, 'evaluated_at': now.isoformat()}
-
-    def skip(reason):
-        return {**result, 'reason': reason}
-
-    if day.weekday() >= 5:
-        return skip('weekend')
-    evening = time(18, 30) <= now.time() < time(20)
-    morning = time(8) <= now.time() < time(8, 20)
-    if not evening and not morning:
-        return skip('outside_access_window')
-
     calendar = load_calendar() if calendar is None else calendar
-    if not trading_day(day, calendar):
-        return skip('exchange_holiday')
-    if evening:
-        # Friday's night session belongs to Monday. A statutory weekday
-        # closure instead means there is no holiday-eve night session.
-        if not trading_day(weekday_neighbor(day, 1), calendar):
-            return skip('no_night_before_holiday')
-        slot = 'evening'
-    else:
-        if trading_day(weekday_neighbor(day, -1), calendar):
-            return skip('ordinary_morning')
-        slot = 'holiday_morning'
-    return {**result, 'should_update': True, 'slot': slot, 'reason': 'session_due'}
+    trading_day(now.date(), calendar)
+    target = collection_target(now, calendar)
+    return {
+        'should_update': True,
+        'slot': 'catchup',
+        'target_through': target,
+        'reason': 'catchup_admitted',
+        'evaluated_at': now.isoformat(),
+    }
 
 
 def collection_target(now, calendar=None):
-    """Last completed trading date; holiday mornings collect the pre-break day."""
+    """Last completed trading date, advancing at 18:30 Asia/Shanghai."""
     now = china_time(now)
     calendar = load_calendar() if calendar is None else calendar
-    day = now.date() if now.time() >= time(18, 30) else now.date() - timedelta(days=1)
+    day = now.date() if now.time() >= DAILY_SETTLEMENT_CUTOFF else now.date() - timedelta(days=1)
     for _ in range(370):
         if trading_day(day, calendar):
             return day.isoformat()
@@ -92,28 +150,19 @@ def collection_target(now, calendar=None):
     raise ValueError('No completed trading day in approved calendar')
 
 
-def latest_completed_slot(now=None):
-    """Expected checkpoint after a slot closes, allowing ten minutes to publish.
-
-    Reuse collection admission, so weekends, holiday eves and ordinary mornings
-    cannot invent a new collection obligation. No network access is involved.
-    """
+def latest_completed_slot(now=None, calendar=None):
+    """Expected checkpoint once a trading day settles and passes the 20:10 watch."""
     now = china_time(now)
-    calendar = load_calendar()
-    for offset in range(370):
-        day = now.date() - timedelta(days=offset)
-        for hour, minute in ((18, 30), (8, 0)):
-            candidate = datetime.combine(day, time(hour, minute), CHINA)
-            # Avoid evaluating future windows (including unknown future years).
-            end = candidate.replace(hour=20, minute=0) if hour == 18 else candidate.replace(minute=20)
-            if end + timedelta(minutes=10) > now:
-                continue
-            gate = decide(candidate, calendar)
-            if gate['should_update']:
-                return {
-                    'slot': f"{day.isoformat()}:{gate['slot']}",
-                    'target_through': collection_target(candidate, calendar),
-                }
+    calendar = load_calendar() if calendar is None else calendar
+    trading_day(now.date(), calendar)
+    day = now.date() if now.time() >= HEALTH_CHECK_CUTOFF else now.date() - timedelta(days=1)
+    for _ in range(370):
+        if trading_day(day, calendar):
+            return {
+                'slot': f'{day.isoformat()}:daily',
+                'target_through': day.isoformat(),
+            }
+        day -= timedelta(days=1)
     raise ValueError('No completed update slot in approved calendar')
 
 
@@ -126,6 +175,8 @@ def main():
     if args.github_output:
         with args.github_output.open('a') as output:
             output.write(f"should_update={str(result['should_update']).lower()}\n")
+            if 'target_through' in result:
+                output.write(f"target_through={result['target_through']}\n")
     print(json.dumps(result))
 
 

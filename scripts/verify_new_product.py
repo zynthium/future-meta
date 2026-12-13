@@ -19,7 +19,7 @@ from new_product_admission import binding, expiry_date, validate
 from new_product_discovery import discover, ROOTS
 import official_access
 from runner_update import write
-from update_schedule import access_deadline, decide
+from update_schedule import ACCESS_BUDGET_MINUTES, access_deadline, decide
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = ROOT / 'config/official-rules.json'
@@ -72,9 +72,15 @@ def prepare(work, smoke):
     name = 'new-product-smoke-' + os.environ['GITHUB_RUN_ID'] if smoke else claim_name(gate)
     if not smoke:
         attempt = baseline[2].get('last_attempt') or {}
-        slot = gate['evaluated_at'][:10] + ':' + gate['slot']
-        if attempt.get('slot') == slot:
-            raise ValueError('Production collection already consumed this slot')
+        target = gate.get('target_through') or gate['evaluated_at'][:10]
+        last_slot = str(attempt.get('slot') or '')
+        if (
+            attempt.get('status') == 'running'
+            or attempt.get('target_through') == target
+            or last_slot.startswith(gate['evaluated_at'][:10] + ':')
+            or last_slot.startswith(target + ':')
+        ):
+            raise ValueError('Production collection already consumed this target')
         ensure_unclaimed(os.environ['GITHUB_REPOSITORY'], name)
     work.mkdir(parents=True, exist_ok=False)
     session = dict(schema=1, identity=identity(), offline_smoke=smoke, deadline=deadline,
@@ -95,8 +101,11 @@ def load(work, smoke, *, check_window=True):
         if deadline.tzinfo is None or datetime.now(timezone.utc) >= deadline:
             raise ValueError('Review access deadline expired')
         if not smoke:
+            evaluated = datetime.fromisoformat(session['gate']['evaluated_at'])
+            if deadline > evaluated + timedelta(minutes=ACCESS_BUDGET_MINUTES, seconds=60):
+                raise ValueError('Review handoff deadline exceeds per-run access budget')
             gate = decide()
-            if (not gate['should_update'] or access_deadline(gate) != session['deadline']
+            if (not gate['should_update']
                     or claim_name(gate) != claim_name(session['gate'])):
                 raise ValueError('Review continuation has no matching official window')
     if list(branch.read(os.environ['GITHUB_REPOSITORY'])) != session['baseline']:

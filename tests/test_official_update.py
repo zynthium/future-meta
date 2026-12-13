@@ -43,23 +43,95 @@ class OfficialUpdateTests(unittest.TestCase):
             self.assertEqual(result["reason"], "weekend")
             read.assert_not_called()
 
-    def test_duplicate_slot_does_not_collect_or_write_state(self):
+    def test_cooldown_and_retry_budget_block_until_cooled_or_forced(self):
         manifest, state = snapshot()
-        state = branch.begin_attempt(
-            state, "2026-11-02:evening", "2026-11-02T10:45:00Z", "url", "1"
-        )
-        args = type("Args", (), {"republish_current": False, "repo": "repo"})()
         gate = {
             "should_update": True,
-            "slot": "evening",
-            "evaluated_at": "2026-11-02T18:45:00+08:00",
+            "slot": "catchup",
+            "target_through": "2026-11-02",
+            "evaluated_at": "2026-11-02T18:55:00+08:00",
         }
+        recent = branch.begin_attempt(
+            state,
+            "2026-11-02:a1",
+            "2026-11-02T10:45:00Z",
+            "url",
+            "1",
+            target_through="2026-11-02",
+            attempt_number=1,
+        )
+        args = type("Args", (), {"republish_current": False, "repo": "repo", "force_retry": False})()
         with (
             patch.object(update, "scheduled_decision", return_value=gate),
-            patch.object(branch, "read", return_value=("parent", manifest, state)),
+            patch.object(branch, "read", return_value=("parent", manifest, recent)),
             patch.object(branch, "commit") as commit,
         ):
-            self.assertEqual(update.update(args)["reason"], "slot_already_attempted")
+            self.assertEqual(update.update(args)["reason"], "cooldown_active")
+            commit.assert_not_called()
+
+        exhausted = branch.begin_attempt(
+            state,
+            "2026-11-02:a3",
+            "2026-11-02T09:00:00Z",
+            "url",
+            "3",
+            target_through="2026-11-02",
+            attempt_number=3,
+        )
+        exhausted = branch.finish_attempt(
+            exhausted, "failed", "2026-11-02T09:05:00Z", error="boom"
+        )
+        with (
+            patch.object(update, "scheduled_decision", return_value=gate),
+            patch.object(branch, "read", return_value=("parent", manifest, exhausted)),
+            patch.object(branch, "commit") as commit,
+        ):
+            self.assertEqual(update.update(args)["reason"], "retry_budget_exhausted")
+            commit.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as temp:
+            forced_args = type(
+                "Args",
+                (),
+                {
+                    "republish_current": False,
+                    "repo": "repo",
+                    "force_retry": True,
+                    "work_dir": Path(temp) / "work",
+                    "rules": Path("config/official-rules.json"),
+                },
+            )()
+            commits = []
+
+            def record_commit(repo, parent, doc, checkpoint, message):
+                commits.append(copy.deepcopy(checkpoint))
+                return "started"
+
+            with (
+                patch.object(update, "scheduled_decision", return_value=gate),
+                patch.object(branch, "read", return_value=("parent", manifest, exhausted)),
+                patch.object(branch, "commit", side_effect=record_commit),
+                patch.object(
+                    update,
+                    "restore_archive",
+                    side_effect=RuntimeError("source unavailable"),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "source unavailable"):
+                    update.update(forced_args)
+            self.assertEqual(commits[0]["last_attempt"]["attempt_number"], 4)
+            self.assertEqual(commits[0]["last_attempt"]["slot"], "2026-11-02:a4")
+
+        # Caught-up state skips as already_checked even when force_retry=True
+        caught_up = copy.deepcopy(exhausted)
+        caught_up["checked_through"] = {e: "2026-11-02" for e in branch.EXCHANGES}
+        args.force_retry = True
+        with (
+            patch.object(update, "scheduled_decision", return_value=gate),
+            patch.object(branch, "read", return_value=("parent", manifest, caught_up)),
+            patch.object(branch, "commit") as commit,
+        ):
+            self.assertEqual(update.update(args)["reason"], "already_checked")
             commit.assert_not_called()
 
     def test_source_failure_keeps_old_success_checkpoint_and_records_failed_attempt(
@@ -68,7 +140,8 @@ class OfficialUpdateTests(unittest.TestCase):
         manifest, state = snapshot()
         gate = {
             "should_update": True,
-            "slot": "evening",
+            "slot": "catchup",
+            "target_through": "2026-11-02",
             "evaluated_at": "2026-11-02T18:45:00+08:00",
         }
         with tempfile.TemporaryDirectory() as temp:

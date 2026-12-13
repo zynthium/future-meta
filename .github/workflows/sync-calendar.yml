@@ -44,7 +44,7 @@ jobs:
             args+=(--year "$TARGET_YEAR")
           fi
           python scripts/sync_update_calendar.py "${args[@]}"
-      - name: Sync verified exchange holiday calendar inside official window
+      - name: Sync verified exchange holiday calendar with bounded deadline
         id: sync
         if: steps.check.outputs.needed == 'true'
         env:

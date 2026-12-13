@@ -14,7 +14,13 @@ from datetime import datetime, timedelta, timezone
 import data_branch as branch
 import publish_data
 import update_official as update
-from update_schedule import access_deadline
+from update_schedule import (
+    ACCESS_BUDGET_MINUTES,
+    access_deadline,
+    attempt_slot,
+    collection_target,
+    evaluate_attempt_guard,
+)
 
 
 def now():
@@ -77,25 +83,41 @@ def prepare(args):
         slot = "offline-smoke:" + os.environ["GITHUB_RUN_ID"]
         days = [prior]
         deadline = (moment + timedelta(minutes=25)).isoformat()
+        attempt_number = None
     else:
         from incremental_inputs import trading_dates
 
         moment = datetime.fromisoformat(gate["evaluated_at"])
-        slot = f"{moment.date().isoformat()}:{gate['slot']}"
-        if (state.get("last_attempt") or {}).get("slot") == slot:
-            return emit({"prepared": False, "reason": "slot_already_attempted"})
+        target = gate.get("target_through") or collection_target(moment)
         start = (datetime.fromisoformat(prior).date() + timedelta(days=1)).isoformat()
-        days = trading_dates(start, update.completed_china_date(moment).isoformat())
+        days = trading_dates(start, target)
         if not days:
             return emit({"prepared": False, "reason": "already_checked"})
+        guard = evaluate_attempt_guard(
+            state,
+            days[-1],
+            moment,
+            force_retry=bool(getattr(args, "force_retry", False)),
+        )
+        if not guard["allowed"]:
+            return emit({"prepared": False, "reason": guard["reason"]})
+        attempt_number = guard["attempt_number"]
+        slot = attempt_slot(days[-1], attempt_number)
         deadline = access_deadline(gate)
     from collection_transport import preferred_runners
 
     primary, backup = ("ubuntu-latest", "macos-15-intel") if smoke else preferred_runners(state.get("transport_health"))
     args.work_dir.mkdir(parents=True, exist_ok=False)
     run_id = os.environ["GITHUB_RUN_ID"]
-    started = branch.begin_attempt(state, slot, update.utcnow(),
-                                   f"https://github.com/{args.repo}/actions/runs/{run_id}", run_id)
+    started = branch.begin_attempt(
+        state,
+        slot,
+        update.utcnow(),
+        f"https://github.com/{args.repo}/actions/runs/{run_id}",
+        run_id,
+        target_through=None if smoke else days[-1],
+        attempt_number=attempt_number,
+    )
     started["last_attempt"].update(
         workflow_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "1"),
         source_commit=os.environ["GITHUB_SHA"],
@@ -147,9 +169,16 @@ def load(args, check_window=False):
         if deadline.tzinfo is None or now() >= deadline:
             raise ValueError("Official access window closed before runner continuation")
         if not session["offline_smoke"]:
+            started_at = datetime.fromisoformat(
+                session["started"]["last_attempt"]["started_at"].replace("Z", "+00:00")
+            )
+            if deadline > started_at + timedelta(minutes=ACCESS_BUDGET_MINUTES, seconds=60):
+                raise ValueError("Runner handoff deadline exceeds per-run access budget")
             gate = update.scheduled_decision()
-            if not gate["should_update"] or access_deadline(gate) != session["deadline"]:
-                raise ValueError("Runner continuation has no matching official calendar window")
+            evaluated = datetime.fromisoformat(gate["evaluated_at"])
+            target = gate.get("target_through") or collection_target(evaluated)
+            if not gate["should_update"] or session["days"][-1] > target:
+                raise ValueError("Runner continuation has no matching official target window")
     return session
 
 

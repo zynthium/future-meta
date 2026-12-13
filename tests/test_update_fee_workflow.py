@@ -29,6 +29,8 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
         for expected in (
             'cron: "17 12 * * 1-5"',
             "health_only:",
+            "force_retry:",
+            "--force-retry",
             "needs: admission",
             "scripts/update_admission.py",
             '--github-output "$GITHUB_OUTPUT"',
@@ -41,6 +43,8 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
         self.assertIn(
             "needs.admission.outputs.prepared == 'true'", self.workflow
         )
+        self.assertIn("force_retry:", self.workflow)
+        self.assertEqual(self.workflow.count("--force-retry"), 2)
         self.assertNotIn("cloudflare", self.workflow.lower())
 
     def test_update_does_not_repeat_ci_and_postcheck_requires_explicit_target(self):

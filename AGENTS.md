@@ -65,18 +65,20 @@
 
 ## 交易所访问
 
-- 定时调度仅工作日：主要由 Cloudflare Worker 准点触发 `workflow_dispatch`（18:50、19:25 为夜盘前采集候选，08:05 仅法定休市后首个早晨准入，20:17 为只读健康检查）；GitHub Actions 仅保留 20:17 只读健康检查 `schedule` 作为兜底，即使延迟进窗口也不采集。
-- 离线门禁跳过周末、普通早晨、调休工作周末、休市和节前无夜盘；程序在运行时再次检查。
-- 只在 18:30–20:00、08:00–08:20 内开始官方请求。同一时段最多一轮，重复触发跳过。
-- 轻量 admission 先读 GitHub 检查点并验证匹配执行代码的完整 CI，再准备采集环境；无缺失提前跳过，失败/中断同一时段仍缺数据则报错、不重采。更新后必须达到准入目标；窗口结束十分钟后健康检查按合法时段判断漏更。GitHub cron 可能延迟或丢弃，不能承诺准点。
+- 定时调度保持克制且仅工作日触发：主要由 Cloudflare Worker 准点触发 `workflow_dispatch`（`18:50` 为盘后主采集、`19:25` 为晚间自动兜底、`08:05` 为工作日早晨幂等兜底补采、`20:17` 为只读健康检查）；GitHub Actions 仅保留 `20:17` 只读健康检查 `schedule` 兜底，即使延迟也不会采集。
+- 定时触发与准入时刻解耦：不再限制仅两个窄时段才能开始官方请求，而是按北京时间 `18:30` 作为当日结算定稿切日线（`18:30` 前目标截断到前一个已完成交易日，`18:30` 起推进到当日若为交易日），先验明 `config/update-calendar.json` 覆盖当前年份（缺少年份立刻停止，不能把生命周期假期假设当成采集日历）。
+- 五层防重与限流护栏：
+  1. 轻量 `admission` 先纯离线计算 `target_through` 并读取 GitHub `update-state.json`；若 `checked_through >= target_through`，直接返回 `already_checked`（零官网请求、零 CI 检查、不装 Chrome/Rust），即使传 `force_retry=true` 也跳过；
+  2. 工作流级全局串行锁（`cancel-in-progress: false`）；
+  3. 同一未完成目标发生 `failed` 或异常残留 `running` 后强制进入 30 分钟冷却期（`cooldown_active`），且同一目标自动重试上限为 3 次（`retry_budget_exhausted`，更换到下一交易日目标时自动重置计数）；仅手工排障可显式传入 `force_retry=true` 绕过冷却与次数上限；
+  4. 仍须校验匹配当前执行代码的完整 `verified_ci`，且更新结束后由 `verify` job 二次核验六所均已达到 `target_through`；`health_only` 按交易日 `20:10`（含节前最后交易日）判断漏更；
+  5. 单轮设置 `now + 30 分钟` 硬截止（`FUTURE_META_ACCESS_DEADLINE`），每次 HTTP 重定向和浏览器网络请求均复核剩余预算。
 - 生产以一次 workflow 为一轮：主 runner 的 `requests`、`curl_cffi` 各一次，失败后在另一 GitHub 托管 runner 用剩余 Chrome 尝试；同一方法、URL、表单/JSON 日期跨 runner 共最多三次。未访问文件在备用机仍共用三次预算，不重新计数。默认 Ubuntu 主、`macos-15-intel` 备，积累足够实际成功率/耗时后择优，不额外请求官网探测；不能指定或保证更换公网 IP。本地历史 CLI 保留原有重试行为。
-- 本轮已成功原件及发出前持久化的请求账本通过临时 handoff 接续，绑定 run ID、run attempt、源码/规则 SHA、业务基线及截止时间，禁止跨轮复用。临时 artifact 结束即删，硬中断最多留一天；不写入 `data` 分支、Release 或后续 bootstrap。长期仅保留有界 `transport_health` 汇总。
+- 本轮已成功原件及发出前持久化的请求账本通过临时 handoff 接续，绑定 run ID、run attempt、源码/规则 SHA、业务基线及截止时间，禁止跨轮复用（继续校验 `deadline <= started_at + 31m` 与 `days[-1] <= target_through`）。临时 artifact 结束即删，硬中断最多留一天；不写入 `data` 分支、Release 或后续 bootstrap。长期仅保留有界 `transport_health` 汇总。
 - 生产 Chrome 回退仅在本地履行的同源空白文档执行受限 fetch，禁用 Service Worker；只允许一次目标 GET/POST，阻止跳转、favicon 和其他源站资源。源站响应只读字节，不作为页面执行，可处理 CSV 下载附件。本地历史 CLI 的静态导航路径仍禁用 JavaScript。大商所交互页面正常加载所需资源。
-- 大商所主 runner 最多初始化一次，备用接续剩余会话，全轮最多两个会话；导航单阶段上限 30 秒并受剩余窗口约束。初始化成功后复用会话，API 网络/HTTP 失败可在备用机接续未完成日期；反爬正文、日期或字段校验错误硬失败，不重采成功日期。
-- 每次 HTTP 重定向和浏览器网络请求复核截止；不得通过手动日更绕过窗口。
-- 当前准入日历只涵盖 2026，缺少年份停止；生命周期假设不能当成采集日历。
+- 大商所主 runner 最多初始化一次，备用接续剩余会话，全轮最多两个会话；导航单阶段上限 30 秒并受剩余 `FUTURE_META_ACCESS_DEADLINE` 约束。初始化成功后复用会话，API 网络/HTTP 失败可在备用机接续未完成日期；反爬正文、日期或字段校验错误硬失败，不重采成功日期。
 - 实际采集包含多份官方文件和浏览器资源，不能把一轮更新说成一个 HTTP 请求。
-- 日更不检查全量规则文档/规格目录；未知品种按需官方接入复用同一请求窗口、RawStore 和跨 runner 预算，后续轮次复用小规则；非首批新合约须有明确官方上市日期，不以首次观测日推算。中金所日度参数目录及基准快照校验仍必需。独立手动规则审阅同样遵循日历和窗口门禁。
+- 日更不检查全量规则文档/规格目录；未知品种按需官方接入复用同一每轮截止、RawStore 和跨 runner 预算，后续轮次复用小规则；非首批新合约须有明确官方上市日期，不以首次观测日推算。中金所日度参数目录及基准快照校验仍必需。独立手动规则审阅同样校验批准日历覆盖与单轮 30 分钟截止控制。
 
 ## 常用检查
 
@@ -132,7 +134,7 @@ gh run watch <run-id> --exit-status
 
 此模式下载并验证现有 archive 与公开索引，并写入内容不变的 Git 提交实测发布权限；不启动采集器、不重新生成 archive、不推进交易所检查点。源码检查不等于生产成功，必须观察 Actions 完成并读回固定入口。
 
-纯文档、技能同步和普通 SDK 改动使用普通 CI 或 SDK 标签工作流，不触发生产日更/`republish_current` 来代替验证。修改工作流但尚未提交执行时，如实报告本地验证，不能冒称已完成线上验证。
+纯文档、技能同步和普通 SDK 改动使用普通 CI 或 SDK 标签工作流，不触发生产日更/`republish_current` 来代替验证。修改工作流但尚未提交执行时，如实报告本地验证，不能冒称已完成线上验证；未实际运行成功一轮六所官方采集前，也不得宣称已验证官方采集。
 
 GitHub raw 存在 CDN 延迟，固定 URL 读回采用有界退避等待，最多累计等待 305 秒、单次不超过 60 秒。先验证附件，再原子切换索引/检查点；固定 URL 读回通过后才清理记录为已退役的受管数据版本。保留当前、上一版及未完成发布的上传，不触碰 SDK Release。不能按创建时间猜上一版。
 
@@ -145,4 +147,4 @@ GitHub raw 存在 CDN 延迟，固定 URL 读回采用有界退避等待，最�
 - `config/official-rules.json` 是经审阅的小配置，允许随规则更新提交；大 archive 和原件不进入源码分支。
 - 只 stage 当前任务文件，保留无关脏工作；使用简洁 conventional commit。
 - 不提交 token、Cookie、代理凭据或密钥。数据发布只使用内置 `GITHUB_TOKEN` 的 `contents: write`；SDK 发布通过 GitHub Secrets/Variables 中的 `CARGO_REGISTRY_TOKEN` 与 `PYPI_API_TOKEN` 发布到 crates.io 与 PyPI，checkout 不持久化凭据。
-- 已执行 SDK/数据发布或线上数据发布验证的最终报告包含实际验证命令和对应 Actions run URL；仅本地改动不要求制造线上运行。没有合法窗口的真实采集不能冒称已验证。
+- 已执行 SDK/数据发布或线上数据发布验证的最终报告包含实际验证命令和对应 Actions run URL；仅本地改动不要求制造线上运行。未经过授权实际跑完的官方采集，不得冒称已验证。

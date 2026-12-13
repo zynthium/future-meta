@@ -295,11 +295,15 @@ def commit(repository, parent, manifest, state, message):
     return sha
 
 
-def begin_attempt(state, slot, started_at, run_url, run_id):
+def begin_attempt(state, slot, started_at, run_url, run_id, *, target_through=None, attempt_number=None):
     if state.get("last_attempt", {}) and state["last_attempt"]["slot"] == slot:
         raise ValueError("Update slot already attempted")
+    if target_through is not None:
+        date.fromisoformat(target_through)
+    if attempt_number is not None and (type(attempt_number) is not int or attempt_number < 1):
+        raise ValueError("Invalid attempt number")
     updated = copy.deepcopy(state)
-    updated["last_attempt"] = {
+    attempt = {
         "slot": slot,
         "started_at": started_at,
         "finished_at": None,
@@ -307,6 +311,11 @@ def begin_attempt(state, slot, started_at, run_url, run_id):
         "run_url": run_url,
         "run_id": str(run_id),
     }
+    if target_through is not None:
+        attempt["target_through"] = target_through
+    if attempt_number is not None:
+        attempt["attempt_number"] = attempt_number
+    updated["last_attempt"] = attempt
     return updated
 
 

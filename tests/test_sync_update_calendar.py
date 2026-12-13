@@ -224,7 +224,7 @@ class SyncUpdateCalendarTests(unittest.TestCase):
             self.assertEqual(result["year"], 2027)
             self.assertEqual(result["closed_weekdays"], EXPECTED_2027_CLOSED)
             self.assertEqual(len(seen_deadlines), 13)
-            self.assertEqual(set(seen_deadlines), {"2026-12-17T20:00:00+08:00"})
+            self.assertEqual(set(seen_deadlines), {"2026-12-17T19:10:00+08:00"})
             self.assertIsNone(os.environ.get("FUTURE_META_ACCESS_DEADLINE"))
 
             updated = json.loads(cal_path.read_text(encoding="utf-8"))
@@ -279,6 +279,11 @@ class SyncUpdateCalendarTests(unittest.TestCase):
 
     def test_access_window_deadline_and_rollover_edge_cases(self):
         cal_path = ROOT / "config/update-calendar.json"
+        seen_deadlines = []
+
+        def fake_404(method, url, **kwargs):
+            seen_deadlines.append(os.environ.get("FUTURE_META_ACCESS_DEADLINE"))
+            return _fake_response(404, b"", "text/html")
 
         with patch("official_access.request", side_effect=AssertionError("no network")):
             check_res, check_code = sync_cal.sync_calendar(
@@ -286,20 +291,19 @@ class SyncUpdateCalendarTests(unittest.TestCase):
             )
             self.assertEqual((check_code, check_res["status"], check_res["needed"]), (0, "needed", True))
 
+        with patch("official_access.request", side_effect=fake_404):
             weekend_res, weekend_code = sync_cal.sync_calendar(
                 cal_path, now=datetime(2026, 12, 13, 18, 40, tzinfo=CHINA)
             )
-            self.assertEqual((weekend_code, weekend_res["status"]), (0, "skipped"))
+            self.assertEqual((weekend_code, weekend_res["status"]), (0, "not_yet_published"))
+            self.assertEqual(seen_deadlines[-1], "2026-12-13T19:10:00+08:00")
 
             past_outside_res, past_outside_code = sync_cal.sync_calendar(
                 cal_path, now=datetime(2026, 12, 26, 18, 40, tzinfo=CHINA)
             )
             self.assertEqual((past_outside_code, past_outside_res["status"]), (1, "missing_past_deadline"))
+            self.assertEqual(seen_deadlines[-1], "2026-12-26T19:10:00+08:00")
 
-        with patch(
-            "official_access.request",
-            return_value=_fake_response(404, b"", "text/html"),
-        ):
             before_dl, code_before = sync_cal.sync_calendar(
                 cal_path, now=datetime(2026, 12, 21, 18, 40, tzinfo=CHINA)
             )

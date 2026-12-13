@@ -13,7 +13,13 @@ from zoneinfo import ZoneInfo
 
 import data_branch as branch
 import publish_data
-from update_schedule import access_deadline, decide as scheduled_decision
+from update_schedule import (
+    access_deadline,
+    attempt_slot,
+    collection_target,
+    decide as scheduled_decision,
+    evaluate_attempt_guard,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,9 +96,6 @@ def update(args):
             "commit": parent,
         }
     evaluated = datetime.fromisoformat(gate["evaluated_at"])
-    slot = f"{evaluated.date().isoformat()}:{gate['slot']}"
-    if old_state.get("last_attempt") and old_state["last_attempt"]["slot"] == slot:
-        return {"publish": False, "reason": "slot_already_attempted"}
     from incremental_inputs import (
         closed_weekdays_for_range,
         collect_interval,
@@ -101,16 +104,34 @@ def update(args):
 
     prior = next(iter(old_state["checked_through"].values()))
     start = (datetime.fromisoformat(prior).date() + timedelta(days=1)).isoformat()
-    days = trading_dates(start, completed_china_date(evaluated).isoformat())
+    target = gate.get("target_through") or collection_target(evaluated)
+    days = trading_dates(start, target)
     if not days:
         return {"publish": False, "reason": "already_checked"}
+    guard = evaluate_attempt_guard(
+        old_state,
+        days[-1],
+        evaluated,
+        force_retry=bool(getattr(args, "force_retry", False)),
+    )
+    if not guard["allowed"]:
+        return {"publish": False, "reason": guard["reason"]}
+    slot = attempt_slot(days[-1], guard["attempt_number"])
     run_id = os.environ.get("GITHUB_RUN_ID", "local-" + utcnow())
     run_url = (
         f"https://github.com/{args.repo}/actions/runs/{run_id}"
         if "GITHUB_RUN_ID" in os.environ
         else None
     )
-    started = branch.begin_attempt(old_state, slot, utcnow(), run_url, run_id)
+    started = branch.begin_attempt(
+        old_state,
+        slot,
+        utcnow(),
+        run_url,
+        run_id,
+        target_through=days[-1],
+        attempt_number=guard["attempt_number"],
+    )
     parent = branch.commit(
         args.repo, parent, manifest, started, "data: begin official check"
     )
@@ -230,6 +251,7 @@ def main():
     parser.add_argument("--phase", choices=("prepare", "check", "primary", "backup", "finalize"))
     parser.add_argument("--runner", choices=("ubuntu-latest", "macos-15-intel"))
     parser.add_argument("--offline-smoke", action="store_true", help="Test runner handoff with blocked official transports")
+    parser.add_argument("--force-retry", action="store_true", help="Bypass post-failure cooldown when missing days remain")
     args = parser.parse_args()
     if args.offline_smoke and (not args.phase or args.republish_current):
         parser.error("offline smoke requires a runner phase and cannot republish current data")

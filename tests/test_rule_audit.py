@@ -51,7 +51,7 @@ class RuleAuditTests(unittest.TestCase):
             def documents(*_unused):
                 self.assertEqual(
                     os.environ["FUTURE_META_ACCESS_DEADLINE"],
-                    "2026-11-02T20:00:00+08:00",
+                    "2026-11-02T19:15:00+08:00",
                 )
                 # A second invocation while the first is still running must
                 # lose the same atomic slot claim before any official request.

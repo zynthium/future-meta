@@ -16,6 +16,10 @@ on:
         description: Run read-only checkpoint health check without collecting
         type: boolean
         default: false
+      force_retry:
+        description: Bypass post-failure cooldown and auto retry cap only when completed trading days remain unchecked (still skips if already_checked)
+        type: boolean
+        default: false
       stage_schema5_candidate:
         description: Stage an isolated immutable Schema 5 candidate Release from locked Schema 4 baseline without mutating the data branch
         type: boolean
@@ -73,6 +77,7 @@ jobs:
           REPUBLISH_CURRENT: ${{ inputs.republish_current && 'true' || 'false' }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
           HEALTH_ONLY: ${{ (github.event.schedule == '17 12 * * 1-5' || inputs.health_only) && 'true' || 'false' }}
+          FORCE_RETRY: ${{ inputs.force_retry && 'true' || 'false' }}
           STAGE_SCHEMA5_CANDIDATE: ${{ inputs.stage_schema5_candidate && 'true' || 'false' }}
           MIGRATE_SCHEMA5: ${{ inputs.migrate_schema5 && 'true' || 'false' }}
           EXPECTED_DATA_COMMIT: ${{ inputs.expected_data_commit }}
@@ -86,6 +91,7 @@ jobs:
           if [[ "$REPUBLISH_CURRENT" == true ]]; then args+=(--republish-current); fi
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
           if [[ "$HEALTH_ONLY" == true ]]; then args+=(--health-only); fi
+          if [[ "$FORCE_RETRY" == true ]]; then args+=(--force-retry); fi
           if [[ "$STAGE_SCHEMA5_CANDIDATE" == true ]]; then args+=(--stage-schema5-candidate); fi
           if [[ "$MIGRATE_SCHEMA5" == true ]]; then args+=(--migrate-schema5); fi
           if [[ -n "$EXPECTED_DATA_COMMIT" ]]; then args+=(--expected-data-commit "$EXPECTED_DATA_COMMIT"); fi
@@ -100,11 +106,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
+          FORCE_RETRY: ${{ inputs.force_retry && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python -m pip install requests
           args=()
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          if [[ "$FORCE_RETRY" == true ]]; then args+=(--force-retry); fi
           python scripts/update_official.py --phase prepare --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"}
       - name: Initial handoff for this workflow attempt only
         if: always() && steps.prepare.outputs.prepared == 'true'

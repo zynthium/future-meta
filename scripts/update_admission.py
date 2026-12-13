@@ -83,51 +83,91 @@ def verify_through(repository, target):
     }
 
 
-def assess(repository, now=None, health_only=False):
+def assess(repository, now=None, health_only=False, force_retry=False):
     now = schedule.china_time(now)
-    gate = schedule.decide(now)
     mode = "health_only" if health_only else "normal"
-    result = {**gate, "should_update": False, "ok": True, "mode": mode}
-    # Weekends do not even read GitHub state or require calendar coverage.
-    if gate["reason"] == "weekend":
+    if health_only:
+        expected = schedule.latest_completed_slot(now)
+        commit, _, state = branch.read(repository)
+        checked = checkpoint(state)
+        result = {
+            "should_update": False,
+            "ok": checked >= expected["target_through"],
+            "mode": mode,
+            "evaluated_at": now.isoformat(),
+            "checked_through": checked,
+            "data_commit": commit,
+            **expected,
+        }
+        if not result["ok"]:
+            result.update(
+                reason="missed_update",
+                last_attempt=state.get("last_attempt"),
+            )
+        else:
+            result["reason"] = "checkpoint_verified"
         return result
+
+    gate = schedule.decide(now)
     commit, _, state = branch.read(repository)
     checked = checkpoint(state)
-    result.update(checked_through=checked, data_commit=commit)
-    if gate["should_update"] and not health_only:
-        target = schedule.collection_target(now)
-        slot = f"{now.date().isoformat()}:{gate['slot']}"
-        result.update(target_through=target, slot=slot)
-        if checked >= target:
-            return {**result, "reason": "already_checked"}
-        attempt = state.get("last_attempt")
-        if attempt and attempt["slot"] == slot:
+    result = {
+        **gate,
+        "should_update": False,
+        "ok": True,
+        "mode": mode,
+        "checked_through": checked,
+        "data_commit": commit,
+    }
+    if not gate["should_update"]:
+        expected = schedule.latest_completed_slot(now)
+        result.update(expected)
+        if checked < expected["target_through"]:
             return {
                 **result,
                 "ok": False,
-                "reason": "slot_already_attempted",
-                "last_attempt": attempt,
+                "reason": "missed_update",
+                "last_attempt": state.get("last_attempt"),
             }
-        ci_url = verified_ci(repository)
-        if not ci_url:
-            return {**result, "ok": False, "reason": "ci_not_verified"}
-        return {
-            **result,
-            "should_update": True,
-            "reason": "session_due",
-            "ci_url": ci_url,
-        }
+        return {**result, "reason": "checkpoint_verified"}
 
-    expected = schedule.latest_completed_slot(now)
-    result.update(expected)
-    if checked < expected["target_through"]:
-        return {
+    target = gate.get("target_through") or schedule.collection_target(now)
+    result["target_through"] = target
+    if checked >= target:
+        return {**result, "reason": "already_checked"}
+
+    guard = schedule.evaluate_attempt_guard(
+        state, target, now, force_retry=force_retry
+    )
+    if not guard["allowed"]:
+        blocked = {
             **result,
             "ok": False,
-            "reason": "missed_update",
+            "reason": guard["reason"],
             "last_attempt": state.get("last_attempt"),
         }
-    return {**result, "reason": "checkpoint_verified"}
+        for key in (
+            "retry_after",
+            "cooldown_remaining_seconds",
+            "attempt_number",
+            "max_attempts",
+        ):
+            if key in guard and guard[key] is not None:
+                blocked[key] = guard[key]
+        return blocked
+
+    ci_url = verified_ci(repository)
+    if not ci_url:
+        return {**result, "ok": False, "reason": "ci_not_verified"}
+    return {
+        **result,
+        "should_update": True,
+        "slot": schedule.attempt_slot(target, guard["attempt_number"]),
+        "attempt_number": guard["attempt_number"],
+        "force_retry": bool(force_retry),
+        "reason": "catchup_admitted",
+        "ci_url": ci_url,
+    }
 
 
 def _assess_migration(
@@ -251,6 +291,7 @@ def resolve_mode(
     health_only=False,
     stage_schema5_candidate=False,
     migrate_schema5=False,
+    force_retry=False,
     expected_data_commit="",
     expected_v4_sha256="",
     candidate_release_tag="",
@@ -291,6 +332,13 @@ def resolve_mode(
             "mode": mode,
             "reason": "unexpected_migration_inputs",
         }
+    if mode != "normal" and force_retry:
+        return {
+            "should_update": False,
+            "ok": False,
+            "mode": mode,
+            "reason": "unexpected_force_retry",
+        }
     if mode == "offline_smoke":
         return {
             "should_update": True,
@@ -317,7 +365,12 @@ def resolve_mode(
             candidate_v5_sha256=candidate_v5_sha256 or "",
             sdk_version=sdk_version or "",
         )
-    return assess(repository, now=now, health_only=(mode == "health_only"))
+    return assess(
+        repository,
+        now=now,
+        health_only=(mode == "health_only"),
+        force_retry=bool(force_retry),
+    )
 
 
 def emit(result, github_output=None):
@@ -355,6 +408,7 @@ def main():
     parser.add_argument("--health-only", action="store_true")
     parser.add_argument("--stage-schema5-candidate", action="store_true")
     parser.add_argument("--migrate-schema5", action="store_true")
+    parser.add_argument("--force-retry", action="store_true")
     parser.add_argument("--expected-data-commit", default="")
     parser.add_argument("--expected-v4-sha256", default="")
     parser.add_argument("--candidate-release-tag", default="")
@@ -372,6 +426,7 @@ def main():
             health_only=args.health_only,
             stage_schema5_candidate=args.stage_schema5_candidate,
             migrate_schema5=args.migrate_schema5,
+            force_retry=args.force_retry,
             expected_data_commit=args.expected_data_commit,
             expected_v4_sha256=args.expected_v4_sha256,
             candidate_release_tag=args.candidate_release_tag,

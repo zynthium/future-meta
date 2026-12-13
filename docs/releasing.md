@@ -84,6 +84,6 @@ gh release view v0.10.0
 
 `republish_current=true` 会验证线上 archive，并在数据分支写内容不变的 commit 来测试发布权限。仅在数据分发链路、发布权限或线上索引流程发生实际变化且已有相应授权时，或用户明确要求线上发布验证时使用。
 
-纯文档、技能同步或普通 SDK 改动使用普通 CI/SDK 工作流，不为了获得 Actions URL 而运行生产日更或 `republish_current`。没有合法访问窗口时只做离线检查或获授权的无采集验证，不能宣称真实官方采集成功。
+纯文档、技能同步或普通 SDK 改动使用普通 CI/SDK 工作流，不为了获得 Actions URL 而运行生产日更或 `republish_current`。在未获授权执行真实官方采集时，只做离线检查或无采集验证，不能宣称真实官方采集成功。
 
 参考：[Semantic Versioning](https://semver.org/lang/zh-CN/)、[Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。

@@ -40,8 +40,8 @@ let meta = future_meta::load(config)?;
 
 工作流 `.github/workflows/update-fee-data.yml` 使用内置 `GITHUB_TOKEN` 的 `contents: write`；checkout 不持久化凭据。生产 workflow 全程串行，旧任务不取消。
 
-1. 纯离线日历准入（`update_admission.py`）；严格校验 `{normal, republish_current, offline_smoke, health_only, stage_schema5_candidate, migrate_schema5}` 1-of-6 互斥。周末正常模式跳过且不读取 GitHub 状态；准入通过后准备阶段才提交一次 `running`；所有 runner 使用同一轮身份。
-2. 普通 `data_branch.read` 只接受 Schema 5 `manifest` 与 `schema = 2` `update-state.json`（先于写 `last_attempt` 失败阻断）。无缺失交易日时提前跳过；同一时段已失败或中断且仍缺数据时直接报错，不重试采集。只有需要采集且执行代码已通过完整 CI 时才安装 Chrome、准备 Rust 并启动更新。
+1. 离线日历目标计算与准入校验（`update_admission.py`）：严格校验 `{normal, republish_current, offline_smoke, health_only, stage_schema5_candidate, migrate_schema5}` 1-of-6 互斥，且禁止在非 `normal` 模式传入 `force_retry`；先按 `config/update-calendar.json` 校验当前年份覆盖，并以北京时间 `18:30` 为切日线计算 `target_through`（`18:30` 前仅到前一个已完成交易日，`18:30` 起包含当日若为交易日）。准备阶段通过后才提交一次 `running`（`slot` 形如 `YYYY-MM-DD:aN`）；所有 runner 使用同一轮身份。
+2. 普通 `data_branch.read` 只接受 Schema 5 `manifest` 与 `schema = 2` `update-state.json`（先于写 `last_attempt` 失败阻断）。若 `checked_through >= target_through`，直接返回 `already_checked`（零官网请求、即使传 `force_retry=true` 也跳过）；若同一/最近未完成尝试处于 `failed` / `running`，默认强制 30 分钟冷却（`cooldown_active`）且同目标自动重试最多 3 次（`retry_budget_exhausted`），仅手动排障可传入 `force_retry=true` 绕过；通过后才校验匹配执行代码的完整 `verified_ci`，随后安装 Chrome、准备 Rust 并启动更新。
 3. 下载并验证上一版 Schema 5 客户端 archive，以实际历史统计选择主、备用 GitHub 托管 runner（默认 Ubuntu 主、`macos-15-intel` 备）。备用只在主机传输失败或确定尚未开始采集的环境准备失败后启动；无法恢复预算的硬中断直接失败。
 4. 主机串行获取六所参数及日期匹配的 CBI，普通请求尝试 `requests` 和 `curl_cffi`；传输失败时把本轮原件缓存及已消费预算交接给备用机，剩余尝试由 Chrome 完成。
 5. `incremental_inputs.py` 按 `(symbol, listing_date)` 交割身份和适用区间定位 `archive["specs"]`、传播已有合约的官方到期日修订，并将四腿费率以 Schema 5 externally tagged JSON（`0.0` 输出 `"Zero"`）写入 `batch.json`（仅官方明确时刻写入 `spec_effective_at`，其余传 `null`）。中金所基线由 `archive["fees"]` 恢复并核对目录及历史快照 SHA。
@@ -55,15 +55,15 @@ let meta = future_meta::load(config)?;
 
 ## 交易所访问窗口
 
-主要由 Cloudflare Worker（`infra/cron-dispatcher`）在北京时间工作日 18:50、19:25、08:05（仅法定休市后首个早晨）以及 20:17（只读健康检查）准点触发；GitHub Actions 仅保留 20:17 只读健康检查 `schedule` 兜底，避免双套定时重复触发。离线官方日历仅准入夜盘前或法定休市后首个早晨；周末、普通早晨、调休工作周末和节前无夜盘均不采集。
+主要由 Cloudflare Worker（`infra/cron-dispatcher`）在北京时间工作日 `18:50`（盘后主采集）、`19:25`（晚间自动兜底）、`08:05`（工作日早晨幂等兜底补采——若前晚已追平则零请求退出）以及 `20:17`（只读健康检查）准点触发；GitHub Actions 仅保留 `20:17` 只读健康检查 `schedule` 兜底，避免双套定时重复触发，且周末与凌晨不设自动定时。
 
-[GitHub 的定时事件可能延迟甚至丢弃](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。工作流 20:17 只读健康检查即使延迟至其他时间也不会启动采集，仅判断窗口结束 10 分钟后六所检查点是否落后于最近应覆盖时段。
+[GitHub 的定时事件可能延迟甚至丢弃](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。工作流 `20:17` 只读健康检查即使延迟也不会启动采集，仅判断当前是否已过最近应结交易日的 `20:10`（含节前无夜盘的交易日）以及 `checked_through` 是否落后。
 
-访问窗口为 **18:30–20:00** 与 **08:00–08:20**。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别全轮最多三次（主机 `requests`、`curl_cffi` 各一次，备用机 Chrome 一次）；每次 HTTP 重定向与浏览器网络请求均复核截止时间。大商所初始化单阶段上限 30 秒并受剩余窗口约束，全轮最多两个会话。CBI 优先复用覆盖当日全量 SHFE/INE 合约的官方上期所文件，缺失时补充 INE 独立文件。准入日历目前核验至 2026 年；缺少年份停止，不把明确标注的生命周期假期假设或国务院通用放假通知直接当作交易所准入日历。每年 11–12 月工作日由独立定时工作流 `.github/workflows/sync-calendar.yml` 运行 `scripts/sync_update_calendar.py`：先纯离线检查下一年份是否缺失，缺失且处于官方访问窗口内时同步拉取中金所 12 个月交易日历 XML（`index_6782.xml`）与上期所官网同年《休市安排》公告并做严格交叉核验，双方完全一致后方可将新一年休市日历、中金所月度 SHA-256 及上期所校验来源写入 `config/update-calendar.json` 并自动向 `main` 创建 PR（未发布则在 12 月 26 日前安全跳过，12 月 26 日起仍缺失则失败告警；由于 `GITHUB_TOKEN` 创建的 PR 不会自动触发 `pull_request` CI，合并前需由维护者关闭重开或推送空提交触发完整 `ci.yml` 以满足 `verified_ci`）。
+定时调度与准入边界已解耦：任何时刻触发均可按 `18:30` 切日线计算 `target_through` 并在确认确实滞后、未处于失败后 30 分钟冷却期且未耗尽同目标 3 次自动重试预算时发起有界补采（手动排障可通过 `workflow_dispatch` 输入 `force_retry=true` 跳过冷却与自动重试上限，但已追平仍严格返回 `already_checked`）。每轮采集共享 `FUTURE_META_ACCESS_DEADLINE = now + 30 分钟` 硬截止（交接复核要求当前仍在截止前且 `deadline <= started_at + 31m`、`days[-1] <= target_through`）。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别全轮最多三次（主机 `requests`、`curl_cffi` 各一次，备用机 Chrome 一次）；每次 HTTP 重定向与浏览器网络请求均复核截止时间。大商所初始化单阶段上限 30 秒并受剩余截止约束，全轮最多两个会话。CBI 优先复用覆盖当日全量 SHFE/INE 合约的官方上期所文件，缺失时补充 INE 独立文件。准入日历目前核验至 2026 年；缺少年份立即停止，不把明确标注的生命周期假期假设或国务院通用放假通知直接当作交易所准入日历。每年 11–12 月工作日由独立定时工作流 `.github/workflows/sync-calendar.yml` 运行 `scripts/sync_update_calendar.py`：先纯离线检查下一年份是否缺失，缺失时在 30 分钟每轮预算内同步拉取中金所 12 个月交易日历 XML（`index_6782.xml`）与上期所官网同年《休市安排》公告并做严格交叉核验，双方完全一致后方可将新一年休市日历、中金所月度 SHA-256 及上期所校验来源写入 `config/update-calendar.json` 并自动向 `main` 创建 PR（未发布则在 12 月 26 日前安全跳过，12 月 26 日起仍缺失则失败告警；由于 `GITHUB_TOKEN` 创建的 PR 不会自动触发 `pull_request` CI，合并前需由维护者关闭重开或推送空提交触发完整 `ci.yml` 以满足 `verified_ci`）。
 
 ## 独立规则维护
 
-日更沿用已批准规格，不能自动发现既有产品的规格修订。需要审阅交易所规格公告或更新规则配置时，显式运行独立检查（遵循相同日历与窗口门禁，不发布、不推进日更检查点）：
+日更沿用已批准规格，不能自动发现既有产品的规格修订。需要审阅交易所规格公告或更新规则配置时，显式运行独立检查（同样校验证明批准日历覆盖与单轮 30 分钟 `FUTURE_META_ACCESS_DEADLINE` 预算，不发布、不推进日更检查点）：
 
 ```bash
 python3 scripts/audit_official_rules.py
