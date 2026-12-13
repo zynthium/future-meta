@@ -17,6 +17,9 @@ import update_official as update
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BOUNDARIES = ROOT / "config/migration-boundaries.json"
 DEFAULT_CALENDAR = ROOT / "config/update-calendar.json"
+DEFAULT_SDK_VERSION = "0.10.0"
+SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+MIN_SCHEMA5_SDK_VERSION = (0, 10, 0)
 PRESERVED_STATE_FIELDS = branch.CUTOVER_PRESERVED_STATE_FIELDS
 
 
@@ -31,10 +34,21 @@ def _fetch_json(url, *, headers=None, timeout=30):
         return json.loads(response.read(2_000_000))
 
 
-def verify_sdk_release(repository, version="1.0.0", *, gh_fn=publish_data.gh, fetch_json_fn=_fetch_json):
+def verify_sdk_release(
+    repository,
+    version=DEFAULT_SDK_VERSION,
+    *,
+    gh_fn=publish_data.gh,
+    fetch_json_fn=_fetch_json,
+):
     """Confirm v{version} SDK is live and non-yanked on GitHub Release, crates.io, and PyPI."""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    raw_version = str(version or "")
+    match = SEMVER_RE.fullmatch(raw_version)
+    if match is None:
         raise ValueError(f"Invalid SDK version: {version!r}")
+    if tuple(int(part) for part in match.groups()) < MIN_SCHEMA5_SDK_VERSION:
+        raise ValueError(f"Schema 5 cutover requires SDK version >= 0.10.0: {version!r}")
+    version = raw_version
     tag = f"v{version}"
     gh_result = gh_fn(
         "release",
@@ -283,7 +297,7 @@ def migrate_cutover(
     candidate_v5_sha256,
     *,
     ref=None,
-    sdk_version="1.0.0",
+    sdk_version=DEFAULT_SDK_VERSION,
     boundaries_path=DEFAULT_BOUNDARIES,
     calendar_path=DEFAULT_CALENDAR,
     daemon_fn=update.daemon,
@@ -514,7 +528,7 @@ def main():
     cutover.add_argument("--expected-v4-sha256", required=True)
     cutover.add_argument("--candidate-release-tag", required=True)
     cutover.add_argument("--candidate-v5-sha256", required=True)
-    cutover.add_argument("--sdk-version", default="1.0.0")
+    cutover.add_argument("--sdk-version", default=DEFAULT_SDK_VERSION)
     cutover.add_argument("--boundaries", type=Path, default=DEFAULT_BOUNDARIES)
     cutover.add_argument("--calendar", type=Path, default=DEFAULT_CALENDAR)
 

@@ -13,7 +13,7 @@
 
 ## SDK 与检查状态
 
-Wire Schema 5 archive 需要 `future-meta` `1.0+` SDK（旧 `0.x` 客户端会因 `schema_version = 5` 返回 `UnsupportedSchemaVersion`）。升级到 `1.0+` 后，每日兼容数据更新不再要求升级 SDK。客户端默认使用固定索引，也可显式配置：
+Wire Schema 5 archive 需要 `future-meta` `0.10+` SDK（`0.10.x` 为 `1.0` 冻结前的试运行系列；旧 `0.x` 客户端会因 `schema_version = 5` 返回 `UnsupportedSchemaVersion`）。升级到 `0.10+` 后，每日兼容数据更新不再要求升级 SDK。客户端默认使用固定索引，也可显式配置：
 
 ```rust
 let config = future_meta::DownloadConfig::default()
@@ -81,7 +81,7 @@ python3 scripts/audit_official_rules.py \
 `update-fee-data.yml` 提供受控两步迁移模式（**绕过周末早退**，强制校验 `GITHUB_REF == "refs/heads/main"` 与匹配当前执行代码的 `verified_ci`，并显式排除 `primary`/`backup`/`update`/`verify`/`cleanup-handoff` 日更 job）：
 
 1. **`stage_schema5_candidate=true`**：附 `expected_data_commit` 与 `expected_v4_sha256`，仅下载核对锁定 Schema 4 基线 → 调用 `future-meta-daemon migrate-schema5` 与 `verify-schema5-equivalence` → 上传不可变 `data-*` Release（`--latest=false`）并把隔离的 `candidate-manifest.json` 与报告存为 workflow artifact，**不修改 `data` 分支**。
-2. **`migrate_schema5=true`**：在 SDK `v1.0.0` 已确认发布至 GitHub Release、crates.io 和 PyPI 后触发，传入步骤 1 的 `candidate_release_tag`、`candidate_v5_sha256`、`expected_data_commit` 与 `expected_v4_sha256` → **下载既有候选附件验证精确 SHA（禁止重新转码）** → 复跑只读等价性校验与三渠道 SDK 发布校验 → 非强制原子切换 `data` 分支 `manifest.json`（Schema 5）与 `update-state.json`（保留 `last_attempt`、`last_success_at`、`checked_through`、`exceptions`、`source_versions`、`transport_health` 原值不变，原 v4 Release 记入 `previous_release`）并完成固定 raw 入口读回（不借用会写空提交的 `republish_current`，且不清理退役附件）。
+2. **`migrate_schema5=true`**：在目标 Schema 5 SDK（如首切 `v0.10.0`，通过可选输入 `sdk_version` 指定，默认 `0.10.0`）已确认发布至 GitHub Release、crates.io 和 PyPI 后触发，传入步骤 1 的 `candidate_release_tag`、`candidate_v5_sha256`、`expected_data_commit` 与 `expected_v4_sha256` → **下载既有候选附件验证精确 SHA（禁止重新转码）** → 复跑只读等价性校验与三渠道 SDK 发布校验 → 非强制原子切换 `data` 分支 `manifest.json`（Schema 5）与 `update-state.json`（保留 `last_attempt`、`last_success_at`、`checked_through`、`exceptions`、`source_versions`、`transport_health` 原值不变，原 v4 Release 记入 `previous_release`）并完成固定 raw 入口读回（不借用会写空提交的 `republish_current`，且不清理退役附件）。
 
 ## 验证与故障诊断
 

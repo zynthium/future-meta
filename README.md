@@ -14,7 +14,7 @@
 `future-meta` 从六所官方结算参数与规则原件维护具体期货合约的手续费、买卖保证金率和合约规格（合约乘数、最小变动价位）变更历史。客户端通过独立 `data` 分支的固定索引拉取经过 SHA-256 校验的不可变压缩数据包（Wire Schema 5），在本地内存中完成零网络依赖、零热路径堆分配的按交易日与精确时刻查询。
 
 > [!IMPORTANT]
-> **SDK 1.0 与 Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `1.0+` SDK（`0.9.x` 读取时会返回 `UnsupportedSchemaVersion`）。一旦接入 Schema 5，每日业务数据继续作为 `data-*` Release 附件与 [manifest.json](https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json) 独立发布，无需因日常数据更新升级 SDK。六所日度参数最新尝试、成功时间与完整核验截止交易日（`checked_through`）请以 [update-state.json](https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json) 为准，不以 archive 生成时间或 `last_fee_change_date` 代替核验进度。
+> **SDK 0.10+ 与 Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.10.x` 为 `1.0` 冻结前的试运行系列，`0.9.x` 读取时会返回 `UnsupportedSchemaVersion`）。一旦接入 Schema 5，每日业务数据继续作为 `data-*` Release 附件与 [manifest.json](https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json) 独立发布，无需因日常数据更新升级 SDK。六所日度参数最新尝试、成功时间与完整核验截止交易日（`checked_through`）请以 [update-state.json](https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json) 为准，不以 archive 生成时间或 `last_fee_change_date` 代替核验进度。
 
 ---
 
@@ -46,7 +46,7 @@ cargo add future-meta --features download
 
 ```toml
 [dependencies]
-future-meta = { version = "1.0", features = ["download"] }
+future-meta = { version = "0.10", features = ["download"] }
 ```
 
 > 若仅需加载本地离线 `.fmeta.zst` 文件而无需在线下载，可省略 `features = ["download"]`；若要在 `tokio` 等异步运行时中调用，直接包在 `tokio::task::spawn_blocking` 内即可。
@@ -257,7 +257,7 @@ flowchart LR
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [客户端查询 API 说明](docs/client-api.md) | Rust 与 Python 1.0 完整 API、类型矩阵、错误码与 0.9→1.0 迁移指南 |
+| [客户端查询 API 说明](docs/client-api.md) | Rust 与 Python 0.10+（1.0 目标契约）完整 API、类型矩阵、错误码与 0.9→0.10 迁移指南 |
 | [Archive 格式说明](docs/archive-format.md) | Wire Schema 5 二进制帧规范、13 条不变量、共享字典与增量编码 |
 | [自动更新与部署说明](docs/deployment.md) | 定时采集准入窗口、`update-state.json`（`schema=2`）、跨 runner 接续、Schema 5 切流与排障 |
 | [版本与发布规则](docs/releasing.md) | 提交、CI 验证、SDK 版本升级判定与 crates.io / PyPI / GitHub Release 发布流程 |

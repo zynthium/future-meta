@@ -1,17 +1,17 @@
 ---
 name: future-meta
-description: 指导 Rust 与 Python 客户端使用 future-meta 1.0 同步下载刷新中国期货元数据，按交易日与精确时刻查询历史手续费、多空保证金、日内开仓费及合约规格，处理同名多代合约消歧与数据覆盖，并优化高频拥有型游标热路径。
+description: 指导 Rust 与 Python 客户端使用 future-meta 0.10+（Wire Schema 5 / 1.0 目标契约）同步下载刷新中国期货元数据，按交易日与精确时刻查询历史手续费、多空保证金、日内开仓费及合约规格，处理同名多代合约消歧与数据覆盖，并优化高频拥有型游标热路径。
 ---
 
-# future-meta 1.0 客户端手续费、保证金与合约规格指南
+# future-meta 0.10+ 客户端手续费、保证金与合约规格指南
 
-这个 skill 用于帮助客户端用户把 `future-meta` 1.0（Wire Schema 5）接入 Rust 或 Python 程序、回测引擎、交易系统或研究工具。回答时优先解决“该用哪个 API、代码怎么写、如何做同名多代消歧、按交易日还是精确时刻查询、数据是否覆盖目标日期、热路径怎么放置拥有型游标”。
+这个 skill 用于帮助客户端用户把 `future-meta` `0.10+`（Wire Schema 5，遵循 `1.0` 目标契约）接入 Rust 或 Python 程序、回测引擎、交易系统或研究工具。回答时优先解决“该用哪个 API、代码怎么写、如何做同名多代消歧、按交易日还是精确时刻查询、数据是否覆盖目标日期、热路径怎么放置拥有型游标”。
 
 ## 选择 API
 
 根据用户场景选择最小可用路径：
 
-| 场景 | Rust 1.0 推荐 | Python 1.0 推荐 |
+| 场景 | Rust 0.10+ 推荐 | Python 0.10+ 推荐 |
 | --- | --- | --- |
 | 一次性加载并查某个合约 | `load` + `resolve_on` / `fee_on` / `spec_on` | `load()` + `resolve_on` / `fee_on` / `spec` |
 | 查询历史多空保证金率 | `ContractFee.buy_margin_rate` / `sell_margin_rate` | 同左（百分点） |
@@ -36,7 +36,7 @@ description: 指导 Rust 与 Python 客户端使用 future-meta 1.0 同步下载
 
 ```toml
 [dependencies]
-future-meta = { version = "1.0", features = ["download"] }
+future-meta = { version = "0.10", features = ["download"] }
 ```
 
 ```rust
@@ -64,7 +64,7 @@ fn main() -> Result<(), FutureMetaError> {
 要点：
 
 - 默认 manifest 为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`，可通过 `FUTURE_META_CACHE_DIR` 或 `DownloadConfig::with_cache_dir` 指定缓存目录。
-- Wire Schema 5（`SCHEMA_VERSION = 5`）不兼容 `0.x` 客户端（`0.9.x` 读取 Schema 5 返回 `UnsupportedSchemaVersion`）。升至 `1.0` 后，兼容的每日数据更新不要求升级 SDK。
+- Wire Schema 5（`SCHEMA_VERSION = 5`）不兼容 `0.9.x` 及更早客户端（读取 Schema 5 返回 `UnsupportedSchemaVersion`）。升至 `0.10+`（包括后续 `1.0+`）后共享同一 Wire Schema 5 协议，兼容的每日数据更新不要求升级 SDK。
 - 纯离线加载时省略 `download` feature（仅 5 个直接依赖：`bincode`、`serde`、`thiserror`、`time` 私有、`zstd`）：
 
 ```rust

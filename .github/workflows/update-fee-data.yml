@@ -40,6 +40,10 @@ on:
         description: Pre-staged Schema 5 archive SHA-256 (64 lowercase hex) required by migrate_schema5
         type: string
         default: ""
+      sdk_version:
+        description: Published Schema 5 SDK version (X.Y.Z >= 0.10.0, defaults to 0.10.0) verified by migrate_schema5
+        type: string
+        default: ""
 concurrency:
   group: future-meta-production-official-update
   cancel-in-progress: false
@@ -75,6 +79,7 @@ jobs:
           EXPECTED_V4_SHA256: ${{ inputs.expected_v4_sha256 }}
           CANDIDATE_RELEASE_TAG: ${{ inputs.candidate_release_tag }}
           CANDIDATE_V5_SHA256: ${{ inputs.candidate_v5_sha256 }}
+          SDK_VERSION: ${{ inputs.sdk_version }}
         run: |
           set -euo pipefail
           args=()
@@ -87,6 +92,7 @@ jobs:
           if [[ -n "$EXPECTED_V4_SHA256" ]]; then args+=(--expected-v4-sha256 "$EXPECTED_V4_SHA256"); fi
           if [[ -n "$CANDIDATE_RELEASE_TAG" ]]; then args+=(--candidate-release-tag "$CANDIDATE_RELEASE_TAG"); fi
           if [[ -n "$CANDIDATE_V5_SHA256" ]]; then args+=(--candidate-v5-sha256 "$CANDIDATE_V5_SHA256"); fi
+          if [[ -n "$SDK_VERSION" ]]; then args+=(--sdk-version "$SDK_VERSION"); fi
           python scripts/update_admission.py --repo "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT" ${args[@]+"${args[@]}"}
       - name: Prepare one logical attempt and choose runners from bounded health
         id: prepare
@@ -410,6 +416,7 @@ jobs:
           EXPECTED_V4_SHA256: ${{ inputs.expected_v4_sha256 }}
           CANDIDATE_RELEASE_TAG: ${{ inputs.candidate_release_tag }}
           CANDIDATE_V5_SHA256: ${{ inputs.candidate_v5_sha256 }}
+          SDK_VERSION: ${{ inputs.sdk_version || '0.10.0' }}
         run: |
           set -euo pipefail
           mkdir -p data
@@ -420,7 +427,8 @@ jobs:
             --expected-data-commit "$EXPECTED_DATA_COMMIT" \
             --expected-v4-sha256 "$EXPECTED_V4_SHA256" \
             --candidate-release-tag "$CANDIDATE_RELEASE_TAG" \
-            --candidate-v5-sha256 "$CANDIDATE_V5_SHA256" 2>&1 | tee data/migrate-schema5.log
+            --candidate-v5-sha256 "$CANDIDATE_V5_SHA256" \
+            --sdk-version "$SDK_VERSION" 2>&1 | tee data/migrate-schema5.log
       - name: Upload Schema 5 cutover verification reports
         if: always()
         uses: actions/upload-artifact@v4

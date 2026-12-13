@@ -42,7 +42,7 @@ Wire Schema 5 采用共享规格/费率/保证金字典、分合约时间戳与�
 
 `ContractFee` 保留多空投机保证金率与独立 `intraday_open_fee: Option<FeeSpec>`，`PreparedFee::intraday_open_amount` 返回 `Option<f64>`（未知费率不返回假零值）。`db::ensure_schema` 在旧维护库上自动把 `contracts` 从 `UNIQUE(symbol)` 迁移到部分唯一索引 `idx_contracts_symbol_listing(symbol, listing_date) WHERE listing_date IS NOT NULL` 以支持同名跨年代合约；`migrate_known_contract_spec_history` 保留含 `rebuild_spec_provenance` / `rebuild_spec_provenance_parts` 的官方重建/压实库规格边界不被覆盖。
 
-发布 Schema 5 artifact 需要客户端升级至 SDK `1.0+`（`0.9.x` 会返回 `UnsupportedSchemaVersion`）。本次本地重建不会自动发布。
+发布 Schema 5 artifact 需要客户端升级至 SDK `0.10+`（`0.9.x` 会返回 `UnsupportedSchemaVersion`）。本次本地重建不会自动发布。
 
 ```sh
 cargo run -p future-meta-daemon -- export --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public
@@ -70,7 +70,7 @@ cargo run -p future-meta-daemon -- extend-archive \
 
 `extend-archive` 只处理本地已审阅 archive，不采集、不发布。它拒绝同代码重叠生命周期、错误基线和检查点之后的手续费；只为新增合约分配新 ID，既有合约、手续费和规格版本保持原值，并对修改后的 archive 显式执行 `canonicalize()`、`validate()` 与 Schema 5 编码。此操作不代表一次新的六所检查，发布时不得推进 `last_success_at` 或 `checked_through`。2027 年生命周期假期假设继续保留标签。
 
-客户端升级至 SDK `1.0+` 后，Schema 5 下每日兼容数据与月均价合约继续使用同一 wire 协议，不维护旧版本兼容包。
+客户端升级至 SDK `0.10+` 后，Schema 5 下每日兼容数据与月均价合约继续使用同一 wire 协议，不维护旧版本兼容包。
 
 ## 发布校验及覆盖边界
 

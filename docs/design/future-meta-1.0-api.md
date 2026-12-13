@@ -25,7 +25,7 @@
 
 ## 2. 版本、Wire v5 与兼容性策略
 
-- **版本号**：目标 **1.0.0**。仅在正式发版时同步两个 SDK crate 与 `Cargo.lock`；`pyproject.toml` 保持动态版本，更新稳定性分类，不另写固定版本。
+- **版本号**：先以 **0.10.0**（Beta 试运行系列，沿用 `Development Status :: 4 - Beta`）完成 Schema 5 切流、线上日更与实战验证，待零破坏稳定后直接晋升至 **1.0.0**（同步升级为 `Development Status :: 5 - Production/Stable`，Wire Schema 5 不变、无需再次数据切流）。仅在正式发版时同步两个 SDK crate 与 `Cargo.lock`；`pyproject.toml` 保持动态版本，不另写固定版本。
 - **Schema 版本**：archive wire schema 升为 **5**（单调递增，不重置）。crate root 保留 `pub const SCHEMA_VERSION: u32 = 5;` 与 `pub const VERSION: &str = env!("CARGO_PKG_VERSION");`。0.9.x 客户端读到 schema 5 时在 manifest 校验与原始文件解码两处均返回 `UnsupportedSchemaVersion { found: 5, supported: 4 }`。
 - **删除 schema 1–4 公开路径**：移除 `FeeArchiveV1/V2/V3`、`LegacyContractFee`、`archive` 公开模块、`encode_archive_bytes`、`decode_archive_bytes` 与 `sha256_hex`；公开编解码统一收口为 `FeeArchive::encode(&self)` 与 `FeeArchive::decode(&[u8])`。一次性迁移所需的 v4 只读解码器仅放在 daemon 临时 `migrate_schema5` 模块中，不进入 SDK 包；清理门禁见 §10.6。
 - **Wire v5 二进制规范（私有 `wire.rs`，合并原 `archive.rs` + `compact_archive.rs`）**：
@@ -717,7 +717,7 @@ def product_symbol(raw: str) -> str: ...
 
 1. **2027 准入日历（`2027-01-01` 硬前置）**：先合入经官方核验的 2027 休市日历到 `config/update-calendar.json`，避免跨年停更。
 2. **`update-state.json` `exceptions` 键升级（独立前置 PR，先于 Schema 5 切流落盘）**：现网 `exceptions.assumed_expiry`（538 条，含 231 条 CZCE、0 条 `*801`）与 `exceptions.without_observations`（8 条）均以裸 `symbol` 字符串为键，当前每条唯一对应既有合约及其 `listing_date`。由于新上市合约在 Python `collect_interval` 阶段尚无 Rust 分配的 `ContractId`，统一采用 **`"{symbol}@{listing_date}"`**（`YYYY-MM-DD`，如 `"CZCE.ZC801@2027-01-11"`、`"CFFEX.IC2702@2026-12-21"`）作为稳定跨年代键：`assumed_expiry` 为 `dict[str, str]`（`symbol@listing_date -> assumption_key`），`without_observations` 为 `list[str]`（`symbol@listing_date`），并将 `update-state.json` 的 `schema` 升为 **`2`**（由 `data_branch.py` 机械校验键格式 `EXCHANGE.local@YYYY-MM-DD`；同步更新 `incremental_inputs.py`、`migrate_archive_state.py` 及相关单测）。在阶段 7 之前单独合入并经生产验证落盘，将状态结构升版与 Schema 5 切流彻底解耦，确保阶段 7 切流真正做到零改写 `exceptions` 且在 `2027-01-11` 新一代 `CZCE.*801` 上市时不继承旧假设。
-3. **排期目标与超期兜底**：目标在 **`2027-01-09`~`10` 周末**（`2027-01-11` `CZCE.ZC801` 撞号前 1 天）完成 1.0 + Schema 5 切流；若门禁未就绪导致延期，**不发一次性 `0.10.0`、不降低门禁、不截断历史**——自 `2027-01-11` 起暂停 v4 线上日更（必要时本地留存官方原件），待 1.0 切流完成后按顺序一次性补齐缺失交易日。
+3. **排期目标与超期兜底**：目标在 **`2027-01-09`~`10` 周末**（`2027-01-11` `CZCE.ZC801` 撞号前 1 天）前完成 Schema 5 切流；若门禁未就绪导致延期，**不在 Schema 4 上发一次性 `0.10.0` 补丁、不降低门禁、不截断历史**——自 `2027-01-11` 起暂停 v4 线上日更（必要时本地留存官方原件），待切流完成后按顺序一次性补齐缺失交易日。在全部门禁通过前提下，允许先以 **`v0.10.0`**（Schema 5）完成真实切流、日更与实战试运行，再零切流升至 **`v1.0.0`**。
 
 从 `data` 分支同一 commit 读取 manifest 与状态，核对六所 `checked_through`、当前/上一版 Release、例外和来源绑定，下载不可变附件并验证长度与 SHA。记录代码、规则、日历、输入数据及状态的版本。核定同名身份规则、§4.3 纯日历切换规则、盘中变更的拒绝条件与假设标签。不用本地 SQLite、旧原件包或任意历史快照替代发布基线。
 
@@ -807,17 +807,17 @@ def product_symbol(raw: str) -> str: ...
 
 1. 选择北京时间周末，检查没有在途更新、队列或手动发布，使用同一生产互斥组。所有可能写入 `data` 的流程在维护期须遵守同一准入限制，不能只依赖周末无定时采集。事先记录窗口起止、负责人、上一可运行代码、下一合法更新时段及恢复演练耗时。硬截止须早于下一准入窗口并预留完整恢复和 CI 时间。没有足够余量则不开始。合入 `main` 并验证对应完整 CI，重新锁定基线；任一输入漂移均停止并重新演练。
 2. 触发 `stage_schema5_candidate=true` 生成并校验不可变 v5 附件（受管 `data-*`、`--latest=false`），从其 workflow artifact 取隔离候选 `manifest.json` 做公开下载和双 SDK 读回，不提前改固定入口、状态或清理旧 Release。正式切换须通过 `candidate_release_tag` / `candidate_v5_sha256` 复用完全相同的候选字节和 SHA，不重新生成。无授权的离线演练不得创建线上附件。
-3. 显式推送 `v1.0.0` 标签，确认 crates.io、PyPI 和 GitHub Release 的目标版本及产物实际可下载。**从首个包可安装到固定索引完成传播，1.0 默认加载可能拒绝 v4**；单固定入口和零兼容约束下不承诺零停机。维护公告须说明影响、截止时刻及离线候选验证方法，不能用静默回退掩盖。
-4. 触发一次性 `migrate_schema5=true`（传入 Step 2 的 `expected_data_commit`、`expected_v4_sha256`、`candidate_release_tag`、`candidate_v5_sha256`），在同一流程核对源提交、原 SHA、候选附件、SDK 发布结果和审批记录。用非强制 Git 提交原子切换 manifest 与状态的归档 SHA、当前/上一版及受管退役记录。原 v4 当前版成为上一版。此转码是一次性允许无业务变化而改变字节的例外，不算一次日更。
+3. 显式推送目标 Schema 5 SDK 标签（首切为 **`v0.10.0`**），确认 crates.io、PyPI 和 GitHub Release 的目标版本及产物实际可下载。**从首个包可安装到固定索引完成传播，`0.10+` 默认加载可能拒绝 v4**；单固定入口和零兼容约束下不承诺零停机。维护公告须说明影响、截止时刻及离线候选验证方法，不能用静默回退掩盖。后续试运行稳定升至 `v1.0.0` 时复用同一 Wire Schema 5，不再触发数据切流。
+4. 触发一次性 `migrate_schema5=true`（传入 Step 2 的 `expected_data_commit`、`expected_v4_sha256`、`candidate_release_tag`、`candidate_v5_sha256` 与可选 `sdk_version`，默认 `0.10.0`），在同一流程核对源提交、原 SHA、候选附件、SDK 发布结果和审批记录。用非强制 Git 提交原子切换 manifest 与状态的归档 SHA、当前/上一版及受管退役记录。原 v4 当前版成为上一版。此转码是一次性允许无业务变化而改变字节的例外，不算一次日更。
 5. 观察 Actions 完成；回读 Git 同一提交及两个固定 raw 入口，按现有有界退避等待（累计最多 305 秒、单次最多 60 秒），下载附件重验 SHA。用**已发布**的 Rust SDK 和 Python 包经默认入口运行真实查询，核对日期、时刻、历史 ID 与检查点不变。没有成功读回前不清理任何退役附件。
 
 **失败路径**：
 
 | 中断位置 | 动作与恢复条件 |
 | --- | --- |
-| 固定索引切换之前 | 保持 v4 索引与数据不动；不删除已上传候选。SDK 半发布按原 tag 重试缺失渠道。临近硬截止仍不能切换时：① 恢复能消费 v4 的生产代码并验证完整 CI 和准入（不能让仅支持 v5 的 `main` 错过下次日更）；② **若 Step 3 已发布 `v1.0.0` 至 crates.io/PyPI**，立即执行 `cargo yank --vers 1.0.0` 与 PyPI yank `1.0.0`（同步更新 GitHub Release 说明/Latest 标记），避免新安装用户长期直撞 v4 报错；③ 明确记录 `v1.0.0` 已在 `main` 祖先历史中，`check_sdk_release.py` 将永久拒绝 `<= 1.0.0` 标签（不可再发 `0.9.x`，后续任何 SDK 修复须发 `v1.0.1`） |
+| 固定索引切换之前 | 保持 v4 索引与数据不动；不删除已上传候选。SDK 半发布按原 tag 重试缺失渠道。临近硬截止仍不能切换时：① 恢复能消费 v4 的生产代码并验证完整 CI 和准入（不能让仅支持 v5 的 `main` 错过下次日更）；② **若 Step 3 已发布 `v0.10.0`（或目标 `vX.Y.Z`）至 crates.io/PyPI**，立即执行 `cargo yank --vers <version>` 与 PyPI yank `<version>`（同步更新 GitHub Release 说明/Latest 标记），避免新安装用户长期直撞 v4 报错；③ 明确记录该标签已在 `main` 祖先历史中，`check_sdk_release.py` 将永久拒绝 `<= <version>` 标签（不可再发 `0.9.x`，后续任何修复须发更高版本如 `v0.10.1`） |
 | 发布提交结果未知或 raw 读回超时 | 先读 `data` 分支权威提交。仍为锁定 v4 时才允许复用候选重试；恰为目标 v5 时仅补读回，不再执行转码；其他提交停止并人工核对。读回失败不自动反向切换、不清理 |
-| 已切到 v5 后发现严重问题 | 暂停后续发布与清理，归档问题走经审阅的修订数据 Release；SDK 缺陷按发版规则处理撤回标记及补丁版。不得回写旧 tag 或单独切回 v4 破坏已安装的 1.0；如需整体恢复，必须另行授权并重新核对代码、索引与检查点 |
+| 已切到 v5 后发现严重问题 | 暂停后续发布与清理，归档问题走经审阅的修订数据 Release；SDK 缺陷按发版规则处理撤回标记及补丁版。不得回写旧 tag 或单独切回 v4 破坏已安装的 `0.10+`；如需整体恢复，必须另行授权并重新核对代码、索引与检查点 |
 
 ### 10.6 阶段 8：真实日更与清理
 
@@ -825,10 +825,29 @@ def product_symbol(raw: str) -> str: ...
 
 独立清理提交删除临时 v4 解码器、迁移表、工作流输入（`stage_schema5_candidate` 与 `migrate_schema5`）和只服务该桥的测试，保留 v5 固定样本、通用业务回归与验收报告。清理前确认本地审计记录可定位源/目标附件及 SHA、代码与规则 commit、证据表、转换计数、白名单、逐项差异、未批准差异数、发布和首次日更 run。迁移报告、证据表和原始输入在本地留存；临时表及原件不进入在线检查点；不依赖以后可能被退役的 Release 作为唯一审计副本。
 
+**阶段 8 清理清单（按序执行，建议拆为两次独立 PR/提交）**：
+
+1. **清单 1（必清，首次真实日更验收后立即可做）：Schema 4→5 临时迁移桥**
+   - 删除 `crates/future-meta-daemon/src/migrate_schema5/`（`mod.rs`、`v4.rs`、`convert.rs`、`verify.rs`）、`crates/future-meta-daemon/tests/migrate_schema5.rs`，移除 `Command::MigrateSchema5` / `Command::VerifySchema5Equivalence`；
+   - 移除 `crates/future-meta-daemon/Cargo.toml` 中仅服务 v4 桥的 `bincode`、`zstd` 及无直接引用的 `thiserror`；
+   - 删除 `config/migration-boundaries.json`、`scripts/schema5_migration.py`、`tests/test_schema5_migration.py`；
+   - 清理 `.github/workflows/update-fee-data.yml` 中的 `stage_schema5_candidate` / `migrate_schema5` 输入与 job，收口 `scripts/update_admission.py`、`scripts/data_branch.py`（移除 `_read_validated_v4` / `inspect_cutover_state` 等过渡分支）及对应单测。
+2. **清单 2（daemon 减负）：退休早期券商公告爬虫、人工证据库与旧单所审阅导入器**
+   - 删除已被 `rebuild-collected` 取代且不再服务生产链路的历史模块与测试：`announcement.rs`、`tests/announcement_pipeline.rs`、`official.rs`、`official_history.rs`、`official_metadata.rs`、`cffex_metadata.rs`、`czce.rs`、`czce_metadata.rs`、`dce.rs`、`gfex.rs`、`ine.rs`、`shfe.rs`、`contract_base_info.rs`、`product_spec.rs`，并移除对应 19 个历史子命令（`scan-announcements`、`stage-official`、`retain-official-snapshot`、`apply-verified-official`、`import-official-history`、`import-official-metadata`、`import-cffex-metadata`、`import-czce-metadata`、`import-czce-parameters`、`import-dce-parameters`、`import-dce-calendar`、`import-gfex-parameters`、`import-gfex-calendar`、`import-ine-parameters`、`import-shfe-parameters`、`import-contract-base-info`、`import-product-specs`、`repair-review-history`、`migrate-contract-specs`）；
+   - 精简 `db.rs` 与 `tests/daemon_pipeline.rs`，移除仅服务上述历史命令的表、爬虫状态、审阅修复逻辑及对应测试；
+   - 将 `rebuild.rs` 与 `update_collected.rs` 仍复用的 `validate_official_canonical_url` 从 `official.rs` 迁出，并将其中及 `update_collected.rs` 中的 `reqwest::Url::parse` 替换为轻量 `url` crate（或等价纯解析）；
+   - 移除 `crates/future-meta-daemon/Cargo.toml` 中的 `reqwest`、`scraper` 以及工作区根 `Cargo.toml` 中已无任何 crate 引用的 `tokio`；
+   - 同步更新/归档 `docs/official-evidence.md`、`docs/evidence-gated-update-validation.md`、`scripts/README.md` 与 `AGENTS.md`。
+3. **清单 3（编译解耦）：将本地离线 SQLite 工具拆入可选 Cargo feature `sqlite-tools`**
+   - `future-meta-daemon` 默认构建（无额外 feature）仅保留纯 archive 命令 `inspect-archive`、`update-archive`、`extend-archive`（核心模块 `archive_update.rs`、`model.rs`、`lib.rs`、`main.rs`，仅依赖 `future-meta`、`anyhow`、`clap`、`hex`、`serde`、`serde_json`、`sha2`、`time`，实现零 bundled SQLite、零网络库、零 HTML/XML/CSV）；
+   - 将离线本地 SQLite 重建/维护命令 `rebuild-collected`、`verify-collected`、`update-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`（模块精简后的 `db.rs`、`rebuild.rs`、`update_collected.rs`、`compact.rs`、`compact_storage.rs`、`export.rs`、`coverage.rs`、`hash.rs` 及可选依赖 `rusqlite`、`csv`、`quick-xml`、`url`）置于默认关闭的 `sqlite-tools` feature 下；
+   - `.github/workflows/update-fee-data.yml` 保持默认构建自动免去日更 runner 编译 bundled SQLite；`.github/workflows/ci.yml` 增加 `cargo test -p future-meta-daemon --features sqlite-tools --locked`（配合既有 `clippy --all-features`）确保持续双路径验证；同步更新 `docs/official-rebuild.md`、`docs/deployment.md` 与 `AGENTS.md` 中的本地命令说明（附加 `--features sqlite-tools`）。
+4. **执行硬约束**：三项清理均不触碰 `crates/future-meta` / `crates/future-meta-py` 公开 API 与 wire 协议（不触发 SDK 发版）；不删除或覆写 `data/` 下任何本地历史证据、原件或 `data/future-meta.sqlite`；清单 1 与清单 2+3 建议分别提交并跑完全量离线检查（`fmt` / `check` / `test --workspace` / `test -p future-meta-daemon --features sqlite-tools` / `clippy --all-features` / `future-meta-py` / `unittest` / `check_docs.py`）。
+
 ## 11. 冻结判定
 
 以下条件分别签收，未满足时保持修订稿状态，不能把计划写成已验收结果：
 
 - **领域与协议**：同名跨代、按日与真实时刻、日内冲突、生命周期和生成精度的反例都有明确结果，所有迁移边界均有可审计依据。
 - **历史迁移**：锁定源 SHA 的独立原型可以重复运行，业务身份不变，所有预期差异可逐项解释，未批准差异为零。此后才可冻结目标模型和签名。
-- **发布准入**：在接口冻结基础上另行验证正式 SDK、性能预算、生产链路与失败恢复；无发布授权或无合法时段，不执行相应操作。清理以 §10.6 的真实日更为最后门禁。
+- **发布准入**：在接口与协议校验基础上另行验证正式 SDK、性能预算、生产链路与失败恢复；无发布授权或无合法时段，不执行相应操作。切流先以 `v0.10.0` 承载试运行，§10.6 真实日更验收与阶段 8 清理完成后，再决定正式冻结公开契约并发布 `v1.0.0`。

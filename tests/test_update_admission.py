@@ -278,8 +278,62 @@ class AdmissionTests(unittest.TestCase):
             self.assertFalse(cutover["should_update"])
             self.assertEqual(cutover["mode"], "migrate_schema5")
             self.assertEqual(cutover["reason"], "migrate_schema5_admitted")
+            self.assertEqual(cutover["sdk_version"], "0.10.0")
             self.read.assert_not_called()
             self.write.assert_not_called()
+
+            for ver in ("0.10.0", "1.0.0"):
+                with self.subTest(ver=ver):
+                    explicit = admission.resolve_mode(
+                        "repo",
+                        now=at("2027-01-03T18:35"),
+                        migrate_schema5=True,
+                        expected_data_commit="1" * 40,
+                        expected_v4_sha256="a" * 64,
+                        candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                        candidate_v5_sha256="b" * 64,
+                        sdk_version=ver,
+                        ref="refs/heads/main",
+                    )
+                    self.assertTrue(explicit["ok"])
+                    self.assertEqual(explicit["sdk_version"], ver)
+
+            for bad_ver in ("0.9.1", "v0.10.0", "0.010.0"):
+                with self.subTest(bad_ver=bad_ver):
+                    bad_sdk = admission.resolve_mode(
+                        "repo",
+                        now=at("2027-01-03T18:35"),
+                        migrate_schema5=True,
+                        expected_data_commit="1" * 40,
+                        expected_v4_sha256="a" * 64,
+                        candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                        candidate_v5_sha256="b" * 64,
+                        sdk_version=bad_ver,
+                        ref="refs/heads/main",
+                    )
+                    self.assertFalse(bad_sdk["ok"])
+                    self.assertEqual(bad_sdk["reason"], "invalid_migration_inputs")
+
+            stray_stage = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                sdk_version="0.10.0",
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stray_stage["ok"])
+            self.assertEqual(stray_stage["reason"], "unexpected_migration_inputs")
+
+            stray_repub = admission.resolve_mode(
+                "repo",
+                republish_current=True,
+                sdk_version="0.10.0",
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stray_repub["ok"])
+            self.assertEqual(stray_repub["reason"], "unexpected_migration_inputs")
 
             # Ready v4 matching current release is rejected even via inspect_cutover_state
             same_release = admission.resolve_mode(

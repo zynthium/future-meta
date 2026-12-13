@@ -21,9 +21,9 @@
 | 日度检查成功但业务数据未变 | 仅更新状态，保留 archive、manifest 和数据 Release | 不变 |
 | 需要交付给客户端的 SDK 修复、性能、安全或依赖修复 | 发布 SDK | 升补丁版本 |
 | 新增兼容 SDK API 或扩展能力（`1.x`） | 发布 SDK | 升次版本 |
-| 破坏公共 API、移除接口或升级 Archive Wire Schema（如 `1.0.0` / Schema 5） | 发布 SDK，兼容性变化附迁移说明与阶段切流门禁 | 升主版本 |
+| 破坏公共 API、移除接口或升级 Archive Wire Schema（`0.x` 试运行如 `0.10.0` / Schema 5；`1.x+` 正式冻结） | 发布 SDK，兼容性变化附迁移说明与阶段切流门禁 | `0.x` 升次版本；`1.x+` 升主版本 |
 
-`1.x` 阶段严格遵守 SemVer 2.0：兼容修复升补丁版本（如 `1.0.1`），向后兼容新增功能升次版本（如 `1.1.0`），破坏公开契约或提升最低 Wire Schema 时升主版本（如 `1.0.0` -> `2.0.0`）。注意在 `1.0.0` 切流完成并进入 `main` 历史后，`check_sdk_release.py` 会要求后续 SDK 版本严格单调递增（不得回退发 `0.9.x`）。
+`0.10.x` 为 `1.0.0` 冻结前的 Schema 5 试运行系列（`pyproject.toml` 保留 `Development Status :: 4 - Beta`）：兼容修复升补丁版本（如 `0.10.1`），公开契约调整升次版本（如 `0.11.0`），试运行验收稳定且零 wire 破坏即可直接升至 `1.0.0`（同步升级 `5 - Production/Stable`）。`1.x` 起严格遵守 SemVer 2.0：兼容修复升补丁版本（如 `1.0.1`），向后兼容新增功能升次版本（如 `1.1.0`），破坏公开契约或提升最低 Wire Schema 时升主版本（如 `1.0.0` -> `2.0.0`）。注意在 `0.10.0` 切流完成并进入 `main` 历史后，`check_sdk_release.py` 会要求后续 SDK 版本严格单调递增（不得回退发 `0.9.x`）。
 
 发版判断覆盖最近 SDK 标签到待发布提交的累计变化，不只看最后一次提交。纯重构也可能改变性能、错误或构建兼容性；依赖、配置和生成输入变化同样需要判断实际影响。Conventional Commits 记录意图，不自动决定发版。
 
@@ -66,12 +66,12 @@ SDK 通过 Git 标签触发 `.github/workflows/release-sdk.yml`，自动同步�
 示例版本仅作演示，需按待交付变化选择：
 
 ```bash
-git tag -a v1.0.0 -m 'v1.0.0'
-python scripts/check_sdk_release.py v1.0.0
-git push origin refs/tags/v1.0.0
+git tag -a v0.10.0 -m 'v0.10.0'
+python scripts/check_sdk_release.py v0.10.0
+git push origin refs/tags/v0.10.0
 gh run list --workflow release-sdk.yml
 gh run watch <run-id> --exit-status
-gh release view v1.0.0
+gh release view v0.10.0
 ```
 
 当前自动流程仅支持稳定版本标签；不隐式发布预览版。一次完成一个 SDK 版本的发布，再创建下一版本标签；SDK 工作流串行且不取消运行中的发布。SDK 发布不调用 `update_official.py`、不写数据分支、不访问交易所。发布失败先核对 Actions 和 Release 实际状态，保留原标签并重试对应工作流；已创建的正式 Release 仅做读回验证，不重复创建，不改写已发布标签或旧版内容。
@@ -80,7 +80,7 @@ gh release view v1.0.0
 
 生产日更继续使用 `.github/workflows/update-fee-data.yml` 的既有时段、日历、串行采集和原子发布规则，见 [部署说明](deployment.md)。数据 Release 保持 `--latest=false`，与 SDK 版本独立。
 
-若新数据需要旧 SDK 不支持的 Wire Schema（如从 Schema 4 切换到 Schema 5），必须先完成候选演练与 SDK `v1.0.0` 在 crates.io / PyPI / GitHub Release 三渠道正式发布（并在 `migrate_schema5` 切流模式下显式核验三渠道包可用），再切换 `data` 分支固定索引，不生成旧客户端兼容包。
+若新数据需要旧 SDK 不支持的 Wire Schema（如从 Schema 4 切换到 Schema 5），必须先完成候选演练与目标 Schema 5 SDK（如首切 `v0.10.0`）在 crates.io / PyPI / GitHub Release 三渠道正式发布（并在 `migrate_schema5` 切流模式下显式核验三渠道包可用），再切换 `data` 分支固定索引，不生成旧客户端兼容包。
 
 `republish_current=true` 会验证线上 archive，并在数据分支写内容不变的 commit 来测试发布权限。仅在数据分发链路、发布权限或线上索引流程发生实际变化且已有相应授权时，或用户明确要求线上发布验证时使用。
 

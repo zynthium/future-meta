@@ -1,4 +1,4 @@
-//! Python 3.10+ (`abi3-py310`) bindings for `future-meta` 1.0.
+//! Python 3.10+ (`abi3-py310`) bindings for `future-meta` (Wire Schema 5).
 
 #![forbid(unsafe_code)]
 #![allow(

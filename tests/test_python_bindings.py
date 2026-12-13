@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PY_SRC_DIR = ROOT / "crates/future-meta-py/python"
@@ -962,6 +963,47 @@ class PythonBindingsTests(unittest.TestCase):
                 finally:
                     delay_event.set()
                     server.shutdown()
+
+    def test_load_native_reraises_import_error_outside_checkout_and_shallow_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            pkg_dir = Path(temp) / "future_meta"
+            pkg_dir.mkdir()
+            copy_init = pkg_dir / "__init__.py"
+            copy_init.write_text(INIT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+            def _import_isolated(pkg_name: str) -> None:
+                spec = importlib.util.spec_from_file_location(
+                    pkg_name,
+                    copy_init,
+                    submodule_search_locations=[str(pkg_dir)],
+                )
+                assert spec is not None and spec.loader is not None
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[pkg_name] = mod
+                try:
+                    spec.loader.exec_module(mod)
+                finally:
+                    sys.modules.pop(pkg_name, None)
+
+            with patch("subprocess.run") as run_mock:
+                with self.assertRaises(ImportError):
+                    _import_isolated("_tmp_future_meta_non_checkout")
+                run_mock.assert_not_called()
+
+                original_resolve = Path.resolve
+                with patch.object(
+                    Path,
+                    "resolve",
+                    autospec=True,
+                    side_effect=lambda self, *a, **kw: (
+                        Path("/a/future_meta/__init__.py")
+                        if self.name == "__init__.py"
+                        else original_resolve(self, *a, **kw)
+                    ),
+                ):
+                    with self.assertRaises(ImportError):
+                        _import_isolated("_tmp_future_meta_shallow")
+                run_mock.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -17,6 +17,14 @@ import update_schedule as schedule
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT_SHA_RE = re.compile(r"^[a-f0-9]{40}$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+
+def _valid_schema5_sdk_version(value):
+    match = SEMVER_RE.fullmatch(value)
+    if match is None:
+        return False
+    return tuple(int(part) for part in match.groups()) >= (0, 10, 0)
 
 
 def verified_ci(repository):
@@ -131,9 +139,10 @@ def _assess_migration(
     expected_v4_sha256="",
     candidate_release_tag="",
     candidate_v5_sha256="",
+    sdk_version="",
 ):
     if mode == "stage_schema5_candidate" and (
-        candidate_release_tag or candidate_v5_sha256
+        candidate_release_tag or candidate_v5_sha256 or sdk_version
     ):
         return {
             "should_update": False,
@@ -158,10 +167,13 @@ def _assess_migration(
             "mode": mode,
             "reason": "invalid_migration_inputs",
         }
-    if mode == "migrate_schema5" and not (
-        re.fullmatch(publish_data.TAG_PATTERN, candidate_release_tag)
-        and SHA256_RE.fullmatch(candidate_v5_sha256)
-        and candidate_v5_sha256 != expected_v4_sha256
+    if mode == "migrate_schema5" and (
+        not (
+            re.fullmatch(publish_data.TAG_PATTERN, candidate_release_tag)
+            and SHA256_RE.fullmatch(candidate_v5_sha256)
+            and candidate_v5_sha256 != expected_v4_sha256
+        )
+        or (sdk_version and not _valid_schema5_sdk_version(sdk_version))
     ):
         return {
             "should_update": False,
@@ -215,7 +227,7 @@ def _assess_migration(
         if mode == "migrate_schema5" and cutover_state == "already_target_v5"
         else f"{mode}_admitted"
     )
-    return {
+    result = {
         "should_update": False,
         "ok": True,
         "mode": mode,
@@ -225,6 +237,9 @@ def _assess_migration(
         "v4_sha256": expected_v4_sha256,
         "checked_through": checkpoint(state),
     }
+    if mode == "migrate_schema5":
+        result["sdk_version"] = sdk_version or "0.10.0"
+    return result
 
 
 def resolve_mode(
@@ -240,6 +255,7 @@ def resolve_mode(
     expected_v4_sha256="",
     candidate_release_tag="",
     candidate_v5_sha256="",
+    sdk_version="",
     ref=None,
 ):
     flags = [
@@ -264,6 +280,7 @@ def resolve_mode(
         expected_v4_sha256 or "",
         candidate_release_tag or "",
         candidate_v5_sha256 or "",
+        sdk_version or "",
     )
     if mode not in ("stage_schema5_candidate", "migrate_schema5") and any(
         migration_inputs
@@ -298,6 +315,7 @@ def resolve_mode(
             expected_v4_sha256=expected_v4_sha256 or "",
             candidate_release_tag=candidate_release_tag or "",
             candidate_v5_sha256=candidate_v5_sha256 or "",
+            sdk_version=sdk_version or "",
         )
     return assess(repository, now=now, health_only=(mode == "health_only"))
 
@@ -341,6 +359,7 @@ def main():
     parser.add_argument("--expected-v4-sha256", default="")
     parser.add_argument("--candidate-release-tag", default="")
     parser.add_argument("--candidate-v5-sha256", default="")
+    parser.add_argument("--sdk-version", default="")
     parser.add_argument("--ref", default=None)
     args = parser.parse_args()
     if args.verify_through:
@@ -357,6 +376,7 @@ def main():
             expected_v4_sha256=args.expected_v4_sha256,
             candidate_release_tag=args.candidate_release_tag,
             candidate_v5_sha256=args.candidate_v5_sha256,
+            sdk_version=args.sdk_version,
             ref=args.ref,
         )
     emit(result, args.github_output)

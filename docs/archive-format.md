@@ -1,6 +1,6 @@
 # Archive Wire Schema 5 与历史编码规范
 
-`future-meta` 1.0 起采用 **Archive Wire Schema 5**（`SCHEMA_VERSION = 5`），不向后兼容 Schema 1–4。
+`future-meta` `0.10+` 起采用 **Archive Wire Schema 5**（`SCHEMA_VERSION = 5`），不向后兼容 Schema 1–4。
 
 ## 二进制帧头与编解码边界
 

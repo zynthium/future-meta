@@ -176,6 +176,7 @@ class Schema5MigrationTests(unittest.TestCase):
         self.assertEqual(summary["recovery_mode"], "normal_cutover")
         self.assertFalse(summary["data_commit_reused"])
         self.assertFalse(summary["cleanup_performed"])
+        self.assertEqual(summary["sdk"]["sdk_version"], "0.10.0")
         # Must NEVER re-encode during cutover
         self.assertEqual(commands, ["inspect-archive", "verify-schema5-equivalence", "inspect-archive"])
         _, new_manifest, new_state = committed[0]
@@ -225,35 +226,60 @@ class Schema5MigrationTests(unittest.TestCase):
                 )
 
     def test_verify_sdk_release_checks_all_three_channels(self):
-        def ok_gh(*args, **kwargs):
-            return SimpleNamespace(stdout=json.dumps({"tagName": "v1.0.0", "isDraft": False, "assets": [{"name": "a.whl"}]}))
+        for ver in ("0.10.0", "1.0.0"):
+            with self.subTest(ver=ver):
+                def ok_gh(*args, ver=ver, **kwargs):
+                    return SimpleNamespace(
+                        stdout=json.dumps(
+                            {"tagName": f"v{ver}", "isDraft": False, "assets": [{"name": "a.whl"}]}
+                        )
+                    )
 
-        def ok_json(url):
-            if "crates.io" in url:
-                return {"version": {"num": "1.0.0", "yanked": False}}
-            return {"info": {"version": "1.0.0"}, "urls": [{"filename": "x.whl"}]}
+                def ok_json(url, ver=ver):
+                    if "crates.io" in url:
+                        return {"version": {"num": ver, "yanked": False}}
+                    return {"info": {"version": ver}, "urls": [{"filename": "x.whl"}]}
 
-        out = migration.verify_sdk_release("repo", "1.0.0", gh_fn=ok_gh, fetch_json_fn=ok_json)
-        self.assertTrue(out["crates_io"] and out["pypi"])
+                if ver == "0.10.0":
+                    out = migration.verify_sdk_release(
+                        "repo", gh_fn=ok_gh, fetch_json_fn=ok_json
+                    )
+                else:
+                    out = migration.verify_sdk_release(
+                        "repo", ver, gh_fn=ok_gh, fetch_json_fn=ok_json
+                    )
+                self.assertEqual(out["sdk_version"], ver)
+                self.assertTrue(out["crates_io"] and out["pypi"])
 
-        with self.assertRaisesRegex(ValueError, "yanked"):
-            migration.verify_sdk_release(
-                "repo",
-                "1.0.0",
-                gh_fn=ok_gh,
-                fetch_json_fn=lambda u: {"version": {"num": "1.0.0", "yanked": True}}
-                if "crates.io" in u
-                else ok_json(u),
-            )
-        with self.assertRaisesRegex(ValueError, "yanked"):
-            migration.verify_sdk_release(
-                "repo",
-                "1.0.0",
-                gh_fn=ok_gh,
-                fetch_json_fn=lambda u: {"info": {"version": "1.0.0"}, "urls": [{"filename": "x.whl", "yanked": True}]}
-                if "pypi.org" in u
-                else ok_json(u),
-            )
+                with self.assertRaisesRegex(ValueError, "yanked"):
+                    migration.verify_sdk_release(
+                        "repo",
+                        ver,
+                        gh_fn=ok_gh,
+                        fetch_json_fn=lambda u, ver=ver, ok_json=ok_json: {
+                            "version": {"num": ver, "yanked": True}
+                        }
+                        if "crates.io" in u
+                        else ok_json(u),
+                    )
+                with self.assertRaisesRegex(ValueError, "yanked"):
+                    migration.verify_sdk_release(
+                        "repo",
+                        ver,
+                        gh_fn=ok_gh,
+                        fetch_json_fn=lambda u, ver=ver, ok_json=ok_json: {
+                            "info": {"version": ver},
+                            "urls": [{"filename": "x.whl", "yanked": True}],
+                        }
+                        if "pypi.org" in u
+                        else ok_json(u),
+                    )
+
+        with self.assertRaisesRegex(ValueError, ">= 0.10.0"):
+            migration.verify_sdk_release("repo", "0.9.1")
+        for bad in ("v0.10.0", "0.010.0", ""):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Invalid SDK version"):
+                migration.verify_sdk_release("repo", bad)
 
     def test_cutover_timeout_recovery_resumes_readback_only_without_recommit_or_reencode(self):
         v4_manifest, v4_state, v4_body, commit_sha = locked_v4_fixture()

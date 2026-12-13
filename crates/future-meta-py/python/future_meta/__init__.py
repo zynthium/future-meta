@@ -92,12 +92,19 @@ def _load_native():
         import subprocess
         import sys
 
-        root = Path(__file__).resolve().parents[4]
+        parents = Path(__file__).resolve().parents
+        if len(parents) <= 4:
+            raise
+        root = parents[4]
+        py_manifest = root / "crates/future-meta-py/Cargo.toml"
+        core_manifest = root / "crates/future-meta/Cargo.toml"
+        if not (py_manifest.is_file() and core_manifest.is_file()):
+            raise
         rust_sources = [
             *list((root / "crates/future-meta-py/src").glob("*.rs")),
             *list((root / "crates/future-meta/src").glob("*.rs")),
-            root / "crates/future-meta-py/Cargo.toml",
-            root / "crates/future-meta/Cargo.toml",
+            py_manifest,
+            core_manifest,
         ]
         candidates = [
             root / "target" / profile / name

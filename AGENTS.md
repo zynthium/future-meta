@@ -109,7 +109,7 @@ cargo run -p future-meta --features download --example online_smoke \
   SHFE.cu2701 2026-10-30
 ```
 
-Wire Schema 5 archive 需要 SDK `1.0+`；`0.9.x` 及更早版本读到 Schema 5 时在 manifest 校验与字节解码两处均返回 `UnsupportedSchemaVersion`。一旦切入 Schema 5，兼容的每日业务数据与 DCE `F` 月均价合约继续使用同一 wire 协议，不要求升级 SDK；不维护旧客户端兼容包，不改写旧 tag。`update-state.json` 使用 `schema = 2` 与 `symbol@listing_date` 稳定例外键。
+Wire Schema 5 archive 需要 SDK `0.10+`（`0.10.x` 为 `1.0` 冻结前试运行系列，`1.0+` 冻结长期稳定契约）；`0.9.x` 及更早版本读到 Schema 5 时在 manifest 校验与字节解码两处均返回 `UnsupportedSchemaVersion`。一旦切入 Schema 5，兼容的每日业务数据与 DCE `F` 月均价合约继续使用同一 wire 协议，不要求升级 SDK；不维护旧客户端兼容包，不改写旧 tag。`update-state.json` 使用 `schema = 2` 与 `symbol@listing_date` 稳定例外键。
 
 ## 提交与发版判定
 

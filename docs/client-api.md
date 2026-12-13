@@ -1,12 +1,12 @@
-# future-meta 1.0 Client API (Rust & Python)
+# future-meta 0.10+ Client API (Rust & Python)
 
-`future-meta` 1.0 loads a Wire Schema 5 archive into an immutable `FutureMeta` query snapshot. Once loaded, all lookups and cursor traversals run locally in memory with zero network access and zero hot-path heap allocations.
+`future-meta` `0.10+` (implementing the target `1.0` Schema 5 contract) loads a Wire Schema 5 archive into an immutable `FutureMeta` query snapshot. Once loaded, all lookups and cursor traversals run locally in memory with zero network access and zero hot-path heap allocations.
 
-For migrating existing 0.9 codebases, see the [0.9 -> 1.0 Migration Table](#09---10-migration-table) below and the full specification in [future-meta-1.0-api.md](design/future-meta-1.0-api.md).
+For migrating existing 0.9 codebases, see the [0.9 -> 0.10 Migration Table](#09---010-migration-table) below and the full specification in [future-meta-1.0-api.md](design/future-meta-1.0-api.md).
 
 ## Synchronous Download & Refresh (`download` feature)
 
-`future-meta` 1.0 removes all `async fn` and `tokio` dependencies from the public API. Behind the optional `download` feature, it uses synchronous `ureq 3` with `rustls` + `ring` and standard library `File::try_lock` content-addressed disk caching (MSRV Rust `1.89`). Inside an async runtime such as Tokio, wrap `load` or `Client::load` / `Client::refresh` in `tokio::task::spawn_blocking`.
+`future-meta` `0.10+` removes all `async fn` and `tokio` dependencies from the public API. Behind the optional `download` feature, it uses synchronous `ureq 3` with `rustls` + `ring` and standard library `File::try_lock` content-addressed disk caching (MSRV Rust `1.89`). Inside an async runtime such as Tokio, wrap `load` or `Client::load` / `Client::refresh` in `tokio::task::spawn_blocking`.
 
 ```rust
 use std::sync::Arc;
@@ -125,9 +125,9 @@ cost = prepared.open_amount(75000.0, 2.0)
   - `Exchange`, `TradingStatus`, and `FeeKind` subclass `str, enum.Enum` with `str(e) == e.value`.
   - All SDK errors raise `future_meta.FutureMetaError` with `.code` (all 19 Rust variants), `.subcode` (`PARSE_SYMBOL` / `INVALID_ARCHIVE`), `.non_contract_kind`, `.contract_id`, `.symbol`, and `.leg`.
 
-## 0.9 -> 1.0 Migration Table
+## 0.9 -> 0.10 Migration Table
 
-| 0.9.x API | 1.0 Replacement |
+| 0.9.x API | 0.10+ Replacement |
 | --- | --- |
 | `load_or_fetch(cfg).await` / `DownloadClient::load(cfg).await` | `load(cfg)` / `Client::load(cfg)` (synchronous; use `spawn_blocking` in async contexts) |
 | `client.meta()` | `client.snapshot()` |
