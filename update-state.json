@@ -1,5 +1,5 @@
 {
-  "archive_sha256": "ff71c90be31cf51caf5e0d35bd24b7abcb2219dc42094679629edb00bf95c6a2",
+  "archive_sha256": "052f604f805ad4a440a3153e4012af9a04d74f0da627ef504c6c7f1c5dbd7278",
   "checked_through": {
     "CFFEX": "2026-12-10",
     "CZCE": "2026-12-10",
@@ -8,7 +8,7 @@
     "INE": "2026-12-10",
     "SHFE": "2026-12-10"
   },
-  "current_release": "data-20261210T105043Z-ff71c90be31c",
+  "current_release": "data-20261210T105043Z-052f604f805a",
   "exceptions": {
     "assumed_expiry": {
       "CFFEX.IC2701@2026-11-23": "calendar-c81a8f124ba4",
@@ -610,8 +610,10 @@
     "error": "RuntimeError: Official collection incomplete: TransportUnavailable: Official transport unavailable on macos-15-intel: http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList; {\"error_type\": \"HTTPError\", \"http_status\": 566, \"reason\": \"http\"}; JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
   },
   "last_success_at": "2026-12-10T10:55:10.194498+00:00",
-  "previous_release": "data-20261208T105038Z-76284352a517",
-  "retired_releases": [],
+  "previous_release": "data-20261210T105043Z-ff71c90be31c",
+  "retired_releases": [
+    "data-20261208T105038Z-76284352a517"
+  ],
   "schema": 2,
   "source_versions": {
     "cffex_snapshot": {
