@@ -73,7 +73,7 @@ class NewProductPipelineTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
         self.rules = json.loads((ROOT / "config/official-rules.json").read_text())
-        self.state = {"checked_through": {ex: "2026-11-25" for ex in branch.EXCHANGES},
+        self.state = {"schema": 2, "checked_through": {ex: "2026-11-25" for ex in branch.EXCHANGES},
                       "source_versions": {}, "exceptions": {}}
         self.archive = {"contracts": []}
         self.store = collector.RawStore(self.work / "raw", None, False)
@@ -101,7 +101,7 @@ class NewProductPipelineTests(unittest.TestCase):
         rows = inputs.normalized_rows([record()], self.archive, runtime, {}, exceptions)
         self.assertEqual((rows[0]["lot_size"], rows[0]["tick_size"]), (1.0, 20.0))
         self.assertEqual(rows[0]["listing_date"], "2026-11-26")
-        self.assertIn("GFEX.aa2706", exceptions["assumed_expiry"])
+        self.assertIn("GFEX.aa2706@2026-11-26", exceptions["assumed_expiry"])
         self.persist(runtime, registry)
         self.state["checked_through"] = {ex: "2026-11-26" for ex in branch.EXCHANGES}
         self.archive["contracts"] = [dict(rows[0], symbol="GFEX.aa2706")]

@@ -111,6 +111,18 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
             block = self.workflow.split(f"  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
             self.assertIn("!cancelled()", block)
 
+    def test_state_schema2_upgrade_mode_is_mutually_exclusive_and_main_only(self):
+        for expected in (
+            "upgrade_state_schema2:",
+            "mode_count > 1",
+            'GITHUB_REF" != "refs/heads/main"',
+            "--upgrade-state-schema2",
+            "inputs.upgrade_state_schema2 != true",
+        ):
+            self.assertIn(expected, self.workflow)
+        verify_block = self.workflow.split("  verify:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertIn("inputs.upgrade_state_schema2 != true", verify_block)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,8 +71,11 @@ def cleanup_publication(repository, parent, manifest, state):
 def update(args):
     if getattr(args, "offline_smoke", False):
         raise ValueError("offline smoke requires the explicit runner stage entrypoint")
-    republish = args.republish_current
-    gate = None if republish else scheduled_decision()
+    republish = bool(getattr(args, "republish_current", False))
+    upgrade_schema2 = bool(getattr(args, "upgrade_state_schema2", False))
+    if republish and upgrade_schema2:
+        raise ValueError("Cannot combine republish_current and upgrade_state_schema2")
+    gate = None if (republish or upgrade_schema2) else scheduled_decision()
     if gate is not None and not gate["should_update"]:
         return {"publish": False, "reason": gate["reason"]}
     parent, manifest, old_state = branch.read(args.repo)
@@ -89,6 +92,41 @@ def update(args):
             "reason": "current_publication_verified",
             "commit": parent,
         }
+    if upgrade_schema2:
+        if old_state["schema"] == 2:
+            return {
+                "publish": False,
+                "upgraded": False,
+                "reason": "already_schema_2",
+                "commit": parent,
+            }
+        args.work_dir.mkdir(parents=True, exist_ok=False)
+        _, archive = restore_archive(manifest, args.work_dir)
+        upgraded = branch.upgrade_state_to_schema2(old_state, archive)
+        branch.validate(manifest, upgraded)
+        parent = branch.commit(
+            args.repo,
+            parent,
+            manifest,
+            upgraded,
+            "data: upgrade update-state.json to schema 2",
+        )
+        publish_data.verify_live(args.repo, parent, manifest, upgraded)
+        exceptions = upgraded.get("exceptions", {})
+        return {
+            "publish": False,
+            "upgraded": True,
+            "reason": "state_upgraded_to_schema_2",
+            "commit": parent,
+            "assumed_expiry_count": len(exceptions.get("assumed_expiry") or {}),
+            "without_observations_count": len(
+                exceptions.get("without_observations") or []
+            ),
+        }
+    if old_state["schema"] != 2:
+        raise ValueError(
+            "update-state.json must be schema 2 before daily collection; run upgrade_state_schema2 first"
+        )
     evaluated = datetime.fromisoformat(gate["evaluated_at"])
     slot = f"{evaluated.date().isoformat()}:{gate['slot']}"
     if old_state.get("last_attempt") and old_state["last_attempt"]["slot"] == slot:
@@ -218,12 +256,19 @@ def main():
         action="store_true",
         help="Verify current public state without exchange access",
     )
+    parser.add_argument(
+        "--upgrade-state-schema2",
+        action="store_true",
+        help="Upgrade data branch update-state.json from schema 1 to schema 2 without exchange access",
+    )
     parser.add_argument("--phase", choices=("prepare", "check", "primary", "backup", "finalize"))
     parser.add_argument("--runner", choices=("ubuntu-latest", "macos-15-intel"))
     parser.add_argument("--offline-smoke", action="store_true", help="Test runner handoff with blocked official transports")
     args = parser.parse_args()
     if args.offline_smoke and (not args.phase or args.republish_current):
         parser.error("offline smoke requires a runner phase and cannot republish current data")
+    if args.upgrade_state_schema2 and (args.republish_current or args.offline_smoke or args.phase):
+        parser.error("upgrade_state_schema2 cannot be combined with republish, offline smoke, or runner stages")
     if args.phase:
         if args.republish_current:
             parser.error("Runner stages cannot republish current data")

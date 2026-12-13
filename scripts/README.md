@@ -113,7 +113,7 @@ xvfb-run -a python3 scripts/update_official.py \
 
 `audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<日期>-<时段>/` 写出单独带时间的 `rule-audit.json`，不发布、不推进日更检查点。同一时段原子占用一次，运行中或失败后重复触发均跳过。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍受官方日历和访问窗口限制。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
 
-`migrate_archive_state.py` 是一次性本地迁移工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
+`migrate_archive_state.py` 是一次性本地迁移工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态（`schema: 2`，`exceptions` 使用 `symbol@listing_date` 键）与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
 
 ## 日更新品种自动接入
 

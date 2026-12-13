@@ -189,6 +189,38 @@ class AdmissionTests(unittest.TestCase):
         self.read.assert_not_called()
         self.ci.assert_not_called()
 
+    def test_schema1_blocks_due_collection_but_still_allows_health_checks(self):
+        self.state["schema"] = 1
+        blocked = admission.assess("repo", at("2026-11-03T18:35"))
+        self.assertFalse(blocked["ok"])
+        self.assertFalse(blocked["should_update"])
+        self.assertEqual(blocked["reason"], "state_schema_upgrade_required")
+        self.ci.assert_not_called()
+        self.write.assert_not_called()
+
+        healthy = admission.assess("repo", at("2026-10-30T20:17"), health_only=True)
+        self.assertTrue(healthy["ok"])
+        self.assertEqual(healthy["reason"], "checkpoint_verified")
+
+    def test_explicit_state_schema_upgrade_requires_verified_ci_only(self):
+        with (
+            patch.object(sys, "argv", ["admission", "--repo", "repo", "--upgrade-state-schema2"]),
+            patch.dict(os.environ, {}, clear=True),
+            contextlib.redirect_stdout(io.StringIO()) as stream,
+        ):
+            admission.main()
+        payload = json.loads(stream.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["should_update"])
+        self.assertEqual(payload["reason"], "explicit_state_schema_upgrade")
+        self.read.assert_not_called()
+        self.ci.assert_called_once_with("repo")
+
+        self.ci.return_value = None
+        denied = admission.admit_state_schema_upgrade("repo")
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["reason"], "ci_not_verified")
+
 
 class FullCiTests(unittest.TestCase):
     def setUp(self):

@@ -9,6 +9,7 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import data_branch as branch
 from update_schedule import CALENDAR
 
 
@@ -231,7 +232,11 @@ def normalized_rows(records, archive, rules, lifecycles, exceptions):
         previous = known.get(symbol)
         if symbol in lifecycles:
             listing, expires = lifecycles[symbol]
-            exceptions.get("assumed_expiry", {}).pop(symbol, None)
+            if not listing or not expires:
+                raise ValueError(f"Incomplete lifecycle: {symbol}")
+            exceptions.get("assumed_expiry", {}).pop(
+                branch.exception_key(symbol, listing), None
+            )
         elif record["exchange"] in ("SHFE", "INE"):
             raise ValueError(f"Missing dated official CBI: {symbol}")
         elif previous:
@@ -249,7 +254,9 @@ def normalized_rows(records, archive, rules, lifecycles, exceptions):
                     ).hexdigest()[:12]
                 )
                 exceptions.setdefault("assumptions", {})[key] = assumption
-                exceptions.setdefault("assumed_expiry", {})[symbol] = key
+                exceptions.setdefault("assumed_expiry", {})[
+                    branch.exception_key(symbol, listing)
+                ] = key
         if not listing or not expires:
             raise ValueError(f"Incomplete lifecycle: {symbol}")
         if observed > expires and record["exchange"] == "CFFEX":
@@ -343,6 +350,12 @@ def cffex_baseline(archive, previous):
 def collect_interval(archive, state, rules, days, work):
     """Collect every missing daily snapshot, sharing one cache/browser session."""
     import collect_settle_params as collector
+
+    if state.get("schema") != 2:
+        raise ValueError(
+            "update-state.json must be schema 2 before daily collection; run upgrade_state_schema2 first"
+        )
+    branch.validate_exceptions_schema2(state.get("exceptions"))
 
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -445,11 +458,15 @@ def collect_interval(archive, state, rules, days, work):
             snapshots.append(
                 {"exchange": exchange, "trade_date": day, "rows": normalized}
             )
-    observed_symbols = {r["symbol"] for s in snapshots for r in s["rows"]}
+    observed_keys = {
+        branch.exception_key(r["symbol"], r["listing_date"])
+        for s in snapshots
+        for r in s["rows"]
+    }
     exceptions["without_observations"] = [
-        s
-        for s in exceptions.get("without_observations", [])
-        if s not in observed_symbols
+        entry
+        for entry in exceptions.get("without_observations", [])
+        if entry not in observed_keys
     ]
     return snapshots, source_versions, exceptions
 

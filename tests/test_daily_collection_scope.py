@@ -76,6 +76,7 @@ class DailyCollectionScopeTests(unittest.TestCase):
             "sha256": hashlib.sha256(b"approved").hexdigest(),
         }
         state = {
+            "schema": 2,
             "checked_through": {ex: "2026-10-28" for ex in symbols},
             "source_versions": {
                 "cffex_snapshot": anchor,

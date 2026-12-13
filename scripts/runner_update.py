@@ -71,6 +71,10 @@ def prepare(args):
     if gate is not None and not gate["should_update"]:
         return emit({"prepared": False, "reason": gate["reason"]})
     parent, manifest, state = branch.read(args.repo)
+    if not smoke and state["schema"] != 2:
+        raise ValueError(
+            "update-state.json must be schema 2 before daily collection; run upgrade_state_schema2 first"
+        )
     prior = next(iter(state["checked_through"].values()))
     if smoke:
         moment = now()

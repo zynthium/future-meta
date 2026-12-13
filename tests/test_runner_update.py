@@ -38,11 +38,31 @@ class RunnerUpdateTests(unittest.TestCase):
         self.assertEqual(output.read_text(), "needs_backup=true\n")
 
     def test_offline_smoke_cannot_fall_through_to_legacy_online_cli(self):
-        for flags in (("--offline-smoke",), ("--republish-current", "--offline-smoke")):
+        for flags in (
+            ("--offline-smoke",),
+            ("--republish-current", "--offline-smoke"),
+            ("--upgrade-state-schema2", "--republish-current"),
+            ("--upgrade-state-schema2", "--phase", "prepare"),
+            ("--upgrade-state-schema2", "--offline-smoke", "--phase", "prepare"),
+        ):
             with self.subTest(flags=flags), patch.object(sys, "argv", ["update_official.py", "--work-dir", str(self.work), *flags]), patch.object(update, "update") as online:
                 with self.assertRaises(SystemExit):
                     update.main()
                 online.assert_not_called()
+
+    def test_prepare_rejects_schema1_before_committing_running_or_downloading(self):
+        manifest, state = snapshot()
+        state["schema"] = 1
+        with (
+            patch.object(update, "scheduled_decision", return_value={"should_update": True, "slot": "evening", "evaluated_at": "2026-11-02T18:45:00+08:00"}),
+            patch.object(branch, "read", return_value=("parent", manifest, state)),
+            patch.object(branch, "commit") as commit,
+            patch.object(update.publish_data, "download_asset") as download,
+        ):
+            with self.assertRaisesRegex(ValueError, "schema 2"):
+                runner.prepare(self.args)
+        commit.assert_not_called()
+        download.assert_not_called()
 
     def test_offline_flag_is_also_rejected_by_direct_legacy_entrypoint(self):
         self.args.offline_smoke = True

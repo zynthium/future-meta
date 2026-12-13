@@ -16,6 +16,10 @@ on:
         description: Run read-only checkpoint health check without collecting
         type: boolean
         default: false
+      upgrade_state_schema2:
+        description: Upgrade data branch update-state.json from schema 1 to schema 2 without exchange access
+        type: boolean
+        default: false
 concurrency:
   group: future-meta-production-official-update
   cancel-in-progress: false
@@ -44,9 +48,17 @@ jobs:
           REPUBLISH_CURRENT: ${{ inputs.republish_current && 'true' || 'false' }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
           HEALTH_ONLY: ${{ github.event.schedule == '17 12 * * 1-5' || inputs.health_only }}
+          UPGRADE_STATE_SCHEMA2: ${{ inputs.upgrade_state_schema2 && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          if [[ "$OFFLINE_SMOKE" == true && "$REPUBLISH_CURRENT" == true ]]; then exit 1; fi
+          mode_count=0
+          for flag in "$REPUBLISH_CURRENT" "$OFFLINE_SMOKE" "$HEALTH_ONLY" "$UPGRADE_STATE_SCHEMA2"; do
+            if [[ "$flag" == true ]]; then mode_count=$((mode_count + 1)); fi
+          done
+          if (( mode_count > 1 )); then
+            echo "::error::Specify at most one explicit workflow mode" >&2
+            exit 1
+          fi
           args=()
           if [[ "$OFFLINE_SMOKE" == true ]]; then
             echo 'should_update=true' >> "$GITHUB_OUTPUT"
@@ -55,6 +67,12 @@ jobs:
             args+=(--republish-current)
           elif [[ "$HEALTH_ONLY" == true ]]; then
             args+=(--health-only)
+          elif [[ "$UPGRADE_STATE_SCHEMA2" == true ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "::error::upgrade_state_schema2 may only run from refs/heads/main" >&2
+              exit 1
+            fi
+            args+=(--upgrade-state-schema2)
           fi
           python scripts/update_admission.py --repo "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT" ${args[@]+"${args[@]}"}
       - name: Prepare one logical attempt and choose runners from bounded health
@@ -233,7 +251,7 @@ jobs:
     needs: [admission, primary, backup]
     if: >-
       always() && !cancelled() && (needs.admission.outputs.should_update == 'true' ||
-      (needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.republish_current && inputs.offline_smoke != true))
+      (needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && (inputs.republish_current || inputs.upgrade_state_schema2) && inputs.offline_smoke != true))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: write}
@@ -243,7 +261,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
       - uses: actions/download-artifact@v4
-        if: inputs.republish_current != true
+        if: inputs.republish_current != true && inputs.upgrade_state_schema2 != true
         continue-on-error: true
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.backup.outputs.handoff_uploaded == 'true' && 'backup' || needs.primary.outputs.handoff_uploaded == 'true' && 'primary' || 'prepare' }}
@@ -256,6 +274,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPUBLISH_CURRENT: ${{ inputs.republish_current && 'true' || 'false' }}
+          UPGRADE_STATE_SCHEMA2: ${{ inputs.upgrade_state_schema2 && 'true' || 'false' }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
         run: |
           set -euo pipefail
@@ -263,6 +282,7 @@ jobs:
           python -m pip install requests
           args=(--phase finalize)
           if [[ "$REPUBLISH_CURRENT" == true ]]; then args=(--republish-current); fi
+          if [[ "$UPGRADE_STATE_SCHEMA2" == true ]]; then args=(--upgrade-state-schema2); fi
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
           python -u scripts/update_official.py --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"} 2>&1 | tee data/update.log
       - name: Retain summary diagnostics only
@@ -279,7 +299,7 @@ jobs:
 
   verify:
     needs: [admission, update]
-    if: always() && !cancelled() && needs.admission.result == 'success' && needs.update.result != 'skipped' && inputs.republish_current != true && inputs.offline_smoke != true
+    if: always() && !cancelled() && needs.admission.result == 'success' && needs.update.result != 'skipped' && inputs.republish_current != true && inputs.upgrade_state_schema2 != true && inputs.offline_smoke != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {contents: read}

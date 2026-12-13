@@ -94,6 +94,12 @@ def assess(repository, now=None, health_only=False):
                 "reason": "slot_already_attempted",
                 "last_attempt": attempt,
             }
+        if state["schema"] != 2:
+            return {
+                **result,
+                "ok": False,
+                "reason": "state_schema_upgrade_required",
+            }
         ci_url = verified_ci(repository)
         if not ci_url:
             return {**result, "ok": False, "reason": "ci_not_verified"}
@@ -138,6 +144,19 @@ def emit(result, github_output=None):
         )
 
 
+def admit_state_schema_upgrade(repository):
+    """Gate one-shot update-state schema 2 upgrade on verified main CI."""
+    ci_url = verified_ci(repository)
+    if not ci_url:
+        return {"should_update": False, "ok": False, "reason": "ci_not_verified"}
+    return {
+        "should_update": False,
+        "ok": True,
+        "reason": "explicit_state_schema_upgrade",
+        "ci_url": ci_url,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="zynthium/future-meta")
@@ -148,6 +167,7 @@ def main():
     )
     mode.add_argument("--republish-current", action="store_true")
     mode.add_argument("--health-only", action="store_true")
+    mode.add_argument("--upgrade-state-schema2", action="store_true")
     args = parser.parse_args()
     if args.republish_current:
         result = {
@@ -155,6 +175,8 @@ def main():
             "ok": True,
             "reason": "explicit_publication_verification",
         }
+    elif args.upgrade_state_schema2:
+        result = admit_state_schema_upgrade(args.repo)
     elif args.verify_through:
         result = verify_through(args.repo, args.verify_through)
     else:

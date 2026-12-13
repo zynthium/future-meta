@@ -94,7 +94,7 @@ class NewProductCollectionTests(unittest.TestCase):
         self.assertEqual(self.state, original)
         self.assertEqual(len(self.calls), 4)
         self.assertIn("GFEX.aa", versions["new_products"]["products"])
-        self.assertIn("GFEX.aa2706", exceptions["assumed_expiry"])
+        self.assertIn("GFEX.aa2706@2026-11-26", exceptions["assumed_expiry"])
         self.state["source_versions"] = versions
         self.state["exceptions"] = exceptions
         self.state["checked_through"] = {ex: days[-1] for ex in branch.EXCHANGES}

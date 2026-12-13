@@ -37,8 +37,8 @@ def extract(backup, out, rules_out):
             "assumptions": {},
             "without_observations": [],
         }
-        for symbol, provenance in conn.execute(
-            "select c.symbol,p.provenance_json from contracts c join rebuild_contract_provenance p on p.contract_id=c.id"
+        for symbol, listing_date, provenance in conn.execute(
+            "select c.symbol,c.listing_date,p.provenance_json from contracts c join rebuild_contract_provenance p on p.contract_id=c.id"
         ):
             data = json.loads(provenance)
             field = data.get("official_fields", {}).get("expiry_date", {})
@@ -51,11 +51,17 @@ def extract(backup, out, rules_out):
                     ).hexdigest()[:12]
                 )
                 exceptions["assumptions"][key] = assumption
-                exceptions["assumed_expiry"][symbol] = key
+                exceptions["assumed_expiry"][
+                    branch.exception_key(symbol, listing_date)
+                ] = key
+        exceptions["assumed_expiry"] = {
+            k: exceptions["assumed_expiry"][k]
+            for k in sorted(exceptions["assumed_expiry"])
+        }
         exceptions["without_observations"] = [
-            r[0]
+            branch.exception_key(r[0], r[1])
             for r in conn.execute(
-                "select symbol from contracts c where not exists(select 1 from official_observations o where o.contract_id=c.id) order by symbol"
+                "select symbol,listing_date from contracts c where not exists(select 1 from official_observations o where o.contract_id=c.id) order by symbol,listing_date"
             )
         ]
         snapshot = conn.execute(
@@ -65,7 +71,7 @@ def extract(backup, out, rules_out):
     if summary["source"] != "fresh_collector_outputs_no_seed" or snapshot is None:
         raise ValueError("Migration requires an official, verified source baseline")
     state = {
-        "schema": 1,
+        "schema": 2,
         "archive_sha256": manifest["sha256"],
         "checked_through": {e: through for e in branch.EXCHANGES},
         "last_attempt": None,

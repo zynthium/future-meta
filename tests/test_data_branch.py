@@ -25,7 +25,7 @@ def snapshot():
         ],
     }
     state = {
-        "schema": 1,
+        "schema": 2,
         "archive_sha256": manifest["sha256"],
         "checked_through": {e: "2026-10-30" for e in branch.EXCHANGES},
         "last_attempt": None,
@@ -143,6 +143,114 @@ class BranchTests(unittest.TestCase):
         state["archive_sha256"] = "b" * 64
         with self.assertRaisesRegex(ValueError, "SHA"):
             branch.validate(manifest, state)
+
+    def test_validate_accepts_transitional_schema1_and_enforces_schema2_keys(self):
+        manifest, state = snapshot()
+        state1 = copy.deepcopy(state)
+        state1["schema"] = 1
+        state1["exceptions"] = {
+            "assumed_expiry": {"CZCE.ZC801": "calendar-1"},
+            "without_observations": ["CFFEX.IC2702"],
+        }
+        branch.validate(manifest, state1)
+
+        state["exceptions"] = {
+            "assumptions": {"calendar-1": {"year": 2027}},
+            "assumed_expiry": {
+                "CZCE.ZC801@2027-01-11": "calendar-1",
+                "DCE.l2611F@2025-10-29": "calendar-1",
+            },
+            "without_observations": ["CFFEX.IC2702@2026-12-21"],
+        }
+        branch.validate(manifest, state)
+
+        for bad_schema in (0, 3):
+            bad = copy.deepcopy(state)
+            bad["schema"] = bad_schema
+            with self.assertRaisesRegex(ValueError, "Unsupported publication schema"):
+                branch.validate(manifest, bad)
+
+        for bad_exceptions in (
+            None,
+            {"assumed_expiry": {"CZCE.ZC801": "calendar-1"}, "assumptions": {"calendar-1": {}}},
+            {"assumed_expiry": {"CZCE.ZC801@2026-02-30": "calendar-1"}, "assumptions": {"calendar-1": {}}},
+            {"assumed_expiry": {"BADEX.cu2701@2026-01-01": "calendar-1"}, "assumptions": {"calendar-1": {}}},
+            {"assumed_expiry": {"CZCE.ZC801@2027-01-11": "calendar-missing"}, "assumptions": {}},
+            {"without_observations": ["CFFEX.IC2702"]},
+            {"without_observations": ["CFFEX.IC2702@2026-12-21", "CFFEX.IC2702@2026-12-21"]},
+        ):
+            bad = copy.deepcopy(state)
+            bad["exceptions"] = bad_exceptions
+            with self.subTest(bad_exceptions=bad_exceptions), self.assertRaises(ValueError):
+                branch.validate(manifest, bad)
+
+    def test_upgrade_state_to_schema2_resolves_unique_identities_and_fails_closed(self):
+        manifest, state = snapshot()
+        state["schema"] = 1
+        state["last_success_at"] = "2026-12-10T10:55:10+00:00"
+        state["source_versions"] = {"cffex_snapshot": {"date": "2026-11-27"}}
+        state["transport_health"] = {"version": 1, "buckets": []}
+        state["exceptions"] = {
+            "assumptions": {"calendar-1": {"year": 2027}},
+            "assumed_expiry": {
+                "DCE.l2611F": "calendar-1",
+                "CZCE.ZC701": "calendar-1",
+            },
+            "without_observations": ["CFFEX.IC2702"],
+        }
+        archive = {
+            "contracts": [
+                {"id": 1, "symbol": "CZCE.ZC701", "listing_date": "20260112"},
+                {"id": 2, "symbol": "DCE.l2611F", "listing_date": "2025-10-29"},
+                {"id": 3, "symbol": "CFFEX.IC2702", "listing_date": "20261221"},
+            ]
+        }
+        upgraded = branch.upgrade_state_to_schema2(state, archive)
+        branch.validate(manifest, upgraded)
+        self.assertEqual(upgraded["schema"], 2)
+        self.assertEqual(
+            list(upgraded["exceptions"]["assumed_expiry"].items()),
+            [
+                ("CZCE.ZC701@2026-01-12", "calendar-1"),
+                ("DCE.l2611F@2025-10-29", "calendar-1"),
+            ],
+        )
+        self.assertEqual(
+            upgraded["exceptions"]["without_observations"],
+            ["CFFEX.IC2702@2026-12-21"],
+        )
+        for field in (
+            "archive_sha256",
+            "checked_through",
+            "last_attempt",
+            "last_success_at",
+            "current_release",
+            "previous_release",
+            "source_versions",
+            "transport_health",
+        ):
+            self.assertEqual(upgraded.get(field), state.get(field))
+        self.assertEqual(upgraded["exceptions"]["assumptions"], state["exceptions"]["assumptions"])
+
+        with self.assertRaisesRegex(ValueError, "schema 1"):
+            branch.upgrade_state_to_schema2(upgraded, archive)
+        with self.assertRaisesRegex(ValueError, "uniquely resolve"):
+            branch.upgrade_state_to_schema2(state, {"contracts": []})
+        dup_archive = {
+            "contracts": archive["contracts"]
+            + [{"id": 99, "symbol": "CZCE.ZC701", "listing_date": "20160112"}]
+        }
+        with self.assertRaisesRegex(ValueError, "matches=2"):
+            branch.upgrade_state_to_schema2(state, dup_archive)
+        no_listing = {
+            "contracts": [
+                {"id": 1, "symbol": "CZCE.ZC701", "listing_date": None},
+                {"id": 2, "symbol": "DCE.l2611F", "listing_date": "2025-10-29"},
+                {"id": 3, "symbol": "CFFEX.IC2702", "listing_date": "20261221"},
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, "date string"):
+            branch.upgrade_state_to_schema2(state, no_listing)
 
 
 if __name__ == "__main__":

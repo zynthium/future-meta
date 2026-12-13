@@ -93,7 +93,7 @@ class GfexLiRulesTests(unittest.TestCase):
                 self.assertEqual(row["spec_effective_at"], "2026-11-26T00:00:00+08:00")
                 self.assertEqual(row["open_fee"]["value"], 1.0)
                 self.assertEqual(row["close_today_fee"]["value"], 0.0)
-                key = exceptions["assumed_expiry"][row["symbol"]]
+                key = exceptions["assumed_expiry"][f'{row["symbol"]}@{row["listing_date"]}']
                 self.assertEqual(
                     exceptions["assumptions"][key],
                     self.rules["lifecycle_calendars"]["2027"]["assumption"],

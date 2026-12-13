@@ -31,7 +31,7 @@ let meta = future_meta::load_or_fetch(config).await?;
 - `last_success_at`：最近日度参数检查成功时刻；无业务变化也更新，不表示规格文档重新核验。
 - `checked_through`：六所日度参数完整核验到的交易日，原子推进。
 - `archive_sha256`、`current_release`、`previous_release`：检查点对应的数据。
-- `exceptions`：既有未知、无观测合约及明确日历假设；不作为已确认历史补值。
+- `exceptions`：既有未知、无观测合约及明确日历假设；不作为已确认历史补值。`update-state.json` `schema: 2` 将 `exceptions.assumed_expiry` 与 `exceptions.without_observations` 统一以 `EXCHANGE.local@YYYY-MM-DD`（`symbol@listing_date`）为键，避免同名跨年代合约撞号时继承旧假设。
 - `source_versions.cffex_snapshot`：已核对的有效中金所参数快照。
 - `source_versions.new_products`：按需自动接入的官方新品种规则、原件 URL/SHA、明确上市批次、生命周期和绑定校验；不含原文，仅随六所完整批次成功推进。
 - `source_versions.specifications`：静态规格采用 `approved_rules` 模式，记录配置 SHA、`approved_through` 和 `live_check_performed=false`。日更不会推进规格批准日期；独立规则审阅时间保存在本地 `rule-audit.json`。
@@ -123,6 +123,13 @@ gh workflow run update-fee-data.yml --ref main -f republish_current=true
 gh run watch <run-id> --exit-status
 curl --fail --location https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json
 curl --fail --location https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json
+```
+
+`update-state.json` 从 `schema: 1` 升级至 `schema: 2` 同样通过无交易所访问的显式入口（仅限 `main` 通过完整 `ci.yml` 后执行），原子提交状态升版并读回固定 URL，不改写 `manifest.json`、archive、检查点或既有时间戳：
+
+```bash
+gh workflow run update-fee-data.yml --ref main -f upgrade_state_schema2=true
+gh run watch <run-id> --exit-status
 ```
 
 本地直接执行会真实写数据分支，并可能创建数据 Release，仅在已获更新/发布授权时使用：

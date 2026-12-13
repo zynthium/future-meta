@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from datetime import datetime
@@ -311,3 +312,180 @@ class FeeNormalizationTests(unittest.TestCase):
             inputs.fee("rate_per_10k", 0)["kind"], "TurnoverRatePerTenThousand"
         )
         self.assertIsNone(inputs.fee("cny_per_lot", None, optional=True))
+
+
+class Schema2ExceptionsTests(unittest.TestCase):
+    def test_normalized_rows_keys_assumed_expiry_by_symbol_and_listing_date(self):
+        rules = {
+            "specifications": [
+                {
+                    "exchange": "SHFE",
+                    "product": "cu",
+                    "full_symbol": "",
+                    "valid_from": "2020-01-01",
+                    "valid_to": "",
+                    "lot_size": 5.0,
+                    "tick_size": 10.0,
+                    "valid_from_phase": "date",
+                },
+                {
+                    "exchange": "CZCE",
+                    "product": "ZC",
+                    "full_symbol": "",
+                    "valid_from": "2020-01-01",
+                    "valid_to": "",
+                    "lot_size": 100.0,
+                    "tick_size": 0.2,
+                    "valid_from_phase": "date",
+                },
+            ],
+            "lifecycle_calendars": {
+                "2026": {"closed_weekdays": []},
+                "2027": {"closed_weekdays": [], "assumption": {"year": 2027}},
+            },
+        }
+        archive = {"contracts": []}
+        exceptions = {
+            "assumptions": {},
+            "assumed_expiry": {
+                "SHFE.cu2701@2016-01-18": "calendar-old",
+                "SHFE.cu2701@2026-01-18": "calendar-new",
+            },
+        }
+        shfe_record = {
+            "date": "2026-11-02",
+            "exchange": "SHFE",
+            "symbol": "cu2701",
+            "fee_type": "rate_per_10k",
+            "long_margin_ratio": 10.0,
+            "short_margin_ratio": 11.0,
+            "open_fee": 0.5,
+            "offset_fee": 0.5,
+            "close_today_fee": 0.5,
+        }
+        czce_record = {
+            "date": "2026-11-02",
+            "exchange": "CZCE",
+            "symbol": "ZC701",
+            "fee_type": "cny_per_lot",
+            "long_margin_ratio": 10.0,
+            "short_margin_ratio": 11.0,
+            "open_fee": 1.0,
+            "offset_fee": 1.0,
+            "close_today_fee": 1.0,
+        }
+        rows = inputs.normalized_rows(
+            [shfe_record, czce_record],
+            archive,
+            rules,
+            {"SHFE.cu2701": ("2026-01-18", "2027-01-15")},
+            exceptions,
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertNotIn("SHFE.cu2701@2026-01-18", exceptions["assumed_expiry"])
+        self.assertIn("SHFE.cu2701@2016-01-18", exceptions["assumed_expiry"])
+        czce_key = f"CZCE.ZC701@{rows[1]['listing_date']}"
+        self.assertIn(czce_key, exceptions["assumed_expiry"])
+        self.assertNotIn("CZCE.ZC701", exceptions["assumed_expiry"])
+
+    def test_collect_interval_requires_schema2_and_clears_without_observations_by_identity(self):
+        import csv
+        import hashlib
+        import tempfile
+        import collect_contract_specs as specs
+        import collect_settle_params as collector
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "schema 2"):
+                inputs.collect_interval(
+                    {"contracts": []},
+                    {"schema": 1, "checked_through": {"SHFE": "2026-11-01"}, "source_versions": {}, "exceptions": {}},
+                    {},
+                    ["2026-11-02"],
+                    tmp,
+                )
+            rules = {
+                "approved_through": "2026-10-30",
+                "specifications": [
+                    {
+                        "exchange": ex,
+                        "product": prod,
+                        "full_symbol": "",
+                        "valid_from": "2020-01-01",
+                        "valid_to": "",
+                        "lot_size": 10.0,
+                        "tick_size": 1.0,
+                        "valid_from_phase": "date",
+                    }
+                    for ex, prod in (
+                        ("CFFEX", "IC"),
+                        ("CZCE", "SR"),
+                        ("DCE", "m"),
+                        ("GFEX", "si"),
+                        ("INE", "sc"),
+                        ("SHFE", "cu"),
+                    )
+                ],
+                "lifecycle_calendars": {"2026": {"closed_weekdays": []}, "2027": {"closed_weekdays": []}},
+            }
+            symbols = {"SHFE": "cu2701", "INE": "sc2701", "CZCE": "SR701", "GFEX": "si2701", "DCE": "m2701", "CFFEX": "IC2702"}
+            archive = {
+                "contracts": [
+                    {
+                        "symbol": f"{ex}.{sym}",
+                        "listing_date": "20261221" if sym == "IC2702" else "20260101",
+                        "expiry_date": "20270219" if sym == "IC2702" else "20270115",
+                        "lot_size": 10.0,
+                        "tick_size": 1.0,
+                    }
+                    for ex, sym in symbols.items()
+                ]
+            }
+            anchor = {"date": "2026-12-18", "url": "http://www.cffex.com.cn/old.csv", "sha256": hashlib.sha256(b"a").hexdigest()}
+            state = {
+                "schema": 2,
+                "checked_through": {ex: "2026-12-18" for ex in symbols},
+                "source_versions": {"cffex_snapshot": anchor},
+                "exceptions": {"without_observations": ["CFFEX.IC2702@2026-12-21", "CFFEX.IC2702@2017-01-01"]},
+            }
+
+            def row(ex, day):
+                return {
+                    "exchange": ex, "date": day, "symbol": symbols[ex],
+                    "variety": symbols[ex].rstrip("0123456789"), "fee_type": "cny_per_lot",
+                    "long_margin_ratio": 10, "short_margin_ratio": 11,
+                    "hedge_long_margin_ratio": 10, "hedge_short_margin_ratio": 11,
+                    "open_fee": 1, "offset_fee": 1, "close_today_fee": 0, "intraday_open_fee": 1,
+                }
+
+            def cbi(url):
+                return json.dumps({
+                    "report_date": "20261221",
+                    "ContractBaseInfo": [
+                        {"INSTRUMENTID": symbols[ex], "TRADINGDAY": "20261221", "OPENDATE": "20260101", "EXPIREDATE": "20270115"}
+                        for ex in ("SHFE", "INE")
+                    ],
+                }).encode()
+
+            def dce(days, path, store, futures_only):
+                with open(path, "a", newline="") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=collector.CSV_COLUMNS)
+                    for d in days:
+                        r = row("DCE", d)
+                        writer.writerow({k: r.get(k, "") for k in collector.CSV_COLUMNS})
+
+            with (
+                patch.object(collector, "fetch_shfe_ine", side_effect=lambda day, ex, store, **kw: [row(ex, day)]),
+                patch.object(collector, "fetch_czce", side_effect=lambda day, store: [row("CZCE", day)]),
+                patch.object(collector, "fetch_gfex_day", side_effect=lambda day, store: [row("GFEX", day)]),
+                patch.object(specs, "fetch_cbi_body", side_effect=cbi),
+                patch.object(collector, "collect_dce", side_effect=dce),
+                patch.object(collector, "get_cffex_catalog", return_value=[(anchor["date"], anchor["url"])]),
+                patch.object(collector.RawStore, "get", return_value=b"a"),
+                patch.object(collector, "validate_records", side_effect=lambda recs, *a: recs),
+                patch.object(inputs, "cffex_baseline", return_value=[row("CFFEX", "2026-12-18")]),
+            ):
+                _, _, updated_exceptions = inputs.collect_interval(
+                    archive, state, rules, ["2026-12-21"], Path(tmp) / "run"
+                )
+            self.assertEqual(updated_exceptions["without_observations"], ["CFFEX.IC2702@2017-01-01"])
