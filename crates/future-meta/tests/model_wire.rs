@@ -207,6 +207,45 @@ fn fixed_wire_v5_sample_archive() -> FeeArchive {
     archive
 }
 
+fn fixed_wire_v5_sample_v2_archive() -> FeeArchive {
+    let mut archive = fixed_wire_v5_sample_archive();
+    archive.generated_at = ts("2026-12-11T10:50:43.459459+00:00");
+    archive.last_fee_change_date = td("2026-12-11");
+
+    // Contract 35 (SHFE.cu2701) switches spec lot_size 5.0 -> 10.0 and fee rule at 2026-12-10T21:00+08:00
+    archive.specs[3].trading_date_to = Some(td("2026-12-11"));
+    archive.specs[3].effective_to = Some(ts("2026-12-10T21:00:00+08:00"));
+    archive.specs.push(ContractSpec::new(
+        ContractId::new(35),
+        10.0,
+        10.0,
+        td("2026-12-11"),
+        None,
+        ts("2026-12-10T21:00:00+08:00"),
+        None,
+    ));
+
+    archive.fees[4].trading_date_to = Some(td("2026-12-11"));
+    archive.fees[4].effective_to = Some(ts("2026-12-10T21:00:00+08:00"));
+    archive.fees.push(ContractFee::new(
+        ContractId::new(35),
+        Some(10.0),
+        Some(11.0),
+        FeeSpec::cny_per_lot(12.5).unwrap(),
+        FeeSpec::zero(),
+        FeeSpec::cny_per_lot(25.0).unwrap(),
+        Some(FeeSpec::cny_per_lot(10.0).unwrap()),
+        TradingStatus::Trading,
+        td("2026-12-11"),
+        None,
+        ts("2026-12-10T21:00:00+08:00"),
+        None,
+    ));
+
+    archive.canonicalize();
+    archive
+}
+
 #[test]
 fn crate_constants_and_time_primitives_match_spec() {
     assert_eq!(SCHEMA_VERSION, 5);
@@ -746,6 +785,12 @@ fn fixed_wire_v5_sample_fixture_roundtrips_and_matches_bytes() {
     assert_eq!(decoded, expected);
     assert_eq!(decoded.generated_at.unix_nanos(), 1_796_899_843_459_459_000);
     assert_eq!(decoded.encode().unwrap(), fixture_bytes);
+
+    let v2 = fixed_wire_v5_sample_v2_archive();
+    let v2_bytes: &[u8] = include_bytes!("fixtures/wire_v5_sample_v2.fmeta.zst");
+    let decoded_v2 = FeeArchive::decode(v2_bytes).expect("v2 fixture must decode cleanly");
+    assert_eq!(decoded_v2, v2);
+    assert_eq!(decoded_v2.encode().unwrap(), v2_bytes);
 }
 
 #[test]

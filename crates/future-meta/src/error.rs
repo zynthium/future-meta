@@ -281,4 +281,14 @@ impl FutureMetaError {
     pub(crate) fn invalid_trading_date(msg: impl Into<String>) -> Self {
         Self::InvalidTradingDate(msg.into().into())
     }
+
+    #[cfg(feature = "download")]
+    pub(crate) fn invalid_manifest(msg: impl Into<String>) -> Self {
+        Self::InvalidManifest(msg.into().into())
+    }
+
+    #[cfg(feature = "download")]
+    pub(crate) fn download(msg: impl Into<String>) -> Self {
+        Self::Download(msg.into().into())
+    }
 }

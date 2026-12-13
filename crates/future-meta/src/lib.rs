@@ -38,7 +38,13 @@
 //! ```compile_fail
 //! use future_meta::query;
 //! ```
+//!
+//! ```compile_fail
+//! use future_meta::download;
+//! ```
 
+#[cfg(feature = "download")]
+mod download;
 mod error;
 mod model;
 mod query;
@@ -46,6 +52,8 @@ mod symbol;
 mod time;
 mod wire;
 
+#[cfg(feature = "download")]
+pub use crate::download::{Client, DownloadConfig, load};
 pub use crate::error::{
     FutureMetaError, InvalidArchiveError, ParseSymbolError, TemporalQuery, VersionKind,
 };
