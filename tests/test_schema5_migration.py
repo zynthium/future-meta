@@ -1,3 +1,4 @@
+import base64
 import copy
 import hashlib
 import json
@@ -151,8 +152,8 @@ class Schema5MigrationTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temp,
             patch.object(
                 branch,
-                "read_locked_v4_for_migration",
-                return_value=(commit_sha, v4_manifest, v4_state),
+                "inspect_cutover_state",
+                return_value=("ready_v4", commit_sha, v4_manifest, v4_state),
             ),
             patch.object(publish_data, "cleanup", side_effect=AssertionError("no cleanup during cutover")),
         ):
@@ -172,6 +173,8 @@ class Schema5MigrationTests(unittest.TestCase):
                 verify_live_fn=lambda *a: None,
             )
         self.assertEqual(summary["new_data_commit"], "2" * 40)
+        self.assertEqual(summary["recovery_mode"], "normal_cutover")
+        self.assertFalse(summary["data_commit_reused"])
         self.assertFalse(summary["cleanup_performed"])
         # Must NEVER re-encode during cutover
         self.assertEqual(commands, ["inspect-archive", "verify-schema5-equivalence", "inspect-archive"])
@@ -194,8 +197,8 @@ class Schema5MigrationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp, patch.object(
             branch,
-            "read_locked_v4_for_migration",
-            return_value=(commit_sha, v4_manifest, v4_state),
+            "inspect_cutover_state",
+            return_value=("ready_v4", commit_sha, v4_manifest, v4_state),
         ):
             with self.assertRaisesRegex(ValueError, "missing, draft"):
                 migration.migrate_cutover(
@@ -251,6 +254,147 @@ class Schema5MigrationTests(unittest.TestCase):
                 if "pypi.org" in u
                 else ok_json(u),
             )
+
+    def test_cutover_timeout_recovery_resumes_readback_only_without_recommit_or_reencode(self):
+        v4_manifest, v4_state, v4_body, commit_sha = locked_v4_fixture()
+        v5_body = b"exact-candidate-v5-bytes"
+        v5_sha = hashlib.sha256(v5_body).hexdigest()
+        tag = f"data-20261030T105000Z-{v5_sha[:12]}"
+        candidate_url = publish_data.asset_url("repo", tag, "latest.fmeta.zst")
+
+        head_sha = [commit_sha]
+        docs = {commit_sha: (copy.deepcopy(v4_manifest), copy.deepcopy(v4_state))}
+        parents = {commit_sha: []}
+        commit_counter = [0]
+
+        def fake_api(repo, endpoint, method="GET", body=None):
+            if endpoint == "git/ref/heads/data" and method == "GET":
+                return {"object": {"sha": head_sha[0]}}
+            if endpoint.startswith("git/commits/") and method == "GET":
+                sha = endpoint.split("/")[-1]
+                return {"sha": sha, "parents": [{"sha": p} for p in parents[sha]]}
+            if endpoint.startswith("contents/") and method == "GET":
+                ref = endpoint.split("?ref=")[1]
+                m_doc, s_doc = docs[ref]
+                doc = m_doc if endpoint.startswith("contents/manifest.json") else s_doc
+                return {
+                    "encoding": "base64",
+                    "content": base64.b64encode(json.dumps(doc).encode()).decode(),
+                }
+            raise AssertionError(f"Unexpected api call {method} {endpoint}")
+
+        def fake_commit(repo, parent, new_manifest, new_state, message):
+            commit_counter[0] += 1
+            new_sha = "2" * 40
+            docs[new_sha] = (copy.deepcopy(new_manifest), copy.deepcopy(new_state))
+            parents[new_sha] = [parent]
+            head_sha[0] = new_sha
+            return new_sha
+
+        commands_run1 = []
+        commands_run2 = []
+
+        def make_daemon(log):
+            def daemon(*args):
+                log.append(args[0])
+                if args[0] == "inspect-archive":
+                    Path(args[args.index("--out") + 1]).write_text(
+                        json.dumps(
+                            {
+                                "generated_at": "2026-10-30T18:50:00.123456+08:00",
+                                "history_start": "2018-01-02",
+                                "last_fee_change_date": "2026-10-30",
+                            }
+                        )
+                    )
+                elif args[0] == "verify-schema5-equivalence":
+                    Path(args[args.index("--report") + 1]).write_text(
+                        json.dumps({"unapproved_diffs_count": 0})
+                    )
+                else:
+                    raise AssertionError(args[0])
+
+            return daemon
+
+        def download(url, limit):
+            if url == candidate_url:
+                return v5_body
+            if url == v4_manifest["mirrors"][0]:
+                return v4_body
+            raise AssertionError(url)
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(branch, "api", side_effect=fake_api),
+            patch.object(publish_data, "cleanup", side_effect=AssertionError("no cleanup during cutover")),
+        ):
+            # Attempt 1 commits v5 on `data`, then times out during raw readback
+            with self.assertRaisesRegex(TimeoutError, "raw CDN timeout"):
+                migration.migrate_cutover(
+                    "repo",
+                    Path(temp) / "attempt1",
+                    commit_sha,
+                    v4_manifest["sha256"],
+                    tag,
+                    v5_sha,
+                    ref="refs/heads/main",
+                    daemon_fn=make_daemon(commands_run1),
+                    download_fn=download,
+                    release_info_fn=lambda r, t: {"tagName": t, "isDraft": False, "body": publish_data.MARKER},
+                    verify_sdk_fn=lambda r, v: {"sdk_version": v, "ok": True},
+                    commit_fn=fake_commit,
+                    verify_live_fn=lambda *a: (_ for _ in ()).throw(TimeoutError("raw CDN timeout")),
+                )
+            self.assertEqual(commit_counter[0], 1)
+            self.assertEqual(head_sha[0], "2" * 40)
+            self.assertEqual(commands_run1, ["inspect-archive", "verify-schema5-equivalence"])
+
+            # Attempt 2 detects exact target v5 commit and runs readback-only resume
+            summary = migration.migrate_cutover(
+                "repo",
+                Path(temp) / "attempt2",
+                commit_sha,
+                v4_manifest["sha256"],
+                tag,
+                v5_sha,
+                ref="refs/heads/main",
+                daemon_fn=make_daemon(commands_run2),
+                download_fn=download,
+                release_info_fn=lambda r, t: {"tagName": t, "isDraft": False, "body": publish_data.MARKER},
+                verify_sdk_fn=lambda r, v: {"sdk_version": v, "ok": True},
+                commit_fn=lambda *a: (_ for _ in ()).throw(AssertionError("must not re-commit")),
+                verify_live_fn=lambda *a: None,
+            )
+            self.assertEqual(summary["recovery_mode"], "readback_only_resume")
+            self.assertTrue(summary["data_commit_reused"])
+            self.assertEqual(summary["new_data_commit"], "2" * 40)
+            self.assertEqual(summary["previous_data_commit"], commit_sha)
+            self.assertIsNone(summary["equivalence_unapproved_diffs"])
+            self.assertTrue(summary["readback_verified"])
+            self.assertFalse(summary["cleanup_performed"])
+            self.assertEqual(commands_run2, ["inspect-archive"])
+
+            # Drifted third commit on `data` is rejected cleanly
+            drift_sha = "3" * 40
+            docs[drift_sha] = copy.deepcopy(docs["2" * 40])
+            parents[drift_sha] = ["9" * 40]
+            head_sha[0] = drift_sha
+            with self.assertRaisesRegex(ValueError, "Locked data commit drifted"):
+                migration.migrate_cutover(
+                    "repo",
+                    Path(temp) / "attempt3",
+                    commit_sha,
+                    v4_manifest["sha256"],
+                    tag,
+                    v5_sha,
+                    ref="refs/heads/main",
+                    daemon_fn=make_daemon(commands_run2),
+                    download_fn=download,
+                    release_info_fn=lambda r, t: {"tagName": t, "isDraft": False, "body": publish_data.MARKER},
+                    verify_sdk_fn=lambda r, v: {"sdk_version": v, "ok": True},
+                    commit_fn=lambda *a: (_ for _ in ()).throw(AssertionError("must not re-commit")),
+                    verify_live_fn=lambda *a: None,
+                )
 
 
 if __name__ == "__main__":

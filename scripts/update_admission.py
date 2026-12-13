@@ -178,9 +178,19 @@ def _assess_migration(
             "reason": "ci_not_verified",
         }
     try:
-        commit, _, state = branch.read_locked_v4_for_migration(
-            repository, expected_data_commit, expected_v4_sha256
-        )
+        if mode == "stage_schema5_candidate":
+            cutover_state = "ready_v4"
+            commit, _, state = branch.read_locked_v4_for_migration(
+                repository, expected_data_commit, expected_v4_sha256
+            )
+        else:
+            cutover_state, commit, _, state = branch.inspect_cutover_state(
+                repository,
+                expected_data_commit,
+                expected_v4_sha256,
+                candidate_release_tag,
+                candidate_v5_sha256,
+            )
     except ValueError as error:
         return {
             "should_update": False,
@@ -189,18 +199,27 @@ def _assess_migration(
             "reason": "baseline_mismatch",
             "error": str(error),
         }
-    if mode == "migrate_schema5" and candidate_release_tag == state["current_release"]:
+    if (
+        mode == "migrate_schema5"
+        and cutover_state == "ready_v4"
+        and candidate_release_tag == state["current_release"]
+    ):
         return {
             "should_update": False,
             "ok": False,
             "mode": mode,
             "reason": "candidate_matches_current_release",
         }
+    reason = (
+        "migrate_schema5_readback_resume"
+        if mode == "migrate_schema5" and cutover_state == "already_target_v5"
+        else f"{mode}_admitted"
+    )
     return {
         "should_update": False,
         "ok": True,
         "mode": mode,
-        "reason": f"{mode}_admitted",
+        "reason": reason,
         "ci_url": ci_url,
         "data_commit": commit,
         "v4_sha256": expected_v4_sha256,

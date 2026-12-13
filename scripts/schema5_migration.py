@@ -17,15 +17,7 @@ import update_official as update
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BOUNDARIES = ROOT / "config/migration-boundaries.json"
 DEFAULT_CALENDAR = ROOT / "config/update-calendar.json"
-PRESERVED_STATE_FIELDS = (
-    "schema",
-    "last_attempt",
-    "last_success_at",
-    "checked_through",
-    "exceptions",
-    "source_versions",
-    "transport_health",
-)
+PRESERVED_STATE_FIELDS = branch.CUTOVER_PRESERVED_STATE_FIELDS
 
 
 def _fetch_json(url, *, headers=None, timeout=30):
@@ -226,6 +218,62 @@ def stage_candidate(
     return summary
 
 
+def _verify_candidate_release(repo, candidate_release_tag, release_info_fn):
+    rel = release_info_fn(repo, candidate_release_tag)
+    if (
+        rel is None
+        or rel.get("isDraft")
+        or not (rel.get("body") or "").startswith(publish_data.MARKER)
+    ):
+        raise ValueError(
+            f"Candidate Release {candidate_release_tag} is missing, draft, or unmanaged"
+        )
+    return rel
+
+
+def _verify_live_readback(
+    repo,
+    work_dir,
+    commit_sha,
+    manifest,
+    state,
+    candidate_v5_sha256,
+    *,
+    daemon_fn,
+    download_fn,
+    verify_live_fn,
+):
+    verify_live_fn(repo, commit_sha, manifest, state)
+    readback_bytes = _download_exact(
+        manifest["mirrors"][0],
+        candidate_v5_sha256,
+        expected_size=manifest["size"],
+        download_fn=download_fn,
+    )
+    readback_path = work_dir / "readback.fmeta.zst"
+    readback_path.write_bytes(readback_bytes)
+    readback_inspect_path = work_dir / "readback-inspect.json"
+    daemon_fn(
+        "inspect-archive",
+        "--archive",
+        readback_path,
+        "--out",
+        readback_inspect_path,
+    )
+    readback_inspected = json.loads(readback_inspect_path.read_text())
+    if (
+        readback_inspected.get("generated_at") != manifest["generated_at"]
+        or f"{readback_inspected.get('history_start')}T00:00:00+08:00"
+        != manifest["history_start"]
+        or f"{readback_inspected.get('last_fee_change_date')}T00:00:00+08:00"
+        != manifest["history_end"]
+    ):
+        raise ValueError(
+            "Readback archive metadata disagrees with live Schema 5 manifest"
+        )
+    return readback_bytes
+
+
 def migrate_cutover(
     repo,
     work_dir,
@@ -259,21 +307,67 @@ def migrate_cutover(
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    commit_sha, old_manifest, old_state = branch.read_locked_v4_for_migration(
-        repo, expected_data_commit, expected_v4_sha256
+    cutover_state, commit_sha, head_manifest, head_state = branch.inspect_cutover_state(
+        repo,
+        expected_data_commit,
+        expected_v4_sha256,
+        candidate_release_tag,
+        candidate_v5_sha256,
     )
+    _verify_candidate_release(repo, candidate_release_tag, release_info_fn)
+    candidate_url = publish_data.asset_url(
+        repo, candidate_release_tag, "latest.fmeta.zst"
+    )
+
+    if cutover_state == "already_target_v5":
+        new_manifest, new_state = head_manifest, head_state
+        if new_manifest["mirrors"][0] != candidate_url:
+            raise ValueError(
+                "Target v5 mirror URL disagrees with candidate_release_tag"
+            )
+        if publish_data.release_tag(new_manifest) != candidate_release_tag:
+            raise ValueError(
+                "Target v5 manifest Release tag disagrees with candidate_release_tag"
+            )
+        sdk_check = verify_sdk_fn(repo, sdk_version)
+        readback_bytes = _verify_live_readback(
+            repo,
+            work_dir,
+            commit_sha,
+            new_manifest,
+            new_state,
+            candidate_v5_sha256,
+            daemon_fn=daemon_fn,
+            download_fn=download_fn,
+            verify_live_fn=verify_live_fn,
+        )
+        through = next(iter(new_state["checked_through"].values()))
+        summary = {
+            "mode": "migrate_schema5",
+            "recovery_mode": "readback_only_resume",
+            "data_commit_reused": True,
+            "previous_data_commit": expected_data_commit,
+            "new_data_commit": commit_sha,
+            "v4_sha256": expected_v4_sha256,
+            "v5_sha256": candidate_v5_sha256,
+            "v5_size": len(readback_bytes),
+            "current_release": candidate_release_tag,
+            "previous_release": new_state["previous_release"],
+            "retired_releases": new_state["retired_releases"],
+            "checked_through": through,
+            "equivalence_unapproved_diffs": None,
+            "sdk": sdk_check,
+            "readback_verified": True,
+            "cleanup_performed": False,
+        }
+        (work_dir / "cutover-summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
+        )
+        return summary
+
+    old_manifest, old_state = head_manifest, head_state
     if candidate_release_tag == old_state["current_release"]:
         raise ValueError("Candidate Release tag equals current v4 Release")
-
-    rel = release_info_fn(repo, candidate_release_tag)
-    if (
-        rel is None
-        or rel.get("isDraft")
-        or not (rel.get("body") or "").startswith(publish_data.MARKER)
-    ):
-        raise ValueError(
-            f"Candidate Release {candidate_release_tag} is missing, draft, or unmanaged"
-        )
 
     v4_bytes = _download_exact(
         old_manifest["mirrors"][0],
@@ -284,9 +378,6 @@ def migrate_cutover(
     v4_path = work_dir / "v4.fmeta.zst"
     v4_path.write_bytes(v4_bytes)
 
-    candidate_url = publish_data.asset_url(
-        repo, candidate_release_tag, "latest.fmeta.zst"
-    )
     v5_bytes = _download_exact(
         candidate_url,
         candidate_v5_sha256,
@@ -367,26 +458,22 @@ def migrate_cutover(
         "data: cut over to Archive Wire Schema 5",
     )
 
-    verify_live_fn(repo, new_commit, new_manifest, new_state)
-    readback_bytes = _download_exact(
-        new_manifest["mirrors"][0],
+    _verify_live_readback(
+        repo,
+        work_dir,
+        new_commit,
+        new_manifest,
+        new_state,
         candidate_v5_sha256,
-        expected_size=new_manifest["size"],
+        daemon_fn=daemon_fn,
         download_fn=download_fn,
-    )
-    readback_path = work_dir / "readback.fmeta.zst"
-    readback_path.write_bytes(readback_bytes)
-    readback_inspect_path = work_dir / "readback-inspect.json"
-    daemon_fn(
-        "inspect-archive",
-        "--archive",
-        readback_path,
-        "--out",
-        readback_inspect_path,
+        verify_live_fn=verify_live_fn,
     )
 
     summary = {
         "mode": "migrate_schema5",
+        "recovery_mode": "normal_cutover",
+        "data_commit_reused": False,
         "previous_data_commit": commit_sha,
         "new_data_commit": new_commit,
         "v4_sha256": expected_v4_sha256,

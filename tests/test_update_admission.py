@@ -190,8 +190,17 @@ class AdmissionTests(unittest.TestCase):
         self.ci.assert_not_called()
 
     def test_resolve_mode_enforces_one_of_six_and_migration_gates(self):
-        with patch.object(admission.branch, "read_locked_v4_for_migration") as locked:
+        with (
+            patch.object(admission.branch, "read_locked_v4_for_migration") as locked,
+            patch.object(admission.branch, "inspect_cutover_state") as inspect_cutover,
+        ):
             locked.return_value = ("1" * 40, {"schema_version": 4}, self.state)
+            inspect_cutover.return_value = (
+                "ready_v4",
+                "1" * 40,
+                {"schema_version": 4},
+                self.state,
+            )
 
             # Conflicting boolean flags
             conflict = admission.resolve_mode(
@@ -268,8 +277,76 @@ class AdmissionTests(unittest.TestCase):
             self.assertTrue(cutover["ok"])
             self.assertFalse(cutover["should_update"])
             self.assertEqual(cutover["mode"], "migrate_schema5")
+            self.assertEqual(cutover["reason"], "migrate_schema5_admitted")
             self.read.assert_not_called()
             self.write.assert_not_called()
+
+            # Ready v4 matching current release is rejected even via inspect_cutover_state
+            same_release = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag=self.state["current_release"],
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(same_release["ok"])
+            self.assertEqual(same_release["reason"], "candidate_matches_current_release")
+
+            # Readback-only resume admitted for migrate_schema5, rejected for stage_schema5_candidate
+            inspect_cutover.return_value = (
+                "already_target_v5",
+                "2" * 40,
+                {"schema_version": 5, "sha256": "b" * 64},
+                dict(
+                    self.state,
+                    archive_sha256="b" * 64,
+                    current_release="data-20261210T105043Z-bbbbbbbbbbbb",
+                    previous_release=self.state["current_release"],
+                ),
+            )
+            resume = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertTrue(resume["ok"])
+            self.assertFalse(resume["should_update"])
+            self.assertEqual(resume["reason"], "migrate_schema5_readback_resume")
+            self.assertEqual(resume["data_commit"], "2" * 40)
+
+            locked.side_effect = ValueError("Unsupported publication schema")
+            stage_after_v5 = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                stage_schema5_candidate=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(stage_after_v5["ok"])
+            self.assertEqual(stage_after_v5["reason"], "baseline_mismatch")
+
+            inspect_cutover.side_effect = ValueError("Locked data commit drifted")
+            cutover_drifted = admission.resolve_mode(
+                "repo",
+                now=at("2027-01-03T18:35"),
+                migrate_schema5=True,
+                expected_data_commit="1" * 40,
+                expected_v4_sha256="a" * 64,
+                candidate_release_tag="data-20261210T105043Z-bbbbbbbbbbbb",
+                candidate_v5_sha256="b" * 64,
+                ref="refs/heads/main",
+            )
+            self.assertFalse(cutover_drifted["ok"])
+            self.assertEqual(cutover_drifted["reason"], "baseline_mismatch")
 
             # emit writes mode output
             with tempfile.TemporaryDirectory() as temp:

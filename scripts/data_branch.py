@@ -17,6 +17,15 @@ MANIFEST_URL = (
 EXCEPTION_KEY_RE = re.compile(
     r"^(CFFEX|CZCE|DCE|GFEX|INE|SHFE)\.[A-Za-z0-9]+@(\d{4}-\d{2}-\d{2})$"
 )
+CUTOVER_PRESERVED_STATE_FIELDS = (
+    "schema",
+    "last_attempt",
+    "last_success_at",
+    "checked_through",
+    "exceptions",
+    "source_versions",
+    "transport_health",
+)
 
 
 def api(repository, endpoint, method="GET", body=None):
@@ -147,6 +156,18 @@ def read(repository):
     return commit_sha, manifest, state
 
 
+def _read_validated_v4(repository, commit_sha, expected_v4_sha256, *, context=""):
+    manifest, state = _read_at_commit(repository, commit_sha)
+    _validate_shared(manifest, state, schema_version=4, state_schema=2)
+    if manifest["sha256"] != expected_v4_sha256:
+        suffix = f" {context}" if context else ""
+        raise ValueError(
+            f"Locked v4 SHA mismatch{suffix}: expected {expected_v4_sha256}, "
+            f"got {manifest['sha256']}"
+        )
+    return manifest, state
+
+
 def read_locked_v4_for_migration(repository, expected_data_commit, expected_v4_sha256):
     """Read-only admission/migration loader for the locked pre-cutover Schema 4 + state schema 2 baseline."""
     if not re.fullmatch(r"[a-f0-9]{40}", str(expected_data_commit or "")):
@@ -158,13 +179,81 @@ def read_locked_v4_for_migration(repository, expected_data_commit, expected_v4_s
         raise ValueError(
             f"Locked data commit drifted: expected {expected_data_commit}, got {commit_sha}"
         )
-    manifest, state = _read_at_commit(repository, commit_sha)
-    _validate_shared(manifest, state, schema_version=4, state_schema=2)
-    if manifest["sha256"] != expected_v4_sha256:
-        raise ValueError(
-            f"Locked v4 SHA mismatch: expected {expected_v4_sha256}, got {manifest['sha256']}"
-        )
+    manifest, state = _read_validated_v4(repository, commit_sha, expected_v4_sha256)
     return commit_sha, manifest, state
+
+
+def inspect_cutover_state(
+    repository,
+    expected_data_commit,
+    expected_v4_sha256,
+    candidate_release_tag,
+    candidate_v5_sha256,
+):
+    """Inspect `data` HEAD to distinguish locked v4 readiness from idempotent v5 readback recovery."""
+    if not re.fullmatch(r"[a-f0-9]{40}", str(expected_data_commit or "")):
+        raise ValueError("expected_data_commit must be a 40-char lowercase git SHA")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(expected_v4_sha256 or "")):
+        raise ValueError("expected_v4_sha256 must be a 64-char lowercase SHA-256")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(candidate_v5_sha256 or "")):
+        raise ValueError("candidate_v5_sha256 must be a 64-char lowercase SHA-256")
+    if not isinstance(candidate_release_tag, str) or not candidate_release_tag:
+        raise ValueError("candidate_release_tag must be a non-empty string")
+    if candidate_v5_sha256 == expected_v4_sha256:
+        raise ValueError("candidate_v5_sha256 cannot equal expected_v4_sha256")
+
+    commit_sha = api(repository, "git/ref/heads/data")["object"]["sha"]
+    if commit_sha == expected_data_commit:
+        manifest, state = _read_validated_v4(repository, commit_sha, expected_v4_sha256)
+        return "ready_v4", commit_sha, manifest, state
+
+    commit_obj = api(repository, f"git/commits/{commit_sha}")
+    parents = [parent.get("sha") for parent in (commit_obj or {}).get("parents", [])]
+    if parents != [expected_data_commit]:
+        raise ValueError(
+            f"Locked data commit drifted: expected {expected_data_commit}, "
+            f"got {commit_sha} (parents={parents})"
+        )
+
+    new_manifest, new_state = _read_at_commit(repository, commit_sha)
+    validate(new_manifest, new_state)
+    if new_manifest["sha256"] != candidate_v5_sha256:
+        raise ValueError(
+            f"Target v5 SHA mismatch on data branch: expected {candidate_v5_sha256}, "
+            f"got {new_manifest['sha256']}"
+        )
+    if new_state.get("current_release") != candidate_release_tag:
+        raise ValueError(
+            f"Target v5 current_release mismatch: expected {candidate_release_tag}, "
+            f"got {new_state.get('current_release')}"
+        )
+
+    _, old_state = _read_validated_v4(
+        repository,
+        expected_data_commit,
+        expected_v4_sha256,
+        context="on parent commit",
+    )
+    if candidate_release_tag == old_state["current_release"]:
+        raise ValueError("Candidate Release tag equals current v4 Release")
+    if new_state.get("previous_release") != old_state["current_release"]:
+        raise ValueError(
+            f"Target v5 previous_release drifted: expected {old_state['current_release']}, "
+            f"got {new_state.get('previous_release')}"
+        )
+    expected_retired = set(old_state.get("retired_releases", []))
+    if old_state.get("previous_release"):
+        expected_retired.add(old_state["previous_release"])
+    if new_state.get("retired_releases", []) != sorted(expected_retired):
+        raise ValueError("Target v5 retired_releases drifted from locked v4 baseline")
+    if (set(new_state) | {"retired_releases"}) != (
+        set(old_state) | {"retired_releases"}
+    ):
+        raise ValueError("Target v5 state keys drifted from locked v4 baseline")
+    for field in CUTOVER_PRESERVED_STATE_FIELDS:
+        if new_state.get(field) != old_state.get(field):
+            raise ValueError(f"Target v5 mutated preserved state field `{field}`")
+    return "already_target_v5", commit_sha, new_manifest, new_state
 
 
 def commit(repository, parent, manifest, state, message):
