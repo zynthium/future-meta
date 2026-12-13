@@ -41,7 +41,9 @@ pub struct Contract {          // 注意：不再有 lot_size/tick_size 冗余�
 }
 pub struct ContractSpec {      // 取代 ContractSpecVersion：区间本身即版本语义
     contract_id: ContractId, lot_size: f64, tick_size: f64,
-    valid_from: OffsetDateTime, valid_to: Option<OffsetDateTime>,
+    trading_date: TradingDate,              // 官方生效交易日，spec_on 的键
+    effective_from: OffsetDateTime,         // 官方生效时刻，spec_at 的键
+    effective_to: Option<OffsetDateTime>,
 }
 impl ContractSpec { pub fn tick_value(&self) -> f64; }
 pub struct ContractFee {
@@ -51,7 +53,9 @@ pub struct ContractFee {
     intraday_open_fee: Option<FeeSpec>,           // None = 未知，不是零
     trading_status: TradingStatus, is_main_contract: bool,
     source_updated_at: Option<OffsetDateTime>,
-    valid_from: TradingDate, valid_to: Option<TradingDate>,
+    trading_date: TradingDate,              // 本版本所属交易日，fee_on 的键
+    effective_from: OffsetDateTime,         // 上一交易日 21:00（生产端写入），瞬时查询/游标的键
+    effective_to: Option<OffsetDateTime>,
 }
 pub enum FeeSpec {             // 非法 kind/value 组合不可表示
     CnyPerLot { amount: f64 },
@@ -71,7 +75,7 @@ pub enum FeeSpec {             // 非法 kind/value 组合不可表示
 
 - 继续使用 **`time` crate**：已是依赖（workspace 开启 formatting/parsing/serde），py crate 也直接使用；`OffsetDateTime` 正合固定 +08:00 偏移的领域（无夏令时、无多时区），jiff 的 IANA 时区数据库优势用不上，且其 `Zoned` 序列化（`…+08:00[Asia/Shanghai]`）与现有 wire/Python 字符串格式冲突。chrono 的生态优势不足以抵消给全员用户新增依赖与绑定层 churn。
 - **Instant 直接用库类型** `OffsetDateTime`，从 crate root re-export（连同 `Date` 作为日历算术的逃生口），不造 wrapper。
-- **TradingDate 做薄 wrapper**（`time::Date` 之上）：它是领域概念而非库概念。提供 `parse`（ISO）、`from_instant`（内含 +08 换算，即现私有 `exchange_date`）、`midnight_instant`、`to_date`、`From<Date>`、`Display`。将来若换库，只换内部一行，`*_on(TradingDate)` 签名不变。
+- **TradingDate 做薄 wrapper**（`time::Date` 之上）：它是领域概念而非库概念。提供 `parse`（ISO）、`midnight_instant`、`to_date`、`From<Date>`、`Display`。**不提供 instant→TradingDate 的自动推导**：+08 日历日期 ≠ 交易日期（夜盘归属次一交易日，见 §4 夜盘一节），此类推导需要交易日历与品种时段表，由调用方行情源给出交易日。将来若换库，只换内部一行，`*_on(TradingDate)` 签名不变。
 - `parse_instant(&str) -> Result<OffsetDateTime>` 是唯一公开的字符串→时刻转换函数。
 
 ### Symbol 类型
@@ -116,7 +120,7 @@ impl FutureMeta {
 
 删除依据：
 
-- **`fee_at` 全家桶删除**：`fee_at(instant)` 的实现就是 `fee_on(TradingDate::from_instant(at))`，是零能力损失的投影重复。`underlying_fees_at`、`contract_spec_at`（symbol+instant 版，工作区调用为 0）同理删除。
+- **`fee_at` 全家桶删除**：手续费本质按交易日生效，公开面只保留 `fee_on`（见下方夜盘一节对时刻查询的取舍）；时刻维度的费率选择仅存在于游标内部。`underlying_fees_at`、`contract_spec_at`（symbol+instant 版，工作区调用为 0）同理删除。
 - **`*_asof(&str)` 全家桶删除**：字符串时间只保留 `parse_instant` 一个边界；Python 层在绑定内解析字符串，对外保持便利入口。
 - **`TradingDayMeta` 与 `PreparedFeeBook` 整体删除**：真实调用仅 Python 镜像测试与一处基准对比；单日批量由 `prepare_fees -> Vec<PreparedFee>` 覆盖，tick 循环由游标覆盖。连带删除其 12 个短名重复方法。
 - **`contract(symbol)` 删除**：由 `resolve` + `contract(handle)` 替代。
@@ -125,9 +129,21 @@ impl FutureMeta {
 
 | 方法 | 粒度 | 语义 |
 | --- | --- | --- |
-| `fee_on` | 交易日（本质） | 日期落入 `[valid_from, valid_to)` |
-| `spec_at` | 瞬时（本质） | `valid_from ≤ instant < valid_to`（OffsetDateTime 比较） |
-| `spec_on` | 日期近似 | 按 `exchange_date(valid_from)` 派生的日期区间；spec 当日盘中生效时当天全天命中 |
+| `fee_on` | 交易日（本质） | 按版本 `trading_date` 区间查找（区间由相邻版本的 `trading_date` 界定） |
+| `spec_at` | 瞬时（本质） | `effective_from ≤ instant < effective_to`（OffsetDateTime 比较） |
+| `spec_on` | 交易日 | 按版本 `trading_date` 区间查找；与 `spec_at` 的差别仅在变更当日的盘中时段 |
+
+查询参数粒度与数据粒度对齐，不强行统一：fee 是按日发布的结算参数，公开面只有日期入口；spec 官方生效带时刻，保留日期与时刻两个入口；游标是 tick 流，用时刻/nanos。把所有查询都改成时刻会给日频用户引入“选哪个时刻”的新错误空间（午夜、21:00、正午语义各不相同），存储层统一为时刻不等于查询层也要统一。
+
+### 夜盘与变更点
+
+夜盘归属**下一个交易日**：交易日 D 的完整时段为 D−1 日历日晚间夜盘、D 日历日凌晨至 15:00 的日盘；周五夜盘归属周一，长假前夜盘归属节后首个交易日。现行代码按 +08 日历日期推导（`exchange_date`）会在 21:00–23:59 段错位一天，游标的午夜边界校验会直接拒绝合法的夜盘 tick。处理规则：
+
+- **变更点双存，生产端定时刻**：fee/spec 版本同时保存 `trading_date` 与 `effective_from`。fee 的 `effective_from` 由 daemon 在生产时按**上一交易日 21:00**写入（daemon 在采集时持有完整交易日列表，知道“上一交易日”是哪天；合约首个版本无前序交易日时该边界只早于全部可查时点，前一自然日 21:00 等同可用）；spec 的 `effective_from` 用官方生效时刻。无夜盘品种该边界落在无交易间隙内，同样成立。SDK 内不做 instant→交易日推导，不硬编码夜盘时段表（存在性、收盘时刻、历史变更都不可靠）。
+- **查询各用其键**：`fee_on`/`spec_on` 按 `trading_date`；`spec_at` 按 `effective_from`；游标以 `effective_from` 为切换边界、仅以单调性与交易日变化（调用方传入）触发重建，不再用午夜边界校验。tick 的交易日以行情源给出的 `trading_day` 为准。
+- daemon 现有两处合成午夜边界（`archive_update.rs` 的 fee/spec `valid_from` 生成）改为上述规则；SDK 侧删除 `exchange_date` 的一切索引期推导，`valid_from_date` 一律改由存储字段直接提供。
+
+验收场景：周五 21:30、周六 01:00 命中周一版本；周二 01:00 命中周二版本、21:30 命中周三版本；长假前夜盘命中节后首个交易日版本；无夜盘品种次日 09:00 命中当日版本；游标在 21:00 而非午夜切换且不拒绝跨午夜 tick。
 
 ### 游标
 
@@ -185,7 +201,7 @@ pub enum FutureMetaError {
 ## 8. Python 绑定
 
 - 删除全局 tokio runtime（同步化后不再需要）；
-- 日期返回真正的 `datetime.date` 对象（`listing_date`、`valid_from` 等），保留字符串入口参数在绑定内解析；
+- 日期返回真正的 `datetime.date` 对象（`listing_date` 等），保留字符串入口参数在绑定内解析；查询参数同时接受 `date` 与 `datetime`，绑定内按类型分发到日期/时刻查询（Python 两种类型都原生，无构造负担；传 `datetime` 查询交易日时同样按夜盘规则由 `effective_from` 命中，不做日历推导）；
 - `FeeKind`/`TradingStatus` 改为 Python enum；
 - 删除 `TradingDayMeta`/`PreparedFeeBook` 镜像，pyi 目标从约 105 个定义缩减到实际场景集（一次性查询、游标、Client refresh、symbol 解析）；
 - `test_python_bindings.py` 按场景重写，不再逐方法镜像。
@@ -197,9 +213,9 @@ pub enum FutureMetaError {
 ## 10. 迁移与验收
 
 1. crate：领域类型 → wire v5 单路径 → 查询扁平化 → 同步下载（ureq）；
-2. daemon：`load_archive` 边界解析文本日期/JSON（`FeeSpec` 新枚举形状，存量 SQLite JSON 需一次性迁移或重建）、导出改用 `FeeArchive::encode()`、约 17 处 `derive_underlying_symbol` 迁移；
+2. daemon：`load_archive` 边界解析文本日期/JSON（`FeeSpec` 新枚举形状，存量 SQLite JSON 需一次性迁移或重建）、导出改用 `FeeArchive::encode()`、约 17 处 `derive_underlying_symbol` 迁移、两处合成午夜边界改为上一交易日 21:00 的 `effective_from`（依据采集交易日列表定上一交易日）；
 3. py 绑定按 §8 适配；
-4. 测试：旧 fixture 字节解码等价性（离线验证后删除 fixture)、新编码 roundtrip、fee/spec 语义表逐行用例、游标跨日与单调性、Client refresh 句柄语义、Python 场景测试；
+4. 测试：旧 fixture 字节解码等价性（离线验证后删除 fixture)、新编码 roundtrip、fee/spec 语义表逐行用例、游标跨日与单调性、Client refresh 句柄语义、Python 场景测试，以及夜盘验收场景（周五 21:30/周六 01:00 归周一版本、长假前夜盘归节后首个交易日、无夜盘品种次日 09:00 归当日、游标在 21:00 切换且不拒绝跨午夜 tick）；
 5. README 与 `docs/client-api.md` 按新 API 重写，发版说明点名“须升级 SDK 一次读 schema 5”。
 
 ## 11. 风险
