@@ -418,6 +418,7 @@ name = "future-meta-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bincode",
  "clap",
  "csv",
  "future-meta",
@@ -430,7 +431,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror",
  "time",
+ "zstd",
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ pub mod export;
 pub mod gfex;
 pub mod hash;
 pub mod ine;
+pub mod migrate_schema5;
 pub mod model;
 pub mod official;
 pub mod official_history;
@@ -280,6 +281,7 @@ enum Command {
         #[arg(long)]
         db: PathBuf,
     },
+    /// Audit coverage completeness of local history evidence.
     AuditCoverage {
         #[arg(long)]
         db: PathBuf,
@@ -291,6 +293,36 @@ enum Command {
         out: PathBuf,
         #[arg(long)]
         strict: bool,
+    },
+    /// Temporary Schema 4 -> Schema 5 offline prototype migration (§10.2).
+    MigrateSchema5 {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        boundaries: PathBuf,
+        #[arg(long)]
+        calendar: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
+        #[arg(long)]
+        json_out: Option<PathBuf>,
+        #[arg(long)]
+        expected_v4_sha256: Option<String>,
+    },
+    /// Temporary Schema 4 <-> Schema 5 equivalence gate (§10.2).
+    VerifySchema5Equivalence {
+        #[arg(long)]
+        v4_archive: PathBuf,
+        #[arg(long)]
+        v5_archive: PathBuf,
+        #[arg(long)]
+        boundaries: PathBuf,
+        #[arg(long)]
+        trading_days: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
     },
 }
 
@@ -770,6 +802,64 @@ pub fn run() -> anyhow::Result<()> {
                 report.complete_contracts,
                 report.findings.len(),
                 out.display()
+            );
+            Ok(())
+        }
+        Command::MigrateSchema5 {
+            archive,
+            boundaries,
+            calendar,
+            out,
+            report,
+            json_out,
+            expected_v4_sha256,
+        } => {
+            let v4_bytes = std::fs::read(archive)?;
+            let boundaries_doc: migrate_schema5::convert::MigrationBoundariesDoc =
+                serde_json::from_slice(&std::fs::read(boundaries)?)?;
+            let calendar_doc: migrate_schema5::convert::UpdateCalendarDoc =
+                serde_json::from_slice(&std::fs::read(calendar)?)?;
+            let (v5_bytes, v5_archive, rep) = migrate_schema5::convert::migrate_v4_to_v5(
+                &v4_bytes,
+                expected_v4_sha256.as_deref(),
+                &boundaries_doc,
+                Some(&calendar_doc),
+                true,
+            )?;
+            std::fs::write(out, &v5_bytes)?;
+            std::fs::write(report, serde_json::to_vec_pretty(&rep)?)?;
+            if let Some(json_path) = json_out {
+                std::fs::write(json_path, serde_json::to_vec(&v5_archive)?)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            Ok(())
+        }
+        Command::VerifySchema5Equivalence {
+            v4_archive,
+            v5_archive,
+            boundaries,
+            trading_days,
+            report,
+        } => {
+            let v4_bytes = std::fs::read(v4_archive)?;
+            let v5_bytes = std::fs::read(v5_archive)?;
+            let boundaries_doc: migrate_schema5::convert::MigrationBoundariesDoc =
+                serde_json::from_slice(&std::fs::read(boundaries)?)?;
+            let td_doc: migrate_schema5::verify::TradingDaysDoc =
+                serde_json::from_slice(&std::fs::read(trading_days)?)?;
+            let rep = migrate_schema5::verify::verify_equivalence(
+                &v4_bytes,
+                &v5_bytes,
+                &boundaries_doc,
+                &td_doc.trading_days,
+                true,
+            )?;
+            std::fs::write(report, serde_json::to_vec_pretty(&rep)?)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            anyhow::ensure!(
+                rep.unapproved_diffs_count == 0,
+                "equivalence check found {} unapproved diffs",
+                rep.unapproved_diffs_count
             );
             Ok(())
         }
