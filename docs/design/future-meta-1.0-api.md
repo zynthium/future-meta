@@ -21,7 +21,7 @@
 - archive wire schema 定为 **5** 并保持单调递增（不重置回 1，避免旧客户端误走其 legacy 解码）。0.9.x 客户端读到 schema 5 时以 `UnsupportedSchemaVersion` 明确失败，升级一次 SDK 是预期行为（v0.7 的 F 合约升级已有先例）。
 - **删除 schema 1–4 的公开解码路径**：公开 wire 只剩 `pack(FeeArchive) / unpack() -> FeeArchive` 一对，legacy DTO（`FeeArchiveV1/V2/V3`、`LegacyContractFee`）与 `From` 转换链从公开面全部移除；内部 v4 仅解码路径按下一条分阶段迁移暂留，首个 schema 5 基线发布后删除。旧 fixture 字节仅用于离线等价验证，解码能力不再公开承诺。
 - compact 池化打包保留在私有 wire 层（控制发布体积），schema 常量沉入私有模块，不再是公开 API。
-- **生产基线迁移（分阶段，不一步删光）**：daemon 日更的基线是上一版已发布的 schema 4 archive。1.0 首版 daemon 在内部（非公开面）保留 schema 4 **仅解码**路径，一次性把当前已发布基线转码为 schema 5 并发布；首个 schema 5 基线发布后，后续版本再删除内部 v4 解码。同步修改 `scripts/data_branch.py` 中 `manifest["schema_version"] != 4` 的校验为接受 5（注意它同时校验的 `state["schema"] != 1` 是检查点格式版本，与 archive schema 无关，不要混改）。
+- **生产基线迁移（一次性桥接，正式代码零历史包袱）**：daemon 日更的基线是上一版已发布 archive。当前基线是 schema 4，由一次性的 CI 转码运行转为 schema 5 并发布（见 §10 第 0 步）。转码所需的 v4 解码器、迁移交易日历与 workflow 入口放在独立的 `migrate_schema5` 模块/脚本中，不被日更、导出或 SDK 引用；首个 schema 5 基线发布并读回通过后，下一个提交**整体删除**这三者。同步修改 `scripts/data_branch.py` 中 `manifest["schema_version"] != 4` 的校验为只接受 5（注意它同时校验的 `state["schema"] != 1` 是检查点格式版本，与 archive schema 无关，不要混改）。
 - `FeeArchive::validate()` 作为唯一校验收口，`encode` 与 `from_archive` 共用：lot/tick 为正且有限、区间有序、contract_id 存在、symbol 可解析、`FeeSpec` 为规范形（见 §3）。
 - **发布顺序与旧客户端行为**：0.9.x 在 manifest 校验处即以 `UnsupportedSchemaVersion` 失败——长驻 `DownloadClient::refresh` 报错并保留已加载快照，新进程的 `load_or_fetch` 直接失败。固定索引 URL 不变、不另设 v4 冻结索引（无向后兼容已确认），因此必须**先**发布 SDK 1.0（crates.io/PyPI/GitHub Release 全部可用），**后**切换数据分支 manifest 到 schema 5；发版说明须写明该时序与旧客户端症状。
 
@@ -80,7 +80,7 @@ pub enum FeeSpec {             // 非法 kind/value 组合不可表示
 
 构造不设唯一路径：领域记录（`Contract`/`ContractSpec`/`ContractFee`）与 `FeeArchive` 字段公开（强类型），因为 daemon 的真实工作流是解码基线后**原地关闭上一版本、追加新版本**（`archive_update.rs` 对 `valid_to`/`effective_to` 与合约规格字段的原地修改），builder 无法表达这种增量语义。`FeeArchive::builder()` 只作为测试与 archive 工具的整表构建便利入口。合法性统一在 `validate()` 边界收口（`encode` 与 `from_archive` 共用）：数值有限且为正、`FeeSpec` 规范形、区间有序、contract_id 存在、symbol 可解析。`trading_date` 与 `effective_from` 之间**不做等式校验**（周五 21:00 对周一交易日、spec 盘中生效等情形都合法），只校验各自维度内区间有序：`trading_date < trading_date_to`、`effective_from < effective_to`，同一合约相邻版本在两个维度上都递增且不重叠（允许不相接的空档，如停牌后恢复）。`encode_archive_bytes`、`sha256_hex`、`archive` 模块整体删除；sha256 由 daemon 侧自备。公开返回类型不另设精简 DTO：`ContractFee` 全字段公开（`rule_hash` 等字段的消费者是 daemon 的等值合并与 Python 绑定，另设 `FeeQuote` 精简层收益小、双类型维护成本高，列为 1.0 后可选优化）。
 
-`Manifest` 是唯一例外，仍公开：它是 daemon 写入、客户端下载读取的共享 JSON 契约，改名并注明其 wire DTO 身份，字段保持字符串。字符串格式契约保持不变：时间戳类字段维持 `YYYY-MM-DDTHH:MM:SS+08:00` 形态（daemon 在导出边界把 `TradingDate` 格式化为当日 00:00+08:00，脚本侧的字典序比较不受影响），`schema_version` 随 wire 升为 5。`fee_effective_from` 保留（现有 daemon 导出、客户端与 Python 绑定测试均引用），语义明确为“最新已批准费率所属**交易日**”，按上述规则格式化为当日 00:00+08:00，不改为 21:00 的 `effective_from` 时刻，避免同名字段语义在升级间漂移。
+`Manifest` 是唯一例外，仍公开：它是 daemon 写入、客户端下载读取的共享 JSON 契约，改名并注明其 wire DTO 身份，字段保持字符串。字符串格式契约保持不变：时间戳类字段维持 `YYYY-MM-DDTHH:MM:SS+08:00` 形态（daemon 在导出边界把 `TradingDate` 格式化为当日 00:00+08:00，脚本侧的字典序比较不受影响），`schema_version` 随 wire 升为 5。**删除 `fee_effective_from`**：两处生产端（`export.rs`、`archive_update.rs`）都把它写成 `history_end` 的副本，属纯冗余且名字与新的 `effective_from` 时刻语义冲突；客户端与 Python 对它的引用仅在测试中，随测试重写一并移除。`mirrors` 保留（下载与发布脚本均实际使用）。
 
 ### 日期与时刻类型
 
@@ -236,7 +236,12 @@ pub enum FutureMetaError {
 
 ## 10. 迁移与验收
 
-0. 迁移桥接（首版专属）：daemon 内保留 schema 4 仅解码路径，把当前已发布基线转码为 schema 5 发布（同步改 `scripts/data_branch.py` 的 manifest schema 断言为 5）；该内部解码路径在首个 schema 5 基线发布后的后续版本删除。**转码所需交易日历**：现有版本边界均为合成午夜，换算为“上一交易日 21:00”必须知道 `history_start` 至今每个变更点的上一交易日，而 archive 只在业务变化时追加版本、`config/update-calendar.json` 只覆盖 2026。为此新增经审阅的小配置 `config/trading-days.json`（`history_start` 前一交易日至当前 `checked_through` 的完整交易日列表，约数千行）：在本地由完整逐日观测记录导出，并与各所官方休市安排交叉核对后提交，性质同 `config/official-rules.json`（不引入线上 SQLite）。转码规则：午夜边界 `D 00:00` → `trading_date = D`、`effective_from = prev_trading_day(D) 21:00`；官方非午夜 spec 时刻保持原时刻，`trading_date` 取日历日若时刻不晚于当日日盘收盘、否则取下一交易日，此类条目逐条列入转码报告；到期截止 `after_expiry` 生成 `trading_date_to = 到期日次日`；`history_start_instant = prev_trading_day(history_start) 21:00`。任一边界日期不在交易日历中、或缺少上一交易日即整轮失败。转码不得新增/删除/合并版本（版本数、contract_id 一一对应），仅允许边界字段换算、`FeeSpec` 规范化与已知单位 `raw_text` 丢弃；交易日历 SHA 写入 `source_versions`。此后日更仍用批次 `previous_through`/`trading_days` 定上一交易日，并把新交易日追加校验（不要求每日提交该配置）。
+0. 迁移桥接（一次性，用完即删）：
+   - **决策**：在 CI 中从已发布的 v4 archive 确定性转码，而不是用本地 SQLite 重建、也不是本地转码后手工上传。理由：archive 是已批准的业务历史基线，重建会引入与已发布数据的差异并需要全量重审；手工上传绕开唯一授权的 `GITHUB_TOKEN` 发布链路。CI 转码输入公开、可复现、走既有发布与读回校验。
+   - **入口**：`update-fee-data.yml` 新增一次性 `workflow_dispatch` 输入 `migrate_schema5=true`，与 `republish_current` 同类：不访问交易所、不启动采集器、不推进 `checked_through`/`last_success_at`；下载并校验当前 v4 archive → 转码 → 作为新 `data-*` Release 发布 → 原子切换 manifest/检查点 → 固定 URL 读回。这是“无业务变化则 archive 字节不变”规则唯一的一次性例外。schema 4 基线下普通日更直接失败，必须先完成迁移。
+   - **迁移交易日历**：现有版本边界均为合成午夜，换算为“上一交易日 21:00”必须知道每个变更点的上一交易日，而 archive 只在业务变化时追加版本、`config/update-calendar.json` 只覆盖 2026。为此提交临时配置 `config/migration-trading-days.json`（`history_start` 前一交易日至当前 `checked_through` 的完整交易日列表）：在本地由完整逐日观测记录导出，并与各所官方休市安排交叉核对。它只服务这一次转码，**不是**长期交易日历，日更不读取它（日更仍用批次 `previous_through`/`trading_days` 定上一交易日）。
+   - **转码规则**：午夜边界 `D 00:00` → `trading_date = D`、`effective_from = prev_trading_day(D) 21:00`；官方非午夜 spec 时刻保持原时刻，`trading_date` 取日历日若时刻不晚于当日日盘收盘、否则取下一交易日，此类条目逐条列入转码报告；到期截止 `after_expiry` 生成 `trading_date_to = 到期日次日`；`history_start_instant = prev_trading_day(history_start) 21:00`。任一边界日期不在交易日历中、或缺少上一交易日即整轮失败。转码不得新增/删除/合并版本（版本数、contract_id 一一对应），仅允许边界字段换算、`FeeSpec` 规范化与已知单位 `raw_text` 丢弃。发布前离线等价校验：对历史内每个交易日、每个合约，旧 archive 的日期查询与新 archive 的 `fee_on`/`spec_on` 结果逐字段一致（`FeeSpec` 规范化差异除外）。
+   - **清理**：迁移读回通过后，下一个提交删除 v4 解码器、`config/migration-trading-days.json`、`migrate_schema5` 输入及其测试；`source_versions` 不记录该临时日历。此后仓库内不存在任何 schema 1–4 代码或数据路径。
 1. crate：领域类型 → wire v5 单路径 → 查询扁平化 → 同步下载（ureq，先验证重定向/证书/代理，不行退 reqwest::blocking）；
 2. daemon：`load_archive` 边界解析文本日期/JSON（`FeeSpec` 新枚举形状，存量 SQLite JSON 需一次性迁移或重建）、导出改用 `FeeArchive::encode()`、约 17 处 `derive_underlying_symbol` 迁移、两处合成午夜边界改为上一交易日 21:00 的 `effective_from`（依据采集交易日列表定上一交易日）、关闭版本时同步写 `trading_date_to`、导出 `history_start_instant`；
 3. py 绑定按 §8 适配；
@@ -248,5 +253,5 @@ pub enum FutureMetaError {
 - ureq 是新依赖（换来删除 tokio+reqwest，依赖树净变小），其重定向/证书/代理行为须实施前实测，不合要求时以 `reqwest::blocking` 替代（接口不变）；同步调用在 async 上下文必须 `spawn_blocking`，属文档责任；
 - 无外部用户遥测：删除项依据仓库内四类场景原型，crates.io 下游用户若存在需在 1.0 发布说明中逐项给出迁移写法（§4 每项均有等价替代）；
 - daemon 存量 SQLite 中 `FeeSpec` JSON 是唯一的落盘格式迁移点，旧库不可直接读；
-- 历史转码的正确性完全取决于 `config/trading-days.json`：漏收或多收一个交易日会使对应变更点的夜盘归属错位，必须与官方休市安排交叉核对，并在转码报告中抽样比对周一与节后首日的变更点；
+- 历史转码的正确性完全取决于 `config/migration-trading-days.json`：漏收或多收一个交易日会使对应变更点的夜盘归属错位（日期查询不受影响，等价校验只能覆盖日期维度），必须与官方休市安排交叉核对，并在转码报告中抽样比对周一与节后首日的变更点；
 - `time` 0.3 成为 1.0 的公开依赖（见 §3），其不兼容大版本只能随 future-meta 2.0 跟进。
