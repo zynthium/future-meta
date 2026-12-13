@@ -21,7 +21,7 @@
 - archive wire schema 定为 **5** 并保持单调递增（不重置回 1，避免旧客户端误走其 legacy 解码）。0.9.x 客户端读到 schema 5 时以 `UnsupportedSchemaVersion` 明确失败，升级一次 SDK 是预期行为（v0.7 的 F 合约升级已有先例）。
 - **删除 schema 1–4 的公开解码路径**：公开 wire 只剩 `pack(FeeArchive) / unpack() -> FeeArchive` 一对，legacy DTO（`FeeArchiveV1/V2/V3`、`LegacyContractFee`）与 `From` 转换链从公开面全部移除；内部 v4 仅解码路径按下一条分阶段迁移暂留，首个 schema 5 基线发布后删除。旧 fixture 字节仅用于离线等价验证，解码能力不再公开承诺。
 - compact 池化打包保留在私有 wire 层（控制发布体积），schema 常量沉入私有模块，不再是公开 API。
-- **生产基线迁移（一次性桥接，正式代码零历史包袱）**：daemon 日更的基线是上一版已发布 archive。当前基线是 schema 4，由一次性的 CI 转码运行转为 schema 5 并发布（见 §10 第 0 步）。转码所需的 v4 解码器、迁移交易日历与 workflow 入口放在独立的 `migrate_schema5` 模块/脚本中，不被日更、导出或 SDK 引用；首个 schema 5 基线发布并读回通过后，下一个提交**整体删除**这三者。同步修改 `scripts/data_branch.py` 中 `manifest["schema_version"] != 4` 的校验为只接受 5（注意它同时校验的 `state["schema"] != 1` 是检查点格式版本，与 archive schema 无关，不要混改）。
+- **生产基线迁移（一次性桥接，正式代码零历史包袱）**：daemon 日更的基线是上一版已发布 archive。当前基线是 schema 4，由一次性的 CI 转码运行转为 schema 5 并发布（见 §10 第 0 步）。转码所需的 v4 解码器、迁移边界表与 workflow 入口放在独立的 `migrate_schema5` 模块/脚本中，不被日更、导出或 SDK 引用；首个 schema 5 基线发布并读回通过后，下一个提交**整体删除**这三者。同步修改 `scripts/data_branch.py` 中 `manifest["schema_version"] != 4` 的校验为只接受 5（注意它同时校验的 `state["schema"] != 1` 是检查点格式版本，与 archive schema 无关，不要混改）。
 - `FeeArchive::validate()` 作为唯一校验收口，`encode` 与 `from_archive` 共用：lot/tick 为正且有限、区间有序、contract_id 存在、symbol 可解析、`FeeSpec` 为规范形（见 §3）。
 - **发布顺序与旧客户端行为**：0.9.x 在 manifest 校验处即以 `UnsupportedSchemaVersion` 失败——长驻 `DownloadClient::refresh` 报错并保留已加载快照，新进程的 `load_or_fetch` 直接失败。固定索引 URL 不变、不另设 v4 冻结索引（无向后兼容已确认），因此必须**先**发布 SDK 1.0（crates.io/PyPI/GitHub Release 全部可用），**后**切换数据分支 manifest 到 schema 5；发版说明须写明该时序与旧客户端症状。
 
@@ -239,9 +239,14 @@ pub enum FutureMetaError {
 0. 迁移桥接（一次性，用完即删）：
    - **决策**：在 CI 中从已发布的 v4 archive 确定性转码，而不是用本地 SQLite 重建、也不是本地转码后手工上传。理由：archive 是已批准的业务历史基线，重建会引入与已发布数据的差异并需要全量重审；手工上传绕开唯一授权的 `GITHUB_TOKEN` 发布链路。CI 转码输入公开、可复现、走既有发布与读回校验。
    - **入口**：`update-fee-data.yml` 新增一次性 `workflow_dispatch` 输入 `migrate_schema5=true`，与 `republish_current` 同类：不访问交易所、不启动采集器、不推进 `checked_through`/`last_success_at`；下载并校验当前 v4 archive → 转码 → 作为新 `data-*` Release 发布 → 原子切换 manifest/检查点 → 固定 URL 读回。这是“无业务变化则 archive 字节不变”规则唯一的一次性例外。schema 4 基线下普通日更直接失败，必须先完成迁移。
-   - **迁移交易日历**：现有版本边界均为合成午夜，换算为“上一交易日 21:00”必须知道每个变更点的上一交易日，而 archive 只在业务变化时追加版本、`config/update-calendar.json` 只覆盖 2026。为此提交临时配置 `config/migration-trading-days.json`（`history_start` 前一交易日至当前 `checked_through` 的完整交易日列表）：在本地由完整逐日观测记录导出，并与各所官方休市安排交叉核对。它只服务这一次转码，**不是**长期交易日历，日更不读取它（日更仍用批次 `previous_through`/`trading_days` 定上一交易日）。
-   - **转码规则**：午夜边界 `D 00:00` → `trading_date = D`、`effective_from = prev_trading_day(D) 21:00`；官方非午夜 spec 时刻保持原时刻，`trading_date` 取日历日若时刻不晚于当日日盘收盘、否则取下一交易日，此类条目逐条列入转码报告；到期截止 `after_expiry` 生成 `trading_date_to = 到期日次日`；`history_start_instant = prev_trading_day(history_start) 21:00`。任一边界日期不在交易日历中、或缺少上一交易日即整轮失败。转码不得新增/删除/合并版本（版本数、contract_id 一一对应），仅允许边界字段换算、`FeeSpec` 规范化与已知单位 `raw_text` 丢弃。发布前离线等价校验：对历史内每个交易日、每个合约，旧 archive 的日期查询与新 archive 的 `fee_on`/`spec_on` 结果逐字段一致（`FeeSpec` 规范化差异除外）。
-   - **清理**：迁移读回通过后，下一个提交删除 v4 解码器、`config/migration-trading-days.json`、`migrate_schema5` 输入及其测试；`source_versions` 不记录该临时日历。此后仓库内不存在任何 schema 1–4 代码或数据路径。
+   - **迁移边界表（只证明用得到的日子，不提交完整日历）**：现有版本边界均为合成午夜，换算为“上一交易日 21:00”只需要每个**不同变更日 D** 的上一交易日 T，而不是全部历史交易日。提交临时配置 `config/migration-boundaries.json`，每条为 `{ trading_date: D, previous_trading_day: T, skipped_weekdays: [{ date, holiday_notice }], evidence: { T 的六所官方日度参数原件 SHA } }`，另单列 `history_start` 一条。它把“完整交易日历是否正确”缩小为每条边界的双向证明：
+     - **在场证明**：T 确为交易日——本地存有 T 日六所官方日度参数原件（与生产采集同一来源），记录其 SHA；
+     - **缺席证明**：T 与 D 之间没有其他交易日——区间内每个工作日都列入 `skipped_weekdays` 并指向交易所官方休市公告；周末（含调休上班的周末，期货一律不开市）不单列；
+     - **独立交叉核对（仅本地、生成时）**：生成工具同时用第二数据源核对——天勤 TqSdk 公开的中国期货假日表（TqSdk 自身交易日历所用）与本仓库 `config/update-calendar.json` 的 2026 部分；三方（本地原件在场、官方公告、第二数据源）任一不一致即停止生成并人工裁决，裁决结果写入该条的备注。第二数据源只用于发现分歧，不作为采信依据，也不在 CI 中访问。
+     - **CI 机械校验**：转码入口先校验边界表与 archive 精确对应——表中 D 的集合等于 archive 内全部不同午夜边界日期加 `history_start`，不多不少；每条 `T < D`、T 为工作日、`(T, D)` 内工作日恰好等于 `skipped_weekdays`；若 T 本身也是某条的 D 或某条的 T，跨条目必须自洽（同一日期不得既被列为休市又被列为交易日）；且与 `config/update-calendar.json` 重叠的日期结论一致。任一不满足即整轮失败。
+     - 它只服务这一次转码，**不是**长期交易日历，日更不读取它（日更仍用批次 `previous_through`/`trading_days` 定上一交易日，该来源本身即官方实际采集结果，不存在本风险）。
+   - **转码规则**：午夜边界 `D 00:00` → `trading_date = D`、`effective_from = prev_trading_day(D) 21:00`（T 取自边界表）；官方非午夜 spec 时刻保持原时刻，`trading_date` 取日历日若时刻不晚于当日日盘收盘、否则取下一交易日，此类条目逐条列入转码报告；到期截止 `after_expiry` 生成 `trading_date_to = 到期日次日`；`history_start_instant = prev_trading_day(history_start) 21:00`。任一边界日期不在边界表中即整轮失败。转码不得新增/删除/合并版本（版本数、contract_id 一一对应），仅允许边界字段换算、`FeeSpec` 规范化与已知单位 `raw_text` 丢弃。发布前离线等价校验：对历史内每个交易日、每个合约，旧 archive 的日期查询与新 archive 的 `fee_on`/`spec_on` 结果逐字段一致（`FeeSpec` 规范化差异除外）；另对每条边界生成时刻维度探针——`T 14:59`（T 日盘末）必须命中旧版本、`T 21:00` 与 `D 09:00` 必须命中新版本，以此把边界表与新 archive 的时刻区间绑定并写入转码报告。
+   - **清理**：迁移读回通过后，下一个提交删除 v4 解码器、`config/migration-boundaries.json`、`migrate_schema5` 输入及其测试；`source_versions` 不记录该临时表。此后仓库内不存在任何 schema 1–4 代码或数据路径。
 1. crate：领域类型 → wire v5 单路径 → 查询扁平化 → 同步下载（ureq，先验证重定向/证书/代理，不行退 reqwest::blocking）；
 2. daemon：`load_archive` 边界解析文本日期/JSON（`FeeSpec` 新枚举形状，存量 SQLite JSON 需一次性迁移或重建）、导出改用 `FeeArchive::encode()`、约 17 处 `derive_underlying_symbol` 迁移、两处合成午夜边界改为上一交易日 21:00 的 `effective_from`（依据采集交易日列表定上一交易日）、关闭版本时同步写 `trading_date_to`、导出 `history_start_instant`；
 3. py 绑定按 §8 适配；
@@ -253,5 +258,5 @@ pub enum FutureMetaError {
 - ureq 是新依赖（换来删除 tokio+reqwest，依赖树净变小），其重定向/证书/代理行为须实施前实测，不合要求时以 `reqwest::blocking` 替代（接口不变）；同步调用在 async 上下文必须 `spawn_blocking`，属文档责任；
 - 无外部用户遥测：删除项依据仓库内四类场景原型，crates.io 下游用户若存在需在 1.0 发布说明中逐项给出迁移写法（§4 每项均有等价替代）；
 - daemon 存量 SQLite 中 `FeeSpec` JSON 是唯一的落盘格式迁移点，旧库不可直接读；
-- 历史转码的正确性完全取决于 `config/migration-trading-days.json`：漏收或多收一个交易日会使对应变更点的夜盘归属错位（日期查询不受影响，等价校验只能覆盖日期维度），必须与官方休市安排交叉核对，并在转码报告中抽样比对周一与节后首日的变更点；
+- 历史转码的时刻维度正确性取决于 `config/migration-boundaries.json`：某条 T 错一天会使该变更点前后约一个交易时段的夜盘/日盘归属错位（日期查询不受影响）。处置：① 风险面从“全部历史交易日”缩小到“变更日的上一交易日”；② 每条以官方原件在场 + 官方休市公告缺席双向证明，并与独立数据源交叉核对；③ CI 机械校验边界表与 archive 一一对应及跨条目自洽；④ 若发布后仍发现错误，修正只是一次不动 SDK 的数据修订发布（调整对应版本的 `effective_from`/`effective_to`），影响面限于该变更点邻近时段的时刻查询与游标。
 - `time` 0.3 成为 1.0 的公开依赖（见 §3），其不兼容大版本只能随 future-meta 2.0 跟进。
