@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from datetime import datetime
@@ -19,8 +20,11 @@ class InputTests(unittest.TestCase):
         self.assertEqual(
             inputs.trading_dates("2026-10-01", "2026-10-08"), ["2026-10-08"]
         )
-        with self.assertRaisesRegex(ValueError, "2027"):
-            inputs.trading_dates("2027-01-01", "2027-01-04")
+        missing_year = (
+            max(int(y) for y in json.loads(inputs.CALENDAR.read_text())["years"]) + 1
+        )
+        with self.assertRaisesRegex(ValueError, str(missing_year)):
+            inputs.trading_dates(f"{missing_year}-01-01", f"{missing_year}-01-04")
 
     def test_deadline_blocks_requests_before_transport_even_on_retry(self):
         with patch.dict(
