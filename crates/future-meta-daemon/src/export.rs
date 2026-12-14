@@ -167,24 +167,13 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
         }
     }
 
-    let has_intraday: bool = conn.query_row(
-        "select exists(select 1 from pragma_table_info('fee_versions') where name='intraday_open_fee_json')",
-        [],
-        |row| row.get(0),
-    )?;
-    let intraday_column = if has_intraday {
-        "intraday_open_fee_json"
-    } else {
-        "null"
-    };
-    let fee_sql = format!(
+    let mut fee_stmt = conn.prepare(
         "select contract_id, buy_margin_rate, sell_margin_rate,
                 open_fee_json, close_yesterday_fee_json, close_today_fee_json,
-                trading_status, valid_from, valid_to, {intraday_column}
+                trading_status, valid_from, valid_to, intraday_open_fee_json
          from fee_versions
-         order by contract_id, valid_from, id"
-    );
-    let mut fee_stmt = conn.prepare(&fee_sql)?;
+         order by contract_id, valid_from, id",
+    )?;
     let raw_fees = fee_stmt
         .query_map([], |row| {
             Ok((

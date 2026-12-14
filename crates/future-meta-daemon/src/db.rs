@@ -213,7 +213,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
           tick_size real not null check(tick_size > 0),
           valid_from text not null,
           valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
-          source_kind text not null check(source_kind in ('9qihuo', 'jin10', 'v11_baseline', 'official')),
+          source_kind text not null default 'official' check(source_kind = 'official'),
           source_url text,
           first_seen_at text not null,
           last_seen_at text not null,
@@ -234,9 +234,10 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
           open_fee_json text not null check(json_valid(open_fee_json)),
           close_yesterday_fee_json text not null check(json_valid(close_yesterday_fee_json)),
           close_today_fee_json text not null check(json_valid(close_today_fee_json)),
+          intraday_open_fee_json text check(intraday_open_fee_json is null or json_valid(intraday_open_fee_json)),
           trading_status text not null check(trading_status in ('Trading', 'NotTrading', 'Unknown')),
           is_main_contract integer not null check(is_main_contract in (0, 1)),
-          source_kind text not null default '9qihuo' check(source_kind in ('9qihuo', 'jin10', 'v11_baseline', 'official')),
+          source_kind text not null default 'official' check(source_kind = 'official'),
           source_updated_at text,
           valid_from text not null,
           valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
@@ -279,6 +280,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
             canonical_url text not null,
             body_sha256 text not null check(length(body_sha256) = 64),
             recorded_at text not null,
+            provenance_kind text not null default 'official',
             primary key(contract_id, canonical_url, body_sha256),
             foreign key(contract_id) references contracts(id)
         ) without rowid;
@@ -289,24 +291,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "create unique index if not exists idx_contracts_symbol_listing
            on contracts(symbol, listing_date)
-           where listing_date is not null;
-         drop index if exists idx_fee_versions_contract;",
+           where listing_date is not null;",
     )?;
-
-    ensure_fee_version_source_kind_column(conn)?;
-    if !conn.query_row("select exists(select 1 from pragma_table_info('contract_lifecycle_evidence') where name='provenance_kind')", [], |row| row.get::<_, bool>(0))? {
-        conn.execute("alter table contract_lifecycle_evidence add column provenance_kind text not null default 'official'", [])?;
-    }
-
-    if !conn
-        .prepare("pragma table_info(fee_versions)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == "intraday_open_fee_json")
-    {
-        conn.execute("alter table fee_versions add column intraday_open_fee_json text check(intraday_open_fee_json is null or json_valid(intraday_open_fee_json))", [])?;
-    }
 
     Ok(())
 }
@@ -368,71 +354,6 @@ fn migrate_contracts_table_for_multi_gen(conn: &Connection) -> Result<()> {
         return Err(anyhow!(
             "foreign key violation after contracts multi-gen migration in table `{bad_table}`"
         ));
-    }
-    Ok(())
-}
-
-fn ensure_fee_version_source_kind_column(conn: &Connection) -> Result<()> {
-    let exists = conn
-        .query_row(
-            "select 1 from pragma_table_info('fee_versions') where name = 'source_kind'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if !exists {
-        conn.execute(
-            "alter table fee_versions
-             add column source_kind text not null default '9qihuo'",
-            [],
-        )?;
-    }
-    let definition = conn.query_row(
-        "select sql from sqlite_master where type = 'table' and name = 'fee_versions'",
-        [],
-        |row| row.get::<_, String>(0),
-    )?;
-    if !definition.contains("'official'") {
-        conn.execute_batch(
-            "
-            begin;
-            drop index if exists idx_fee_versions_open_contract;
-            drop index if exists idx_fee_versions_contract_valid_from;
-            create table fee_versions_with_official_source(
-              id integer primary key,
-              contract_id integer not null,
-              rule_hash text not null check(length(rule_hash) > 0),
-              buy_margin_rate real,
-              sell_margin_rate real,
-              open_fee_json text not null check(json_valid(open_fee_json)),
-              close_yesterday_fee_json text not null check(json_valid(close_yesterday_fee_json)),
-              close_today_fee_json text not null check(json_valid(close_today_fee_json)),
-              trading_status text not null check(trading_status in ('Trading', 'NotTrading', 'Unknown')),
-              is_main_contract integer not null check(is_main_contract in (0, 1)),
-              source_kind text not null default '9qihuo' check(source_kind in ('9qihuo', 'jin10', 'v11_baseline', 'official')),
-              source_updated_at text,
-              valid_from text not null,
-              valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
-              first_seen_at text not null,
-              last_seen_at text not null,
-              foreign key(contract_id) references contracts(id)
-            );
-            insert into fee_versions_with_official_source
-              select id, contract_id, rule_hash, buy_margin_rate, sell_margin_rate,
-                     open_fee_json, close_yesterday_fee_json, close_today_fee_json,
-                     trading_status, is_main_contract, source_kind, source_updated_at,
-                     valid_from, valid_to, first_seen_at, last_seen_at
-              from fee_versions;
-            drop table fee_versions;
-            alter table fee_versions_with_official_source rename to fee_versions;
-            create unique index idx_fee_versions_open_contract
-              on fee_versions(contract_id) where valid_to is null;
-            create unique index idx_fee_versions_contract_valid_from
-              on fee_versions(contract_id, valid_from);
-            commit;
-            ",
-        )?;
     }
     Ok(())
 }

@@ -269,32 +269,60 @@ fn merge(seed: &Path, delta: &Path, work: &Path) -> Result<Value> {
     Ok(report)
 }
 
-fn same_state(conn: &Connection, current: i64, incoming: i64) -> Result<bool> {
-    let mut conditions = vec![
-        "a.buy_margin_rate is b.buy_margin_rate".to_owned(),
-        "a.sell_margin_rate is b.sell_margin_rate".to_owned(),
-    ];
-    for fee in [
-        "open_fee_json",
-        "close_yesterday_fee_json",
-        "close_today_fee_json",
-        "intraday_open_fee_json",
-    ] {
-        conditions.push(format!("(a.{fee} is null)=(b.{fee} is null)"));
-        for field in ["kind", "value"] {
-            conditions.push(format!(
-                "json_extract(a.{fee},'$.{field}') is json_extract(b.{fee},'$.{field}')"
-            ));
-        }
+fn fee_specs_equal(left: &future_meta::FeeSpec, right: &future_meta::FeeSpec) -> bool {
+    match (left, right) {
+        (future_meta::FeeSpec::Unknown { .. }, future_meta::FeeSpec::Unknown { .. }) => true,
+        _ => left == right,
     }
-    Ok(conn.query_row(
-        &format!(
-            "select {} from fee_versions a,delta.fee_versions b where a.id=?1 and b.id=?2",
-            conditions.join(" and ")
-        ),
-        params![current, incoming],
-        |r| r.get(0),
-    )?)
+}
+
+fn same_state(conn: &Connection, current: i64, incoming: i64) -> Result<bool> {
+    type FeeStateRow = (
+        Option<f64>,
+        Option<f64>,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let a: FeeStateRow = conn.query_row(
+        "select buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json from fee_versions where id=?1",
+        params![current],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+    )?;
+    let b: FeeStateRow = conn.query_row(
+        "select buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json from delta.fee_versions where id=?1",
+        params![incoming],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+    )?;
+    let normalize_margin = |value: Option<f64>| value.map(|v| if v == 0.0 { 0.0 } else { v });
+    if normalize_margin(a.0) != normalize_margin(b.0)
+        || normalize_margin(a.1) != normalize_margin(b.1)
+    {
+        return Ok(false);
+    }
+    let a_open = crate::model::parse_fee_spec_json(&a.2)?;
+    let b_open = crate::model::parse_fee_spec_json(&b.2)?;
+    let a_close_yesterday = crate::model::parse_fee_spec_json(&a.3)?;
+    let b_close_yesterday = crate::model::parse_fee_spec_json(&b.3)?;
+    let a_close_today = crate::model::parse_fee_spec_json(&a.4)?;
+    let b_close_today = crate::model::parse_fee_spec_json(&b.4)?;
+    if !fee_specs_equal(&a_open, &b_open)
+        || !fee_specs_equal(&a_close_yesterday, &b_close_yesterday)
+        || !fee_specs_equal(&a_close_today, &b_close_today)
+    {
+        return Ok(false);
+    }
+    let intraday_equal = match (&a.5, &b.5) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            let left = crate::model::parse_fee_spec_json(left)?;
+            let right = crate::model::parse_fee_spec_json(right)?;
+            fee_specs_equal(&left, &right)
+        }
+        _ => false,
+    };
+    Ok(intraday_equal)
 }
 
 fn copy_metadata(conn: &Connection) -> Result<()> {

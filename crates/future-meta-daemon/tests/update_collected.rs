@@ -161,6 +161,44 @@ fn count(path: &Path, table: &str) -> i64 {
         .unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn rewrite_fee_versions(
+    path: &Path,
+    contract_id: Option<i64>,
+    open_fee: &str,
+    close_yesterday_fee: &str,
+    close_today_fee: &str,
+    intraday_open_fee: Option<&str>,
+) {
+    let conn = db::connect(path).unwrap();
+    if let Some(contract_id) = contract_id {
+        conn.execute(
+            "update fee_versions set open_fee_json=?1, close_yesterday_fee_json=?2, \
+             close_today_fee_json=?3, intraday_open_fee_json=?4 where contract_id=?5",
+            params![
+                open_fee,
+                close_yesterday_fee,
+                close_today_fee,
+                intraday_open_fee,
+                contract_id
+            ],
+        )
+        .unwrap();
+    } else {
+        conn.execute(
+            "update fee_versions set open_fee_json=?1, close_yesterday_fee_json=?2, \
+             close_today_fee_json=?3, intraday_open_fee_json=?4",
+            params![
+                open_fee,
+                close_yesterday_fee,
+                close_today_fee,
+                intraday_open_fee
+            ],
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn unchanged_extends_observations_and_changed_closes_previous_version() {
     let t = tempfile::tempdir().unwrap();
@@ -721,4 +759,132 @@ fn reviewed_seed_gaps_and_never_observed_contracts_remain_explicit_unknowns() {
     let conn = db::connect_readonly(&out).unwrap();
     let unknown:i64=conn.query_row("select count(*) from official_observations o join contracts c on c.id=o.contract_id where o.trade_date='2026-10-27' or c.symbol='SHFE.cu2702'",[],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 0);
+}
+
+#[test]
+fn schema5_fee_changes_without_margin_changes_create_new_version() {
+    let t = tempfile::tempdir().unwrap();
+    let seed = t.path().join("seed");
+    let delta = t.path().join("delta");
+    let out = t.path().join("out");
+    fixture(&seed, &["2026-10-26"], false, false);
+    fixture(&delta, &["2026-10-27", "2026-10-28"], false, false);
+    let open = r#"{"CnyPerLot":{"amount":1.0}}"#;
+    let close_today = r#"{"TurnoverRatePerTenThousand":{"rate":0.5}}"#;
+    let intraday = r#"{"CnyPerLot":{"amount":9.0}}"#;
+    rewrite_fee_versions(&seed, None, open, "\"Zero\"", close_today, Some(intraday));
+    rewrite_fee_versions(&delta, None, open, "\"Zero\"", close_today, Some(intraday));
+    // Identical margins on every contract; only contract 1 fees change.
+    rewrite_fee_versions(
+        &delta,
+        Some(1),
+        r#"{"CnyPerLot":{"amount":2.0}}"#,
+        "\"Zero\"",
+        close_today,
+        Some(r#"{"CnyPerLot":{"amount":10.0}}"#),
+    );
+    let report = update_collected(&seed, &delta, &out).unwrap();
+    assert_eq!(report["fee_versions"], 7);
+    assert_eq!(count(&out, "fee_versions"), 7);
+    let conn = db::connect_readonly(&out).unwrap();
+    let versions: i64 = conn
+        .query_row(
+            "select count(*) from fee_versions where contract_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(versions, 2);
+    let (end, last): (String, String) = conn
+        .query_row(
+            "select valid_to,last_seen_at from fee_versions where contract_id=1 and id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(end, "2026-10-27T00:00:00+08:00");
+    assert_eq!(last, "2026-10-26T00:00:00+08:00");
+    let new_open: String = conn
+        .query_row(
+            "select open_fee_json from fee_versions where contract_id=1 order by valid_from desc limit 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(new_open.contains("2.0"), "{new_open}");
+    let (versions, last): (i64, String) = conn
+        .query_row(
+            "select count(*), max(last_seen_at) from fee_versions where contract_id=2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(versions, 1);
+    assert_eq!(last, "2026-10-28T00:00:00+08:00");
+}
+
+#[test]
+fn legacy_v4_seed_and_schema5_delta_compare_fees_semantically() {
+    for (changed, expected_versions) in [(false, 6), (true, 7)] {
+        let t = tempfile::tempdir().unwrap();
+        let seed = t.path().join("seed");
+        let delta = t.path().join("delta");
+        let out = t.path().join("out");
+        fixture(&seed, &["2026-10-26"], false, false);
+        fixture(&delta, &["2026-10-27", "2026-10-28"], false, false);
+        rewrite_fee_versions(
+            &seed,
+            None,
+            r#"{"kind":"CnyPerLot","value":1.0,"raw_text":null}"#,
+            r#"{"kind":"CnyPerLot","value":0.0,"raw_text":null}"#,
+            r#"{"kind":"TurnoverRatePerTenThousand","value":0.5,"raw_text":null}"#,
+            Some(r#"{"kind":"CnyPerLot","value":9.0,"raw_text":null}"#),
+        );
+        rewrite_fee_versions(
+            &delta,
+            None,
+            r#"{"CnyPerLot":{"amount":1.0}}"#,
+            "\"Zero\"",
+            r#"{"TurnoverRatePerTenThousand":{"rate":0.5}}"#,
+            Some(r#"{"CnyPerLot":{"amount":9.0}}"#),
+        );
+        if changed {
+            // Close-yesterday moves from semantic zero to 1.0 on contract 1 only.
+            rewrite_fee_versions(
+                &delta,
+                Some(1),
+                r#"{"CnyPerLot":{"amount":1.0}}"#,
+                r#"{"CnyPerLot":{"amount":1.0}}"#,
+                r#"{"TurnoverRatePerTenThousand":{"rate":0.5}}"#,
+                Some(r#"{"CnyPerLot":{"amount":9.0}}"#),
+            );
+        }
+        let report = update_collected(&seed, &delta, &out).unwrap();
+        assert_eq!(
+            report["fee_versions"], expected_versions,
+            "changed={changed}"
+        );
+        assert_eq!(count(&out, "fee_versions"), expected_versions);
+        let conn = db::connect_readonly(&out).unwrap();
+        let versions: i64 = conn
+            .query_row(
+                "select count(*) from fee_versions where contract_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if changed {
+            assert_eq!(versions, 2);
+        } else {
+            assert_eq!(versions, 1);
+            let last: String = conn
+                .query_row(
+                    "select last_seen_at from fee_versions where contract_id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(last, "2026-10-28T00:00:00+08:00");
+        }
+    }
 }

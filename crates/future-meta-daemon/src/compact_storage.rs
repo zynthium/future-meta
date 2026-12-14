@@ -322,7 +322,7 @@ fn install_evidence_writes(
     fields: &[&Column],
 ) -> Result<()> {
     let backing = format!("{table}_records");
-    // Views have no column defaults. Preserve the lifecycle default for legacy writers.
+    // Views have no column defaults. Preserve the table default for provenance_kind inserts.
     let new_value = |c: &&Column| {
         if c.name == "provenance_kind" {
             "coalesce(new.provenance_kind,'official')".to_owned()

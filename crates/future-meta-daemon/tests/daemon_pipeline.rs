@@ -26,6 +26,60 @@ fn attach_fixture_fee_evidence(connection: &rusqlite::Connection) {
         .unwrap();
 }
 
+/// Pre-create the core tables with a relaxed `source_kind text not null`
+/// column, simulating a pre-existing external/legacy database. Fresh
+/// `ensure_schema` is non-destructive and must preserve such rows so the
+/// read-side non-official rejection paths remain reachable.
+fn create_relaxed_source_kind_tables(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "create table if not exists contracts(
+          id integer primary key,
+          symbol text not null,
+          listing_date text,
+          expiry_date text,
+          lot_size real not null check(lot_size > 0),
+          tick_size real not null check(tick_size > 0),
+          first_seen_at text not null,
+          last_seen_at text not null,
+          active integer not null check(active in (0, 1))
+        );
+        create table if not exists contract_spec_versions(
+          id integer primary key,
+          contract_id integer not null,
+          lot_size real not null check(lot_size > 0),
+          tick_size real not null check(tick_size > 0),
+          valid_from text not null,
+          valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
+          source_kind text not null,
+          source_url text,
+          first_seen_at text not null,
+          last_seen_at text not null,
+          foreign key(contract_id) references contracts(id)
+        );
+        create table if not exists fee_versions(
+          id integer primary key,
+          contract_id integer not null,
+          rule_hash text not null check(length(rule_hash) > 0),
+          buy_margin_rate real,
+          sell_margin_rate real,
+          open_fee_json text not null check(json_valid(open_fee_json)),
+          close_yesterday_fee_json text not null check(json_valid(close_yesterday_fee_json)),
+          close_today_fee_json text not null check(json_valid(close_today_fee_json)),
+          intraday_open_fee_json text check(intraday_open_fee_json is null or json_valid(intraday_open_fee_json)),
+          trading_status text not null check(trading_status in ('Trading', 'NotTrading', 'Unknown')),
+          is_main_contract integer not null check(is_main_contract in (0, 1)),
+          source_kind text not null,
+          source_updated_at text,
+          valid_from text not null,
+          valid_to text check(valid_to is null or julianday(valid_to) > julianday(valid_from)),
+          first_seen_at text not null,
+          last_seen_at text not null,
+          foreign key(contract_id) references contracts(id)
+        );",
+    )
+    .unwrap();
+}
+
 #[test]
 fn schema_initialization_does_not_clamp_existing_fee_version_to_contract_listing() {
     let dir = tempfile::tempdir().unwrap();
@@ -239,43 +293,69 @@ fn schema_enforces_core_constraints() {
 }
 
 #[test]
-fn schema_removes_legacy_redundant_fee_versions_index() {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("future-meta.sqlite");
-    let conn = connect(&db_path).unwrap();
+fn schema_rejects_non_official_source_kind_on_fresh_database() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
     ensure_schema(&conn).unwrap();
 
-    conn.execute_batch(
-        "create index if not exists idx_fee_versions_contract
-           on fee_versions(contract_id, valid_from);",
+    let mut contract_id = 0_i64;
+    let mut insert_contract = |conn: &rusqlite::Connection| {
+        contract_id += 1;
+        conn.execute(
+            "insert into contracts(id, symbol, listing_date, expiry_date, lot_size, tick_size, first_seen_at, last_seen_at, active)
+             values (?1, ?2, '20260716', '20270715', 5, 10, '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00', 1)",
+            rusqlite::params![contract_id, format!("SHFE.cu{contract_id:04}")],
+        )
+        .unwrap();
+        contract_id
+    };
+
+    // Defaults on a fresh database are official in both tables.
+    let default_contract = insert_contract(&conn);
+    conn.execute(
+        "insert into contract_spec_versions(contract_id, lot_size, tick_size, valid_from, first_seen_at, last_seen_at)
+         values (?1, 5, 10, '2026-06-04T00:00:00+08:00', '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00')",
+        [default_contract],
     )
     .unwrap();
-
-    ensure_schema(&conn).unwrap();
-
-    let redundant_index_exists: bool = conn
+    let spec_source: String = conn
         .query_row(
-            "select exists(
-               select 1 from sqlite_master
-               where type = 'index' and name = 'idx_fee_versions_contract'
-             )",
+            "select source_kind from contract_spec_versions",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    let unique_index_exists: bool = conn
-        .query_row(
-            "select exists(
-               select 1 from sqlite_master
-               where type = 'index' and name = 'idx_fee_versions_contract_valid_from'
-             )",
-            [],
-            |row| row.get(0),
-        )
+    assert_eq!(spec_source, "official");
+    conn.execute(
+        "insert into fee_versions(contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, trading_status, is_main_contract, valid_from, first_seen_at, last_seen_at)
+         values (?1, 'official-rule', 0.12, 0.12, '\"Zero\"', '\"Zero\"', '\"Zero\"', 'Trading', 1, '2026-06-04T00:00:00+08:00', '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00')",
+        [default_contract],
+    )
+    .unwrap();
+    let fee_source: String = conn
+        .query_row("select source_kind from fee_versions", [], |row| row.get(0))
         .unwrap();
+    assert_eq!(fee_source, "official");
 
-    assert!(!redundant_index_exists);
-    assert!(unique_index_exists);
+    for bad_source in ["9qihuo", "jin10", "v11_baseline"] {
+        let spec_contract = insert_contract(&conn);
+        let spec_result = conn.execute(
+            "insert into contract_spec_versions(contract_id, lot_size, tick_size, valid_from, source_kind, first_seen_at, last_seen_at)
+             values (?1, 5, 10, '2026-06-04T00:00:00+08:00', ?2, '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00')",
+            rusqlite::params![spec_contract, bad_source],
+        );
+        assert!(
+            spec_result.is_err(),
+            "contract_spec_versions accepted {bad_source}"
+        );
+
+        let fee_contract = insert_contract(&conn);
+        let fee_result = conn.execute(
+            "insert into fee_versions(contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, trading_status, is_main_contract, source_kind, valid_from, first_seen_at, last_seen_at)
+             values (?1, 'bad-rule', 0.12, 0.12, '\"Zero\"', '\"Zero\"', '\"Zero\"', 'Trading', 1, ?2, '2026-06-04T00:00:00+08:00', '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00')",
+            rusqlite::params![fee_contract, bad_source],
+        );
+        assert!(fee_result.is_err(), "fee_versions accepted {bad_source}");
+    }
 }
 
 #[test]
@@ -401,6 +481,7 @@ fn export_refuses_untrusted_jin10_fee_versions() {
     let db_path = dir.path().join("future-meta.sqlite");
     let out = dir.path().join("public");
     let mut conn = connect(&db_path).unwrap();
+    create_relaxed_source_kind_tables(&conn);
     ensure_schema(&conn).unwrap();
     insert_official_fixture_rows(
         &mut conn,
@@ -428,6 +509,7 @@ fn export_refuses_every_non_official_fee_source() {
         let db_path = directory.path().join("future-meta.sqlite");
         let out = directory.path().join("public");
         let mut connection = connect(&db_path).unwrap();
+        create_relaxed_source_kind_tables(&connection);
         ensure_schema(&connection).unwrap();
         insert_official_fixture_rows(
             &mut connection,
@@ -763,6 +845,7 @@ fn coverage_audit_rejects_fee_chain_starting_after_listing() {
 #[test]
 fn coverage_audit_rejects_non_official_specification_source() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
+    create_relaxed_source_kind_tables(&conn);
     ensure_schema(&conn).unwrap();
     insert_complete_coverage_contract(&conn);
     conn.execute(
@@ -784,6 +867,7 @@ fn coverage_audit_rejects_non_official_specification_source() {
 #[test]
 fn coverage_audit_rejects_non_official_fee_source() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
+    create_relaxed_source_kind_tables(&conn);
     ensure_schema(&conn).unwrap();
     insert_complete_coverage_contract(&conn);
     conn.execute("update fee_versions set source_kind = 'v11_baseline'", [])
@@ -1024,6 +1108,7 @@ fn insert_official_fixture_rows(
 fn schema_initialization_preserves_legacy_source_labels_and_audit_records() {
     let directory = tempfile::tempdir().unwrap();
     let mut conn = connect(&directory.path().join("history.sqlite")).unwrap();
+    create_relaxed_source_kind_tables(&conn);
     ensure_schema(&conn).unwrap();
     insert_official_fixture_rows(
         &mut conn,
