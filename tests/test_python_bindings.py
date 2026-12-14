@@ -31,22 +31,19 @@ import future_meta  # noqa: E402
 
 TZ8 = dt.timezone(dt.timedelta(hours=8))
 
-# Compact verified zstd-compressed Wire v5 payloads for error/DST boundary tests.
+# Compact zstd-compressed payloads for schema, validation, and DST tests.
 V4_ZST_BYTES = base64.b64decode(
     "KLUv/QBoPQoAVhA/KzBZBw70k4IVnbwE44cL9vguJfwOTLTiuWDOUnLrdWkiqGVFe/c4anvLlAI0ADYAMwAthmsGY81aNMS/rrX215jrx651PHBA/IgPmGz88JfYK/oO4uYdd5ZYkUlNUUTrumkT4sABEgllEtMQFkJ5/qDywDvMr7vML4lYSCXIJoPKEAhw/IgbzogVAP2Yq7+vdStmqzFarpnqtboFW97//Jy8gyA9TVXl/VEf07cw6E80fuT9wy3VNy/hDvsPW5nYVpANp1MqOIKe+X+g+TkB7g7D0QlQfp9Hg7z//yed/1+/rwdkoy14rf3UjGyN/7vrHXf215/Opbz1C9UGHyCgTGbsYh8pxNUJzwwGA9AcwA9wOGKJAPoAgTrPwNZGwdUDDWOzYjtAch9YV/sR0e0SEH4yHZz5Gp4WxifaA6kwBv5gruIE"
 )
 V6_ZST_BYTES = base64.b64decode(
     "KLUv/QBoNQoAVtA+KzBZBw70k4IVnbwE44cLFt7vUsLvwEQrngvmLCW3XpcmglpWtHePa37LlAI0ADYAMgCuxosWa9FctcS/rrX215nrw641TPAADIERmSwM8ZfoK/qWczOPO0+syOSmOKp1/cQRdQQBk0mFItsUGMJ4flmJ6CHm32Hmn0guJVOEo0lpCgUADIEd3oAXAf2Zq7+vtUt2szVcL9oKxsIFO97/fF285ZCeqqrx/uiP6Vso+xONoHj/cEv13VO4AxyItVBurAin4zEZHvJnfmBo/k7uDgBEKcH4fR4P8f5/oHT+f/2+LpiR9uC1dlRTsjf+76553NlffzqX8dYvVBsfIKBMZuxiHynE1QnPDAYD0BzAD3A4YokA+gCBOs/A1kbB1QMNY7NiO0ByH1hX+xHR7RIQfjIdnPkanhbGJ9oDqTAG/mCu4gQ="
 )
-INVALID_HISTORY_RANGE_ZST_BYTES = base64.b64decode(
-    "KLUv/QBoTQIAxAMFRk1FVAD9cE+2RMa93zH71J/71J/8AB210gEAFEAkAQELU0hGRS5jdTI2MDUB+9SfAAEAAPwAHbXSAAAEAFSCBuC+g7mAEw=="
-)
-MISSING_SPEC_ZST_BYTES = base64.b64decode(
-    "KLUv/QBoHQMA0oQSHaBrOPFdaBtDnS7ufwTfFR7p/eOoqhU2TosutkwB/3+//VaBRzmbGAtyVYXzQFNQ2A4hLEPMCJfDhr0oZ5Tz6LStySTrm3KiBwgJAGjQdOGAig1oV83ILBrIpANu0AIn"
-)
-DST_1990_ZST_BYTES = base64.b64decode(
-    "KLUv/QBovQIAIsQPFsA9fHv77H/Ubvsglg1J0Vq3A+xISwH//+D/wbO2wUpp2Yrcg3MA8CEE0M638iDm+5y1zdom2mCk/vtTJ58ICABYM7aCZgkHqlhm2UBncXCDFjgB"
-)
+INVALID_HISTORY_RANGE_ZST_BYTES = base64.b64decode('KLUv/SBOcQIABUZNRVQA/XBPtkTGvd8x+9Sf+9Sf/AAdtdIBAAAAAAAAFEAAAAAAAAAkQAAAAQELU0hGRS5jdTI2MDUB+9SfAAEAAPvUnwD8AB210gAA')
+MISSING_SPEC_ZST_BYTES = base64.b64decode('KLUv/SCJRQMABAUFRk1FVAD9cE+2RMa93zH71J/71J/8AB210gEAFEAAJEABAgICAAEBACRAAgELU0hGRS5jdTI2MDQB+9SfAAI1AQEAAAEBAAABAAAAAAAAAAkAaNB04YCKDWhXzchYFIOGgAwu4AQ=')
+DST_1990_ZST_BYTES = base64.b64decode('KLUv/SB39QIA4kQSH7Al6Z6KxTkKS3LSOcEigyLc1H3FI0GOAEGVUDhMZAr/f/8wvx9ml1JrIEisLQCjRXT7OaeYjOgyBsKIwzzM44AUkvKJA6xpRQcAPEFYSKMFn4N2dSoHbSAAJw==')
+
+# Derived from wire_v5_sample_v2: copper's fee starts June 1 to overlap DCE's Unknown rule.
+PARTIAL_BATCH_ZST_BYTES = base64.b64decode('KLUv/WBiARUMALQTBUZNRVQA/XBPVGfvWuAx+/qI+3yi/AC2lLQEACRAAPA/ABRAJAYAAAhAAgJAAQDgPwIA8D8CAgIAAwEVcGVuZGluZyBleGNoYW5nZSBydWxlAgIBAwDgPwEpQDkAJEAGARwgKCIkJkAECgpDWkNFLlNSODAxAfs+hgH7FIkUyKIB+6ClHgpEQ0UubDI2MTFGAftMnwH7SqIjC1NIRkUuY3UyN+qfAAUAABaJ/ADc+bAB/KBLubQBAKKl/ADLmdYB/KDdW9oCTKL8oHwB0gH8oPz11QMC++qfAft8ovygydFENdYDA/t8ogAAAwD7+ogB+xaJAvtMn/tMogAAAQEARPww0FkAAgIBB/xQbQYAAwMCAQEB+9ifAQEB/KAOutID+/qg/KAbM9QAAAIAAAQEAMH8gBQBAQUFAAAAISAAAzHSxRJ5OHYQGeBrRMhzxe/jXWNU2OqBwAIWEO6BzcI+M3MKS8Ml16GgCCukXZ9wxJiknSPuLCvtObOpzbnNIYQ8')
 
 
 def _assert_error(
@@ -98,959 +95,284 @@ def _make_manifest(
     ).encode("utf-8")
 
 
+
+# Original shared sample intentionally retains None margins for rejection coverage.
+NULL_MARGIN_BYTES = base64.b64decode('KLUv/QBoNQoAVtA+KzBZBw70k4IVnbwE44cLFt7vUsLvwEQrngvmLCW3XpcmglpWtHePa37LlAI0ADYAMgCuxosWa9FctcS/rrX215nrw641TPAADIERmSwM8ZfoK/qWczOPO0+syOSmOKp1/cQRdQIBk0mFItsUGMJ4flmJ6CHm32Hmn0guJVOEo0lpCgUADIEd3oAXAf2Zq7+vtUt2szVcL9oKxsIFO97/fF285ZCeqqrx/uiP6Vso+xONoHj/cEv13VO4AxyItVBurAin4zEZHvJnfmBo/k7uDgBEKcH4fR4P8f5/oHT+f/2+LpiR9uC1dlRTsjf+76553NlffzqX8dYvVBsfIKBMZuxiHynE1QnPDAYD0BzAD3A4YokA+gCBOs/A1kbB1QMNY7NiO0ByH1hX+xHR7RIQfjIdnPkanhbGJ9oDqTAG/mCu4gQ=')
+
+# Python 1.0 variants fill the shared samples' missing margins with explicit 12%.
+V1_BYTES = base64.b64decode('KLUv/WAGAd0KAFQRBUZNRVQA/XBPtkTGvd8x+/qI+3qi/AC2lLQDACRAAPA/ABRAJEAFAAAIQAICQAEA4D8CAPA/AgICAAMBFXBlbmRpbmcgZXhjaGFuZ2UgcnVsZQICAQMA4D8BAgUcICgiJEAECgpDWkNFLlNSODAxAfs+hgH7FIkUyKIB+6ClHgpEQ0UubDI2MTFGAftMnwH7SqIjC1NIRkUuY3UyN+qfAAQAABaJ/ADc+bAB/KBLubQBAKKl/ADLmdYB/KDdW9oCTKL8oHwB0gH8oPz11QMC/KDJ0dIAAwD7+ogB+xaJAvtMn/tMogAAAQEARPww0FkAAgIBB/xQbQYAAwMCAQEB+9ifAQEB/KAOutIDoKEy1gAEBAAAAB0Aaxva5Ss8r/LQahA+wBJEIvc8I9gajAJXj2hYIKyEmwcGtoD5wGSWtisQljN7xGqSFueAODgLrIB2rCgGN0AbCMAJ')
+V2_BYTES = base64.b64decode('KLUv/WBiAeULALYTTUMQySodkxfppgLK/cGDD2ZnRwDzVitCQe9TgqiIEYl6ILUP1FvbGAqWL5dvIDXA5BowNHSh6ugqoRck9UkSHEOE7C1TPQA/ADoAKxbOeEqdpJhaRs4ppYKSGlUPTD/n/Gifn+wMzgky/JgO1PyjHey+vQIU+LVks2rtyUoSTqQQVYWTQhARF6GoY9QwYT2aS7FZ5HkYH1QnBIUyEa7abBFoWppmABzNnkeDZNQJQSVQJrOBFJ1EBQeCMWD3DdCCP9kpzzmiAn36W7IpjV2EGCSo15LN5awnbTDh1sswJuu14nxgEqFejglQ8Ouy55eBj3qZAAUIv63Nz72cZXxWpk7/Oe488nL52/bPP/YZUK91aQo74FAvM5cOmpknpcesiNwFnvMlCzw3dObfil2KPVubZlYtISAAAzHSxRJ5OHYQGeBrRMhzxe/jXWNU2OqBwAIWEO6BzcI+M3MKS8Ml16GgCCukXZ9wxJiknSPuLCvtObOpzbnNIYQ8')
+OTHER_ID_BYTES = base64.b64decode('KLUv/WAGAd0KAFQRBUZNRVQA/XBPtkTGvd8x+/qI+3qi/AC2lLQDACRAAPA/ABRAJEAFAAAIQAICQAEA4D8CAPA/AgICAAMBFXBlbmRpbmcgZXhjaGFuZ2UgcnVsZQICAQMA4D8BAgUcICgiJEAECgpDWkNFLlNSODAxAfs+hgH7FIkUyKIB+6ClHgpEQ0UubDI2MTFGAftMnwH7SqIkC1NIRkUuY3UyN+qfAAQAABaJ/ADc+bAB/KBLubQBAKKl/ADLmdYB/KDdW9oCTKL8oHwB0gH8oPz11QMC/KDJ0dIAAwD7+ogB+xaJAvtMn/tMogAAAQEARPww0FkAAgIBB/xQbQYAAwMCAQEB+9ifAQEB/KAOutIDoKEy1gAEBAAAAB0Aaxva5Ss8r/LQahA+wBJEIvc8I9gajAJXj2hYIKyEmwcGtoD5wGSWtisQljN7xGqSFueAODgLrIB2rCgGN0AbCMAJ')
+NONCANONICAL_FEE_BYTES = base64.b64decode('KLUv/WAGAcUKACQRBUZNRVQA/XBPtkTGvd8x+/qI+3qi/AC2lLQDACRAAPA/ABRAJEAFAgIAQAEA4D8CAPA/AgICAAMBFXBlbmRpbmcgZXhjaGFuZ2UgcnVsZQICAQMA4D8BAgUcICgiJEAECgpDWkNFLlNSODAxAfs+hgH7FIkUyKIB+6ClHgpEQ0UubDI2MTFGAftMnwH7SqIjC1NIRkUuY3UyN+qfAAQAABaJ/ADc+bAB/KBLubQBAKKl/ADLmdYB/KDdW9oCTKL8oHwB0gH8oPz11QMC/KDJ0dIAAwD7+ogB+xaJAvtMn/tMogAAAQEARPww0FkAAgIBB/xQbQYAAwMCAQEB+9ifAQEB/KAOutIDoKEy1gAEBAAAAB0Aaxva5Ss8r/LQahA+wBJEIvc8I9gajAJXj2hYIKyEmwcGtoD5wGSWtisQljN7xGqSFueAcIAchAXXWFEMboA2EIAT')
+
 class PythonBindingsTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.v1_bytes = FIXTURE_V1_PATH.read_bytes()
-        self.v2_bytes = FIXTURE_V2_PATH.read_bytes()
+    def setUp(self):
+        self.v1_bytes, self.v2_bytes = V1_BYTES, V2_BYTES
         self.meta = future_meta.FutureMeta.from_encoded_bytes(self.v1_bytes)
         self.meta2 = future_meta.FutureMeta.from_encoded_bytes(self.v2_bytes)
 
-    def test_python_contract_closeout(self) -> None:
+    def error(self, code, fn):
+        with self.assertRaises(future_meta.FutureMetaError) as ctx:
+            fn()
+        self.assertIs(ctx.exception.code, future_meta.ErrorCode(code))
+        return ctx.exception
+
+    def checkpoint(self, **changes):
+        data = dict(schema=2, archive_sha256=hashlib.sha256(self.v1_bytes).hexdigest(),
+                    checked_through={ex.value: "2026-12-10" for ex in future_meta.Exchange},
+                    last_success_at="2026-12-10T20:00:00+08:00",
+                    exceptions=dict(assumed_expiry={}, without_observations=[]),
+                    source_versions=dict(specifications=dict(approved_through="2026-12-01")))
+        data.update(changes)
+        return json.dumps(data).encode()
+
+    def test_exports_stubs_and_enums(self):
+        expected = "SCHEMA_VERSION Exchange TradingStatus FeeKind FeeLeg ErrorCode FutureMetaError FeeSpec ContractHandle ContractState PreparedContract Cursors TradingDayCursors UnmappedSlot RebindOutcome FutureMeta DownloadConfig Client load parse_contract_symbol product_symbol".split()
+        self.assertEqual(future_meta.__all__, expected)
+        for name in "Contract ContractFee ContractSpec PreparedFee FeeCursors UpdateState SnapshotDiagnostics ArchiveSummary ContractCandidate CoverageReport".split():
+            self.assertFalse(hasattr(future_meta, name), name)
+        for name in "contract contracts fee_on fee_at spec_on spec_at fee_history spec_history fees_on handles_on prepare_fees prepare_fees_partial".split():
+            self.assertFalse(hasattr(future_meta.FutureMeta, name), name)
+        self.assertEqual(len(future_meta.ErrorCode), 23)
+        import re
+        rust_codes=set(re.findall(r'=> "([A-Z_]+)"', (ROOT / "crates/future-meta/src/error.rs").read_text().split('impl ErrorCode {')[1].split('impl fmt::Display')[0]))
+        self.assertEqual(rust_codes,{code.value for code in future_meta.ErrorCode if code is not future_meta.ErrorCode.UNKNOWN})
+        for enum in (future_meta.Exchange, future_meta.TradingStatus, future_meta.FeeKind, future_meta.FeeLeg, future_meta.ErrorCode, future_meta.ops.CoverageDateStatus):
+            for value in enum:
+                self.assertIsInstance(value, str)
+                self.assertEqual(str(value), value.value)
+        for path, module in [(PYI_PATH, future_meta), (PYI_PATH.with_name("ops.pyi"), future_meta.ops)]:
+            tree = ast.parse(path.read_text(), feature_version=(3, 10))
+            self.assertNotIn("Never", path.read_text())
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and "_final" in [ast.unparse(d) for d in node.decorator_list]:
+                    native = getattr(module, node.name)
+                    with self.assertRaises(TypeError):
+                        type("Sub", (native,), {})
+                    expected_day = {"FutureMeta": {"resolve_on", "get_on", "all_on", "trading_day_cursors"}, "TradingDayCursors": {"advance_to", "advance_and_get", "advance_and_get_all"}, "UpdateState": {"is_date_covered", "check"}}.get(node.name,set())
+                    for name in expected_day:
+                        declarations=[m for m in node.body if isinstance(m,ast.FunctionDef) and m.name==name]
+                        self.assertEqual(len(declarations),2)
+                        self.assertEqual(ast.unparse(declarations[0].returns),"NoReturn")
+                        self.assertTrue(any(isinstance(d,ast.Call) and ast.unparse(d.func)=="_deprecated" for d in declarations[0].decorator_list))
+                    for member in node.body:
+                        if isinstance(member, ast.FunctionDef):
+                            self.assertTrue(hasattr(native, member.name), (node.name, member.name))
+        err = future_meta.FutureMetaError("x", code="future", leg="OPEN", candidates=[] ,slot=0)
+        self.assertIs(err.code, future_meta.ErrorCode.UNKNOWN)
+        self.assertIs(err.leg, future_meta.FeeLeg.OPEN)
+        self.assertEqual(err.candidates, ())
+        self.assertIn("slot=0", repr(err))
+        err_unknown_leg = future_meta.FutureMetaError("x", code="UNSUPPORTED_FEE_RULE", leg="FUTURE_LEG")
+        self.assertIs(err_unknown_leg.leg, future_meta.FeeLeg.UNKNOWN)
+        alias = future_meta.RebindOutcome[future_meta.Cursors]
+        self.assertEqual(alias.__origin__, future_meta.RebindOutcome)
+        self.assertEqual(alias.__args__, (future_meta.Cursors,))
+        all_handles = self.meta.handles()
+        self.assertEqual(len(all_handles), self.meta.diagnostics().contract_count)
+        self.assertEqual([h.contract_id for h in all_handles], sorted(h.contract_id for h in all_handles))
+        self.meta.validate_handle(all_handles[0])
+        self.error("INVALID_HANDLE", lambda: self.meta2.validate_handle(all_handles[0]))
+
+    def test_flat_state_prepared_and_history(self):
+        h = self.meta2.resolve("SHFE.cu2701")
+        state = self.meta2.get_on(h, "2026-12-10")
+        self.assertEqual(state, self.meta2.get_on(state.symbol, dt.date(2026, 12, 10)))
+        self.assertEqual(state.contract_id, h.contract_id)
+        self.assertIs(state.exchange, future_meta.Exchange.SHFE)
+        self.assertEqual(state.product, "SHFE.cu")
+        self.assertEqual(state.lot_size, 5)
+        self.assertEqual(state.tick_value, state.lot_size * state.tick_size)
+        prepared = state.prepare()
+        for name in "contract_id lot_size tick_size tick_value trading_status buy_margin_ratio sell_margin_ratio".split():
+            self.assertEqual(getattr(state, name), getattr(prepared, name))
+        for name in "buy_margin_amount sell_margin_amount open_amount close_yesterday_amount close_today_amount intraday_open_amount effective_intraday_open_amount".split():
+            self.assertEqual(getattr(state, name)(100, 2), getattr(prepared, name)(100, 2))
+        self.assertEqual(state.buy_margin_amount(100, 2), 100 * 2 * state.lot_size * state.buy_margin_percent / 100)
+        self.assertIsInstance(state.open_fee, future_meta.FeeSpec)
+        self.assertIn("ContractState", repr(state))
+        self.assertIn("PreparedContract", repr(prepared))
+        history = self.meta2.history(h)
+        self.assertEqual(history, self.meta2.history(state.symbol))
+        self.assertEqual(history[0].trading_date_from, min(x.trading_date_from for x in history))
+        for a,b in zip(history,history[1:]):
+            self.assertEqual(a.trading_date_to,b.trading_date_from)
+            self.assertEqual(a.effective_to,b.effective_from)
+        self.assertEqual(self.meta.history(self.meta.resolve_id(20)), [])
+        for method,arg in [(self.meta2.all_on,"2026-12-10"),(self.meta2.all_at,"2026-12-10T09:00:00+08:00")]:
+            states=method(arg)
+            self.assertEqual([x.contract_id for x in states], sorted(x.contract_id for x in states))
+            self.assertEqual(method(arg,product="SHFE.cu"), [x for x in states if x.product=="SHFE.cu"])
+            self.assertTrue(any(x.symbol.endswith("F") for x in self.meta2.all_on("2026-06-01")))
+            self.error("UNKNOWN_PRODUCT",lambda:method(arg,product="SHFE.zz"))
+            self.error("PARSE_SYMBOL",lambda:method(arg,product="bad"))
+        self.error("BEFORE_HISTORY",lambda:self.meta2.all_on("2010-01-01"))
+        self.error("BEFORE_HISTORY",lambda:self.meta2.all_at("2010-01-01T00:00:00+08:00"))
+        self.assertEqual(self.meta2.get_at(h,"2026-12-10T13:00:00Z").lot_size,10)
+
+    def test_errors_and_symbols(self):
+        err=self.error("AMBIGUOUS_CONTRACT",lambda:self.meta.resolve("CZCE.SR801"))
+        self.assertIsInstance(err.candidates,tuple)
+        self.assertEqual(len(err.candidates),2)
+        for c in err.candidates:
+            self.assertIsInstance(c,future_meta.ops.ContractCandidate)
+            self.assertEqual(hash(c),hash(c))
+            self.assertLess(c.listing_date,c.expiry_date)
+        err=self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(NONCANONICAL_FEE_BYTES))
+        self.assertIs(err.leg,future_meta.FeeLeg.OPEN)
+        old=self.meta.resolve("SHFE.cu2701")
+        err=self.error("INVALID_HANDLE",lambda:self.meta2.get_on(old,"2026-12-10"))
+        self.assertEqual(err.contract_id,old.contract_id)
+        self.assertEqual(err.symbol,"SHFE.cu2701")
+        self.assertEqual(err.handle_token,self.meta.diagnostics().handle_token)
+        self.assertEqual(err.current_token,self.meta2.diagnostics().handle_token)
+        state=self.meta2.get_on("DCE.l2611F","2026-06-01")
+        err=self.error("UNSUPPORTED_FEE_RULE",state.prepare)
+        self.assertIsInstance(err.leg,future_meta.FeeLeg)
+        self.assertIsNotNone(err.contract_id)
+        self.assertEqual(future_meta.parse_contract_symbol("DCE.l2611F"),(future_meta.Exchange.DCE,"l2611F"))
+        self.assertEqual(future_meta.product_symbol("DCE.l2611F"),"DCE.l")
+        for symbol,kind in [("KQ.m@SHFE.cu","MAIN_CONTINUOUS"),("KQ.i@SHFE.cu","INDEX")]:
+            err=self.error("PARSE_SYMBOL",lambda:future_meta.parse_contract_symbol(symbol))
+            self.assertEqual(err.non_contract_kind,kind)
+        self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(NULL_MARGIN_BYTES))
+        self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(INVALID_HISTORY_RANGE_ZST_BYTES))
+        self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(MISSING_SPEC_ZST_BYTES))
+        self.error("UNSUPPORTED_SCHEMA_VERSION",lambda:future_meta.FutureMeta.from_encoded_bytes(V4_ZST_BYTES))
+        self.error("UNSUPPORTED_SCHEMA_VERSION",lambda:future_meta.FutureMeta.from_encoded_bytes(V6_ZST_BYTES))
+        self.error("CORRUPT_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(b"bad"))
+
+    def test_cursors_rebind_slots_and_peek(self):
+        h=self.meta2.resolve("SHFE.cu2701")
+        for cursor in [self.meta2.cursors([h,None,h],"2026-12-10T20:59:59+08:00"),self.meta2.trading_day_cursors([h,None,h],"2026-12-10")]:
+            self.assertEqual(cursor.handles,(h,None,h))
+            self.assertEqual(len(cursor),3)
+            items=cursor.current_all()
+            self.assertIsInstance(items,tuple)
+            self.assertEqual(items[0],items[2])
+            self.assertEqual(cursor[-1],cursor[0])
+            self.assertIs(items[1].code,future_meta.ErrorCode.UNMAPPED_SLOT)
+            self.assertEqual(items[1].slot,1)
+            self.assertIsNone(items[1].contract_id)
+            err=self.error("INVALID_FEE_SLOT",lambda:cursor.current(9))
+            self.assertEqual(err.slot,9)
+            out=cursor.rebind_to(self.meta)
+            self.assertIsInstance(out,future_meta.RebindOutcome)
+            self.assertTrue(out.has_unmapped)
+            self.assertIsInstance(out.unmapped,tuple)
+            self.assertEqual(out.unmapped[0].slot,1)
+            self.assertIsNone(out.cursors.handles[1])
+            self.assertEqual(out.unmapped[0],out.unmapped[0])
+            self.assertIn("RebindOutcome",repr(out))
+            self.assertIn("UnmappedSlot",repr(out.unmapped[0]))
+        other=future_meta.FutureMeta.from_encoded_bytes(OTHER_ID_BYTES)
+        for original in [self.meta2.cursors([h,None,h],"2026-12-10T21:00:00+08:00"),self.meta2.trading_day_cursors([h,None,h],"2026-12-10")]:
+            out=original.rebind_to(other)
+            self.assertEqual([u.slot for u in out.unmapped],[0,1,2])
+            self.assertEqual(out.cursors.handles,(None,None,None))
+            self.assertEqual(out.unmapped[0].contract_id,h.contract_id)
+            self.assertEqual(out.unmapped[0].symbol,"SHFE.cu2701")
+            error=out.cursors.current_all()[2]
+            self.assertEqual((error.slot,error.contract_id,error.symbol),(2,h.contract_id,"SHFE.cu2701"))
+            restored=out.cursors.rebind_to(self.meta2)
+            self.assertEqual(restored.cursors.handles,(h,None,h))
+        cursor=self.meta2.cursors([h],"2026-12-10T21:00:00+08:00")
+        position=cursor.position
+        self.assertEqual(cursor.get_or_peek(0,"2026-12-10T20:59:59+08:00").lot_size,5)
+        self.assertEqual(cursor.position,position)
+        self.assertEqual(cursor.current(0).lot_size,10)
+        self.assertIsInstance(cursor.advance_and_get_all(position),tuple)
+        self.error("INVALID_FEE_SLOT",lambda:cursor.get_or_peek(9,"not-a-timestamp"))
+        self.error("NON_MONOTONIC_TIMESTAMP",lambda:cursor.advance_to("2026-12-10T20:59:59+08:00"))
+        days=self.meta2.trading_day_cursors([h],"2026-12-10")
+        self.assertEqual(days.next_change,dt.date(2026,12,11))
+        self.assertEqual(days.advance_and_get(0,"2026-12-11").lot_size,10)
+        self.assertIsInstance(days.advance_and_get_all(date="2026-12-11"),tuple)
+        self.error("NON_MONOTONIC_TRADING_DATE",lambda:days.advance_to("2026-12-10"))
+        self.assertEqual(self.meta.remap_handles([h]),[self.meta.remap_handle(h)])
+
+    def test_boundaries_and_buffers(self):
         import array
         import mmap
-        import re
-
-        version = re.search(r'^version = "([^"]+)"', (ROOT / "crates/future-meta-py/Cargo.toml").read_text(), re.M)
-        self.assertIsNotNone(version)
-        self.assertEqual(future_meta.__version__, version.group(1))
-        self.assertIn("__version__: str", PYI_PATH.read_text())
-        self.assertFalse(hasattr(future_meta.FutureMeta, "spec"))
-        tree = ast.parse(PYI_PATH.read_text())
-        native = "FeeSpec ContractSpec ContractFee ContractHandle Contract PreparedFee FeeCursors TradingDayCursors FutureMeta DownloadConfig Client".split()
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef) and node.name in native:
-                self.assertIn("_final", [ast.unparse(d) for d in node.decorator_list])
-                for member in node.body:
-                    if isinstance(member, ast.FunctionDef) and any(ast.unparse(d) == "property" for d in member.decorator_list):
-                        self.assertTrue(hasattr(getattr(future_meta, node.name), member.name))
-                        self.assertFalse(callable(getattr(getattr(future_meta, node.name), member.name)))
-        # The stub `@_final` markers must match runtime behavior.
-        for native_cls in (future_meta.FutureMeta, future_meta.FeeCursors, future_meta.PreparedFee):
-            with self.assertRaises(TypeError):
-                class _Sub(native_cls):  # type: ignore[misc,valid-type]
-                    pass
-
-        h = self.meta2.resolve("SHFE.cu2701")
-        contract = self.meta2.contract(h)
-        self.assertIs(contract.exchange, future_meta.Exchange.SHFE)
-        self.assertEqual(contract.local, "cu2701")
-        self.assertEqual({contract: 1}[self.meta2.contract(h)], 1)
-        self.assertEqual(len({contract, self.meta2.contract(h)}), 1)
-        cur = self.meta2.cursors([h, h], "2026-12-10T20:59:59+08:00")
-        day = self.meta2.trading_day_cursors([h, h], "2026-12-10")
-        for cursor in (cur, day):
-            self.assertIsInstance(cursor.handles, tuple)
-            self.assertEqual(cursor[0], cursor.current(0))
-            self.assertEqual(cursor[-1], cursor[1])
-            self.assertEqual(cursor[-2], cursor[0])
-            self.assertEqual(list(cursor), [cursor[0], cursor[1]])
-            for idx in (2, -3, 2**100, -(2**100)):
-                with self.assertRaises(IndexError):
-                    cursor[idx]
-            for idx in (True, False, slice(None), "0", 1.0):
-                with self.assertRaises(TypeError):
-                    cursor[idx]
-            with self.assertRaises(ValueError):
-                cursor.current(-1)
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                cursor.current(2)
-            self.assertIs(ctx.exception.code, future_meta.ErrorCode.INVALID_FEE_SLOT)
-        for make_cursor, start, unsupported in (
-            (self.meta2.cursors, "2026-01-08T09:00:00+08:00", "2026-06-01T09:00:00+08:00"),
-            (self.meta2.trading_day_cursors, "2026-01-08", "2026-06-01"),
-        ):
-            isolated = make_cursor([self.meta2.resolve("DCE.l2611F")], start)
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                isolated[0]
-            self.assertIs(ctx.exception.code, future_meta.ErrorCode.NO_VERSION_AT)
-            isolated.advance_to(unsupported)
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                isolated[-1]
-            self.assertIs(ctx.exception.code, future_meta.ErrorCode.UNSUPPORTED_FEE_RULE)
-        self.assertEqual(list(self.meta2.cursors([], cur.position)), [])
-        self.assertEqual(list(self.meta2.trading_day_cursors([], day.position)), [])
-        for call, code in (
-            (lambda: self.meta2.spec_on("INVALID", "2026-02-30"), "PARSE_SYMBOL"),
-            (lambda: self.meta2.spec_on("SHFE.cu9999", "2026-02-30"), "UNKNOWN_CONTRACT"),
-            (lambda: self.meta2.spec_on(h, "2026-02-30"), "INVALID_TRADING_DATE"),
-            (lambda: self.meta2.spec_at(h, "2026-12-10T25:00:00+08:00"), "INVALID_TIMESTAMP"),
-        ):
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                call()
-            self.assertEqual(ctx.exception.code, code)
-        for key in ("lot_size=", "tick_size=", "trading_status=", "buy_margin_ratio=", "sell_margin_ratio="):
-            self.assertIn(key, repr(cur[0]))
-        naive = dt.datetime(2026, 12, 10, 21)
-        for call in (lambda: self.meta2.fee_at(h, naive), lambda: self.meta2.spec_at(h, naive),
-                     lambda: self.meta2.cursors([h], naive), lambda: cur.advance_to(naive),
-                     lambda: cur.advance_and_get(0, naive)):
-            with self.assertRaisesRegex(ValueError, "timezone-aware"):
-                call()
-
-        class _NoneOffsetTZ(dt.tzinfo):
-            def utcoffset(self, dtm):
-                return None
-
-            def dst(self, dtm):
-                return None
-
-            def tzname(self, dtm):
-                return "NONE"
-
-        with self.assertRaisesRegex(ValueError, "timezone-aware"):
-            self.meta2.fee_at(h, dt.datetime(2026, 12, 10, 21, tzinfo=_NoneOffsetTZ()))
-        dst = future_meta.FutureMeta.from_encoded_bytes(DST_1990_ZST_BYTES)
-        with self.assertRaises(ValueError):
-            dst.spec_at("SHFE.cu9009", dt.datetime(1990, 6, 1))
-        self.assertEqual(self.meta2.spec_at(h, cur.position_unix_nanos), self.meta2.spec_at(h, cur.position))
-        for value in (True, dt.date(2026, 12, 10)):
-            with self.assertRaises(TypeError):
-                self.meta2.spec_at(h, value)
-        with self.assertRaises(TypeError):
-            self.meta2.spec_on(h, naive)
-        for value in (2**63, -(2**63)-1, "2026-12-10T21:00:00"):
-            with self.assertRaises(ValueError):
-                self.meta2.spec_at(h, value)
-        foreign = self.meta.resolve("SHFE.cu2701")
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta2.spec_at(foreign, "bad timestamp")
-        self.assertIs(ctx.exception.code, future_meta.ErrorCode.INVALID_HANDLE)
-        self.assertEqual(ctx.exception.code, "INVALID_HANDLE")
-        self.assertIn("code=", repr(ctx.exception))
-        err = future_meta.FutureMetaError("bad", code="PARSE_SYMBOL", subcode="X", non_contract_kind="index", contract_id=1, symbol="x", leg="open")
-        for field in ("bad", "PARSE_SYMBOL", "subcode=", "non_contract_kind=", "contract_id=", "symbol=", "leg="):
-            self.assertIn(field, repr(err))
-        self.assertEqual(len(future_meta.ErrorCode), 21)
-        self.assertEqual(str(future_meta.ErrorCode.IO), "IO")
-        # Unknown code strings degrade to UNKNOWN instead of masking the error.
-        unknown_code = future_meta.FutureMetaError("boom", code="NOT_A_CODE")
-        self.assertIs(unknown_code.code, future_meta.ErrorCode.UNKNOWN)
-        self.assertEqual(str(unknown_code), "boom")
-        mutable = bytearray(self.v1_bytes)
-        interleaved = bytearray(2 * len(self.v1_bytes))
-        interleaved[0::2] = self.v1_bytes
-        for buffer in (self.v1_bytes, mutable, memoryview(self.v1_bytes), memoryview(b"x" + self.v1_bytes)[1:], array.array("B", self.v1_bytes), memoryview(interleaved)[0::2]):
-            self.assertEqual(future_meta.FutureMeta.from_encoded_bytes(buffer).history_start, self.meta.history_start)
-        mutable.extend(b"x")
-        with mmap.mmap(-1, len(self.v1_bytes)) as buffer:
-            buffer.write(self.v1_bytes)
-            self.assertEqual(future_meta.FutureMeta.from_encoded_bytes(buffer).history_start, self.meta.history_start)
-        for bad in (array.array("i", [1, 2]), "bytes", 1, memoryview(bytearray(4)).cast("B", (2, 2))):
-            with self.assertRaises(TypeError):
-                future_meta.FutureMeta.from_encoded_bytes(bad)
-        broken = bytearray(b"bad archive")
-        with self.assertRaises(future_meta.FutureMetaError):
-            future_meta.FutureMeta.from_encoded_bytes(broken)
-        broken.extend(b"still resizable")
-
-    def test_public_exports_pyi_parity_enums_and_removed_apis(self) -> None:
-        expected_all = {
-            "SCHEMA_VERSION",
-            "Exchange",
-            "TradingStatus",
-            "FeeKind",
-            "ErrorCode",
-            "FutureMetaError",
-            "FeeSpec",
-            "ContractSpec",
-            "ContractFee",
-            "ContractHandle",
-            "Contract",
-            "PreparedFee",
-            "FeeCursors",
-            "TradingDayCursors",
-            "FutureMeta",
-            "DownloadConfig",
-            "Client",
-            "load",
-            "parse_contract_symbol",
-            "product_symbol",
-        }
-        self.assertEqual(len(expected_all), 20)
-        self.assertEqual(set(future_meta.__all__), expected_all)
-        self.assertEqual(len(future_meta.__all__), len(expected_all))
-
-        pyi_tree = ast.parse(PYI_PATH.read_text(encoding="utf-8"))
-        pyi_top: set[str] = set()
-        pyi_classes: dict[str, set[str]] = {}
-        for node in pyi_tree.body:
-            if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-                pyi_top.add(node.name)
-                members = set()
-                for item in node.body:
-                    if isinstance(item, ast.FunctionDef):
-                        members.add(item.name)
-                pyi_classes[node.name] = members
-            elif isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
-                pyi_top.add(node.name)
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                if not node.target.id.startswith("_"):
-                    pyi_top.add(node.target.id)
-        self.assertEqual(pyi_top, expected_all)
-
-        init_tree = ast.parse(INIT_PATH.read_text(encoding="utf-8"))
-        init_all_node = next(
-            node.value
-            for node in init_tree.body
-            if isinstance(node, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
-        )
-        init_all_names = set(ast.literal_eval(init_all_node))
-        self.assertEqual(init_all_names, expected_all)
-
-        for cls_name, members in pyi_classes.items():
-            runtime_cls = getattr(future_meta, cls_name)
-            for member in members:
-                if member == "__init__" and cls_name in {"FutureMetaError", "DownloadConfig"}:
-                    continue
-                self.assertTrue(
-                    hasattr(runtime_cls, member),
-                    f"stub member {cls_name}.{member} missing at runtime",
-                )
-
-        self.assertEqual(future_meta.SCHEMA_VERSION, 5)
-        self.assertEqual(str(future_meta.Exchange.SHFE), "SHFE")
-        self.assertEqual(f"{future_meta.Exchange.DCE}", "DCE")
-        self.assertEqual(str(future_meta.FeeKind.ZERO), "Zero")
-        self.assertEqual(f"{future_meta.FeeKind.ZERO}", "Zero")
-        self.assertEqual(str(future_meta.TradingStatus.TRADING), "Trading")
-        self.assertEqual(f"{future_meta.TradingStatus.TRADING}", "Trading")
-
-        # Non-constructible runtime types raise TypeError
-        for cls_name in (
-            "FeeSpec",
-            "ContractSpec",
-            "ContractFee",
-            "ContractHandle",
-            "Contract",
-            "PreparedFee",
-            "FeeCursors",
-            "TradingDayCursors",
-            "FutureMeta",
-            "Client",
-        ):
-            with self.assertRaises(TypeError, msg=f"{cls_name} must not be constructible"):
-                getattr(future_meta, cls_name)()
-
-        # Removed 0.9 APIs must not exist
-        for old_top in (
-            "encode_archive_json",
-            "sha256_hex",
-            "TradingDayMeta",
-            "PreparedFeeBook",
-            "DownloadClient",
-            "ParsedSymbol",
-            "ContractSpecVersion",
-            "PreparedFeeCursors",
-            "load_or_fetch",
-            "parse_symbol",
-            "normalize_futures_symbol",
-            "derive_underlying_symbol",
-        ):
-            self.assertFalse(hasattr(future_meta, old_top), f"removed symbol {old_top} leaked")
-
-        for old_meta_method in (
-            "from_file",
-            "load_file",
-            "from_compressed_bytes",
-            "resolve_contract",
-            "contract_for_handle",
-            "contract_fee_on",
-            "contract_fee_asof",
-            "contract_spec_asof",
-            "underlying_fees_on",
-            "for_trading_day",
-            "prepare_fee_cursors",
-        ):
-            self.assertFalse(hasattr(future_meta.FutureMeta, old_meta_method))
-
-        self.assertFalse(hasattr(future_meta.Client, "meta"))
-        self.assertFalse(hasattr(future_meta.Contract, "to_dict"))
-        self.assertFalse(hasattr(future_meta.ContractFee, "to_dict"))
-        self.assertFalse(hasattr(future_meta.ContractSpec, "to_dict"))
-        self.assertFalse(hasattr(future_meta.FeeSpec, "to_dict"))
-
-    def test_symbols_metadata_multi_generation_and_dce_monthly_average(self) -> None:
-        self.assertEqual(
-            future_meta.parse_contract_symbol("DCE.l2611F"),
-            (future_meta.Exchange.DCE, "l2611F"),
-        )
-        self.assertEqual(future_meta.product_symbol("DCE.l2611F"), "DCE.l")
-
-        from_file_str = future_meta.FutureMeta.from_encoded_file(str(FIXTURE_V1_PATH))
-        from_file_path = future_meta.FutureMeta.from_encoded_file(FIXTURE_V1_PATH)
-        self.assertEqual(
-            from_file_str.generated_at_unix_nanos,
-            from_file_path.generated_at_unix_nanos,
-        )
-
-        self.assertEqual(self.meta.history_start, dt.date(2018, 1, 2))
-        self.assertEqual(self.meta.last_fee_change_date, dt.date(2026, 12, 10))
-        self.assertEqual(
-            self.meta.history_start_instant,
-            dt.datetime(2018, 1, 2, 0, 0, tzinfo=TZ8),
-        )
-        self.assertEqual(
-            self.meta.generated_at,
-            dt.datetime(2026, 12, 10, 18, 50, 43, 459459, tzinfo=TZ8),
-        )
-        self.assertEqual(self.meta.generated_at_unix_nanos, 1_796_899_843_459_459_000)
-
-        # Multi-generation CZCE.SR801
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve("CZCE.SR801")
-        _assert_error(ctx.exception, code="AMBIGUOUS_CONTRACT", symbol="CZCE.SR801")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.contract("CZCE.SR801")
-        _assert_error(ctx.exception, code="AMBIGUOUS_CONTRACT", symbol="CZCE.SR801")
-
-        h10 = self.meta.resolve_on("CZCE.SR801", "2018-01-02")
-        h20 = self.meta.resolve_on("CZCE.SR801", dt.date(2027, 1, 18))
-        self.assertEqual(h10.contract_id, 10)
-        self.assertEqual(h20.contract_id, 20)
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve_on("CZCE.SR801", "2020-01-02")
-        _assert_error(
-            ctx.exception,
-            code="NO_VERSION_AT",
-            contract_id=None,
-            symbol="CZCE.SR801",
-        )
-
-        c20 = self.meta.contract(h20)
-        self.assertEqual(c20.id, 20)
-        self.assertEqual(c20.symbol, "CZCE.SR801")
-        self.assertEqual(c20.product, "CZCE.SR")
-        self.assertEqual(c20.listing_date, dt.date(2027, 1, 18))
-        self.assertEqual(c20.expiry_date, dt.date(2028, 1, 17))
-        self.assertTrue(c20.is_active_on("2027-01-18"))
-        self.assertFalse(c20.is_active_on("2027-01-17"))
-
-        self.assertEqual([c.id for c in self.meta.contracts()], [10, 20, 30, 35])
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fee_on(h20, "2027-02-01")
-        _assert_error(
-            ctx.exception,
-            code="NO_VERSION_AT",
-            contract_id=20,
-            symbol="CZCE.SR801",
-        )
-        self.assertEqual(self.meta.spec_on(h20, "2027-02-01").lot_size, 10.0)
-        self.assertEqual(
-            self.meta.spec_at("CZCE.SR801", "2018-01-02T10:00:00+08:00").contract_id,
-            10,
-        )
-        self.assertEqual(
-            self.meta.spec_at("CZCE.SR801", "2027-01-18T10:00:00+08:00").contract_id,
-            20,
-        )
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.spec_at("CZCE.SR801", "2020-01-01T10:00:00+08:00")
-        _assert_error(
-            ctx.exception,
-            code="NO_VERSION_AT",
-            contract_id=None,
-            symbol="CZCE.SR801",
-        )
-
-        # DCE.l2611F lifecycle, gap, NotTrading, and Unknown
-        f_oct = self.meta.fee_on("DCE.l2611F", "2025-10-29")
-        self.assertEqual(f_oct.open_fee.kind, future_meta.FeeKind.CNY_PER_LOT)
-        self.assertEqual(f_oct.open_fee.value, 2.0)
-        self.assertIsNone(f_oct.open_fee.raw_text)
-        self.assertEqual(
-            f_oct.close_yesterday_fee.kind,
-            future_meta.FeeKind.TURNOVER_RATE_PER_TEN_THOUSAND,
-        )
-        self.assertEqual(f_oct.close_yesterday_fee.value, 0.5)
-        self.assertEqual(f_oct.close_today_fee.kind, future_meta.FeeKind.ZERO)
-        self.assertEqual(f_oct.close_today_fee.value, 0.0)
-        assert f_oct.intraday_open_fee is not None
-        self.assertEqual(f_oct.intraday_open_fee.value, 1.0)
-        self.assertEqual(f_oct.trading_status, future_meta.TradingStatus.TRADING)
-
-        f_nt = self.meta.fee_on("DCE.l2611F", "2026-01-05")
-        self.assertEqual(f_nt.trading_status, future_meta.TradingStatus.NOT_TRADING)
-        self.assertIsNone(f_nt.buy_margin_rate)
-        self.assertEqual(self.meta.fees_on("DCE.l", "2026-01-05"), [])
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fee_on("DCE.l2611F", "2026-01-08")
-        _assert_error(
-            ctx.exception,
-            code="NO_VERSION_AT",
-            contract_id=30,
-            symbol="DCE.l2611F",
-        )
-
-        f_unk = self.meta.fee_on("DCE.l2611F", "2026-06-01")
-        self.assertEqual(f_unk.open_fee.kind, future_meta.FeeKind.UNKNOWN)
-        self.assertIsNone(f_unk.open_fee.value)
-        self.assertEqual(f_unk.open_fee.raw_text, "pending exchange rule")
-        assert f_unk.intraday_open_fee is not None
-        self.assertIsNone(f_unk.intraday_open_fee.raw_text)
-        self.assertEqual(f_unk.trading_status, future_meta.TradingStatus.UNKNOWN)
-        l_fees = self.meta.fees_on("DCE.l", "2026-06-01")
-        self.assertEqual(len(l_fees), 1)
-        self.assertEqual(l_fees[0][0].id, 30)
-        self.assertEqual(l_fees[0][1].open_fee.raw_text, "pending exchange rule")
-
-        # SHFE.cu2701 handle equality, hashing, tick_value property, intraday Some(0.0)
-        h35 = self.meta.resolve("SHFE.cu2701")
-        h35_dup = self.meta.resolve_on("SHFE.cu2701", "2026-12-10")
-        self.assertEqual(h35, h35_dup)
-        self.assertFalse(h35 == 35)
-        self.assertFalse(h35 == "SHFE.cu2701")
-        self.assertEqual({h35: "ok"}[h35_dup], "ok")
-        with self.assertRaises(AttributeError):
-            h35.contract_id = 99  # type: ignore[misc]
-
-        spec35 = self.meta.spec_on(h35, "2026-12-10")
-        self.assertIsInstance(spec35.tick_value, float)
-        self.assertEqual(spec35.tick_value, 50.0)
-        c35 = self.meta.contract(h35)
-        self.assertFalse(c35.is_active_on("2026-01-15"))
-        self.assertTrue(c35.is_active_on("2026-01-16"))
-        self.assertTrue(c35.is_active_on(dt.date(2035, 1, 1)))
-
-        pf_list = self.meta.prepare_fees([h35], "2026-12-10")
-        self.assertEqual(len(pf_list), 1)
-        self.assertEqual(pf_list[0].intraday_open_amount(70_000.0, 2.0), 0.0)
-
-    def test_batch2_lookup_snapshot_and_trading_day_cursors(self) -> None:
-        h = self.meta2.resolve("SHFE.cu2701")
-        self.assertEqual(self.meta2.resolve_id(35), h)
-        self.assertIsNone(self.meta2.resolve_id(999))
-        for value, error in ((True, TypeError), (-1, ValueError), (2**32, ValueError)):
-            with self.assertRaises(error):
-                self.meta2.resolve_id(value)
-        for product, date in (("DCE.l", "2026-01-05"), ("DCE.l", "2026-06-01"),
-                              ("SHFE.cu", "2026-12-10")):
-            self.assertEqual([x.contract_id for x in self.meta2.handles_on(product, date)],
-                             [c.id for c, _ in self.meta2.fees_on(product, date)])
-        # Error priority: product parsing/unknown product outrank a bad date;
-        # a valid product with a bad or pre-history date reports the date error.
-        for product, date, code, subcode, symbol in (
-            ("INVALID", "2026-02-30", "PARSE_SYMBOL", "MALFORMED", None),
-            ("SHFE.zz", "2026-02-30", "UNKNOWN_PRODUCT", None, "SHFE.zz"),
-            ("SHFE.cu", "2026-02-30", "INVALID_TRADING_DATE", None, None),
-            ("SHFE.cu", "1900-01-01", "BEFORE_HISTORY", None, None),
-        ):
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                self.meta2.handles_on(product, date)
-            _assert_error(ctx.exception, code=code, subcode=subcode, symbol=symbol)
-        for cid in (10, 20):
-            self.assertEqual(self.meta.resolve_id(cid).contract_id, cid)
-        self.assertEqual(self.meta.fee_history(self.meta.resolve_id(20)), [])
-        self.assertTrue(self.meta.spec_history(self.meta.resolve_id(20)))
-        fees = self.meta2.fee_history(h)
-        self.assertEqual(fees, self.meta2.fee_history("SHFE.cu2701"))
-        self.assertEqual([f.trading_date for f in fees], sorted(f.trading_date for f in fees))
-        self.assertEqual(self.meta2.spec_history(h), self.meta2.spec_history("SHFE.cu2701"))
-        before = "2026-12-10T20:59:59+08:00"
-        after = "2026-12-10T21:00:00+08:00"
-        self.assertEqual(self.meta2.fee_at(h, before), fees[-2])
-        self.assertEqual(self.meta2.fee_at("SHFE.cu2701", after), fees[-1])
-        with self.assertRaises(TypeError):
-            self.meta2.fee_at(h, dt.date(2026, 12, 10))
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta2.fee_history(self.meta.resolve("SHFE.cu2701"))
-        _assert_error(ctx.exception, code="INVALID_HANDLE")
-        instant = self.meta2.cursors([h], before)
-        self.assertEqual(instant.handles, (h,))
-        self.assertEqual(instant.position, dt.datetime(2026, 12, 10, 20, 59, 59, tzinfo=TZ8))
-        self.assertEqual(instant.position_unix_nanos, int(instant.position.timestamp()) * 10**9)
-        for date in ("2026-12-10", "2026-12-11"):
-            pf = self.meta2.prepare_fees([h], date)[0]
-            spec = self.meta2.spec_on(h, date)
-            fee = self.meta2.fee_on(h, date)
-            self.assertEqual(pf.tick_size, spec.tick_size)
-            self.assertEqual(pf.tick_value, spec.tick_value)
-            self.assertEqual(pf.trading_status, fee.trading_status)
-            for side in ("buy", "sell"):
-                percent = getattr(fee, side + "_margin_rate")
-                ratio = None if percent is None else percent / 100
-                self.assertEqual(getattr(pf, side + "_margin_ratio"), ratio)
-                self.assertEqual(getattr(pf, side + "_margin_amount")(100, 2),
-                                 None if ratio is None else 2 * 100 * spec.lot_size * ratio)
-            amount = pf.intraday_open_amount(100, 2)
-            self.assertEqual(pf.effective_intraday_open_amount(100, 2),
-                             pf.open_amount(100, 2) if amount is None else amount)
-        days = self.meta2.trading_day_cursors([h, h], "2026-12-10")
-        self.assertIsInstance(days, future_meta.TradingDayCursors)
-        self.assertEqual(len(days), 2)
-        self.assertEqual(days.handles, (h, h))
-        self.assertEqual(days.position, dt.date(2026, 12, 10))
-        self.assertEqual(days.next_change, dt.date(2026, 12, 11))
-        self.assertEqual(days.advance_and_get(1, "2026-12-11"),
-                         self.meta2.prepare_fees([h], "2026-12-11")[0])
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            days.advance_to("2026-12-10")
-        _assert_error(ctx.exception, code="NON_MONOTONIC_TRADING_DATE")
-        self.assertEqual(days.position, dt.date(2026, 12, 11))
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            days.advance_and_get(99, "2026-12-10")
-        _assert_error(ctx.exception, code="INVALID_FEE_SLOT")
-        with self.assertRaises(TypeError):
-            days.advance_to(dt.datetime(2026, 12, 12))
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta2.trading_day_cursors([self.meta.resolve("SHFE.cu2701")], "2026-02-30")
-        _assert_error(ctx.exception, code="INVALID_HANDLE")
-
-    def test_time_type_dispatch_value_errors_and_validation_order(self) -> None:
-        h35 = self.meta.resolve("SHFE.cu2701")
-        c35 = self.meta.contract(h35)
-        cur = self.meta.cursors([h35], "2026-12-10T09:00:00+08:00")
-
-        # datetime.datetime rejected on _Day APIs (must check datetime before date)
-        now_dt = dt.datetime(2026, 12, 10, 9, 0)
-        with self.assertRaises(TypeError):
-            self.meta.resolve_on("SHFE.cu2701", now_dt)  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            self.meta.fee_on(h35, now_dt)  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            self.meta.fees_on("SHFE.cu", now_dt)  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            self.meta.prepare_fees([h35], now_dt)  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            c35.is_active_on(now_dt)  # type: ignore[arg-type]
-
-        # datetime.date rejected on instant-only cursor APIs
-        day_d = dt.date(2026, 12, 10)
-        with self.assertRaises(TypeError):
-            self.meta.cursors([h35], day_d)  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            cur.advance_to(day_d)  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            cur.advance_and_get(0, day_d)  # type: ignore[arg-type]
-
-        # bool rejected on numeric/timestamp arguments
-        for b in (True, False):
-            with self.assertRaises(TypeError):
-                future_meta.DownloadConfig(timeout_seconds=b)  # type: ignore[arg-type]
-            with self.assertRaises(TypeError):
-                self.meta.cursors([h35], b)  # type: ignore[arg-type]
-            with self.assertRaises(TypeError):
-                cur.advance_to(b)  # type: ignore[arg-type]
-            with self.assertRaises(TypeError):
-                cur.advance_and_get(0, b)  # type: ignore[arg-type]
-            with self.assertRaises(TypeError):
-                cur.current(b)  # type: ignore[arg-type]
-            with self.assertRaises(TypeError):
-                cur.advance_and_get(b, "2026-12-10T09:01:00+08:00")  # type: ignore[arg-type]
-
-        # Invalid handles sequences & non-str paths
-        for bad_seq in ("SHFE.cu2701", b"abc", {h35}, [123], (x for x in [h35])):
-            with self.assertRaises(TypeError):
-                self.meta.prepare_fees(bad_seq, "2026-12-10")  # type: ignore[arg-type]
-            with self.assertRaises(TypeError):
-                self.meta.cursors(bad_seq, 1_796_864_400_000_000_000)  # type: ignore[arg-type]
-
-        with self.assertRaises(TypeError):
-            future_meta.FutureMeta.from_encoded_file(b"sample.fmeta.zst")  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
-            future_meta.DownloadConfig(cache_dir=b"cache")  # type: ignore[arg-type]
-
-        # Explicit trading dates and timezone-aware instants.
-        h35_v2 = self.meta2.resolve("SHFE.cu2701")
-        self.assertEqual(self.meta2.spec_on(h35_v2, "2026-12-10").lot_size, 5.0)
-        self.assertEqual(self.meta2.spec_on(h35_v2, dt.date(2026, 12, 11)).lot_size, 10.0)
-        self.assertEqual(self.meta2.spec_at(h35_v2, "2026-12-10T20:59:59+08:00").lot_size, 5.0)
-        self.assertEqual(self.meta2.spec_at(h35_v2, "2026-12-10T13:00:00Z").lot_size, 10.0)
-        self.assertEqual(
-            self.meta2.spec_at(h35_v2, dt.datetime(2026, 12, 10, 21, 0, 0, tzinfo=TZ8)).lot_size,
-            10.0,
-        )
-        tz_plus230 = dt.timezone(dt.timedelta(hours=2, minutes=30))
-        self.assertEqual(
-            self.meta2.spec_at(
-                h35_v2, dt.datetime(2026, 12, 10, 15, 30, 0, tzinfo=tz_plus230)
-            ).lot_size,
-            10.0,
-        )
-
-        # 1990 China DST guard: explicit offsets are honored; naive datetimes are rejected.
-        dst_meta = future_meta.FutureMeta.from_encoded_bytes(DST_1990_ZST_BYTES)
-        dst_h = dst_meta.resolve("SHFE.cu9009")
-        self.assertEqual(
-            dst_meta.spec_at(dst_h, dt.datetime(1990, 6, 1, 0, 0, 0, tzinfo=TZ8)).lot_size,
-            5.0,
-        )
-        tz9 = dt.timezone(dt.timedelta(hours=9))
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            dst_meta.spec_at(dst_h, dt.datetime(1990, 6, 1, 0, 0, 0, tzinfo=tz9))
-        _assert_error(ctx.exception, code="BEFORE_HISTORY")
-
-        # ValueError cases: offsetless timestamp strings, out-of-range i64 nanos/datetimes, negative slot, invalid timeouts
-        for raw_ts in ("2026-12-10T09:00:00", "2026-12-10 09:00:00", "2026-12-10T09:00:00.5"):
-            with self.assertRaises(ValueError):
-                self.meta.spec_at(h35, raw_ts)
-            with self.assertRaises(ValueError):
-                self.meta.cursors([h35], raw_ts)
-            with self.assertRaises(ValueError):
-                cur.advance_to(raw_ts)
-
-        for bad_int in (2**63, -(2**63) - 1):
-            with self.assertRaises(ValueError):
-                self.meta.cursors([h35], bad_int)
-            with self.assertRaises(ValueError):
-                cur.advance_to(bad_int)
-
-        for bad_dt in (
-            dt.datetime(1, 1, 1, tzinfo=dt.timezone.utc),
-            dt.datetime(9999, 12, 31, tzinfo=dt.timezone.utc),
-        ):
-            with self.assertRaises(ValueError):
-                self.meta.cursors([h35], bad_dt)
-
-        with self.assertRaises(ValueError):
-            cur.current(-1)
-        with self.assertRaises(ValueError):
-            cur.advance_and_get(-1, "2026-12-10T09:01:00+08:00")
-
-        for bad_timeout in (0.0, -1.0, float("nan"), float("inf"), 1e-12, 1e20):
-            with self.assertRaises(ValueError):
-                future_meta.DownloadConfig(timeout_seconds=bad_timeout)
-
-        # Validation priority order (§8.2 item 3): target/slot errors precede invalid date/timestamp string
-        other_meta = future_meta.FutureMeta.from_encoded_bytes(self.v1_bytes)
-        other_h = other_meta.resolve("SHFE.cu2701")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve_on("INVALID", "2026-02-30")
-        _assert_error(ctx.exception, code="PARSE_SYMBOL", subcode="MALFORMED")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve_on("SHFE.cu9999", "2026-02-30")
-        _assert_error(ctx.exception, code="UNKNOWN_CONTRACT", symbol="SHFE.cu9999")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve_on("CZCE.SR801", "2026-02-30")
-        _assert_error(ctx.exception, code="INVALID_TRADING_DATE")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fee_on(other_h, "2026-02-30")
-        _assert_error(ctx.exception, code="INVALID_HANDLE")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.spec_at("SHFE.cu9999", "2026-06-10T25:00:00+08:00")
-        _assert_error(ctx.exception, code="UNKNOWN_CONTRACT", symbol="SHFE.cu9999")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fees_on("BAD", "2026-02-30")
-        _assert_error(ctx.exception, code="PARSE_SYMBOL", subcode="MALFORMED")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fees_on("SHFE.zz", "2026-02-30")
-        _assert_error(ctx.exception, code="UNKNOWN_PRODUCT", symbol="SHFE.zz")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.prepare_fees([other_h], "2026-02-30")
-        _assert_error(ctx.exception, code="INVALID_HANDLE")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.cursors([other_h], "2026-06-10T25:00:00+08:00")
-        _assert_error(ctx.exception, code="INVALID_HANDLE")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            cur.advance_and_get(99, "2026-06-10T25:00:00+08:00")
-        _assert_error(ctx.exception, code="INVALID_FEE_SLOT")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            cur.advance_and_get(99, "2026-12-10T08:00:00+08:00")
-        _assert_error(ctx.exception, code="INVALID_FEE_SLOT")
-
-    def test_all_19_error_codes_subcodes_and_payloads(self) -> None:
-        h30 = self.meta.resolve("DCE.l2611F")
-        h35 = self.meta.resolve("SHFE.cu2701")
-        other_h = future_meta.FutureMeta.from_encoded_bytes(self.v1_bytes).resolve("SHFE.cu2701")
-
-        # 1. PARSE_SYMBOL (all 4 subcodes + all 4 non_contract_kind)
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            future_meta.parse_contract_symbol("")
-        _assert_error(ctx.exception, code="PARSE_SYMBOL", subcode="EMPTY")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            future_meta.parse_contract_symbol("FOO.cu2701")
-        _assert_error(ctx.exception, code="PARSE_SYMBOL", subcode="UNKNOWN_EXCHANGE")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            future_meta.parse_contract_symbol("CZCE.SR2701")
-        _assert_error(ctx.exception, code="PARSE_SYMBOL", subcode="MALFORMED")
-
-        for raw, kind in (
-            ("KQ.m@SHFE.cu", "MAIN_CONTINUOUS"),
-            ("KQ.i@SHFE.bu", "INDEX"),
-            ("SHFE.au2004C308", "OPTION"),
-            ("DCE.SP a1709&a1801", "SPREAD"),
-        ):
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                future_meta.parse_contract_symbol(raw)
-            _assert_error(
-                ctx.exception,
-                code="PARSE_SYMBOL",
-                subcode="NOT_CONCRETE_CONTRACT",
-                non_contract_kind=kind,
-                symbol=raw,
-            )
-
-        # Read-only payload attributes on FutureMetaError
-        with self.assertRaises(AttributeError):
-            ctx.exception.code = "OTHER"  # type: ignore[misc]
-
-        # 2. UNKNOWN_CONTRACT
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve("SHFE.cu9999")
-        _assert_error(ctx.exception, code="UNKNOWN_CONTRACT", symbol="SHFE.cu9999")
-
-        # 3. AMBIGUOUS_CONTRACT
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.resolve("CZCE.SR801")
-        _assert_error(ctx.exception, code="AMBIGUOUS_CONTRACT", symbol="CZCE.SR801")
-
-        # 4. INVALID_HANDLE
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.contract(other_h)
-        _assert_error(ctx.exception, code="INVALID_HANDLE")
-
-        # 5. INVALID_FEE_SLOT
-        cur = self.meta.cursors([h35], "2026-12-10T09:00:00+08:00")
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            cur.current(5)
-        _assert_error(ctx.exception, code="INVALID_FEE_SLOT")
-
-        # 6. UNKNOWN_PRODUCT
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fees_on("SHFE.zz", "2026-12-10")
-        _assert_error(ctx.exception, code="UNKNOWN_PRODUCT", symbol="SHFE.zz")
-
-        # 7. NO_VERSION_AT (with contract_id and None)
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fee_on(h30, "2026-01-08")
-        _assert_error(ctx.exception, code="NO_VERSION_AT", contract_id=30, symbol="DCE.l2611F")
-
-        # 8. BEFORE_HISTORY
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fee_on(h35, "2017-12-29")
-        _assert_error(ctx.exception, code="BEFORE_HISTORY")
-
-        # 9. NON_MONOTONIC_TIMESTAMP
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            cur.advance_to("2026-12-10T08:59:59+08:00")
-        _assert_error(ctx.exception, code="NON_MONOTONIC_TIMESTAMP")
-
-        # 10. UNSUPPORTED_FEE_RULE
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.prepare_fees([h30], "2026-06-01")
-        _assert_error(
-            ctx.exception,
-            code="UNSUPPORTED_FEE_RULE",
-            contract_id=30,
-            symbol="DCE.l2611F",
-            leg="OPEN",
-        )
-
-        # 11. INVALID_ARCHIVE (with and without contract_id)
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            future_meta.FutureMeta.from_encoded_bytes(INVALID_HISTORY_RANGE_ZST_BYTES)
-        _assert_error(
-            ctx.exception,
-            code="INVALID_ARCHIVE",
-            subcode="INVALID_HISTORY_RANGE",
-            contract_id=None,
-        )
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            future_meta.FutureMeta.from_encoded_bytes(MISSING_SPEC_ZST_BYTES)
-        _assert_error(
-            ctx.exception,
-            code="INVALID_ARCHIVE",
-            subcode="MISSING_SPEC",
-            contract_id=1,
-        )
-
-        # 12. CORRUPT_ARCHIVE
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            future_meta.FutureMeta.from_encoded_bytes(b"corrupt-bytes")
-        _assert_error(ctx.exception, code="CORRUPT_ARCHIVE")
-
-        # 13. UNSUPPORTED_SCHEMA_VERSION
-        for payload in (V4_ZST_BYTES, V6_ZST_BYTES):
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                future_meta.FutureMeta.from_encoded_bytes(payload)
-            _assert_error(ctx.exception, code="UNSUPPORTED_SCHEMA_VERSION")
-
-        # 14. INVALID_TIMESTAMP & 15. INVALID_TRADING_DATE
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.spec_at(h35, "2026-06-10T25:00:00+08:00")
-        _assert_error(ctx.exception, code="INVALID_TIMESTAMP")
-
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            self.meta.fee_on(h35, "2026-02-30")
-        _assert_error(ctx.exception, code="INVALID_TRADING_DATE")
-
-        # 19. IO
+        class Index:
+            def __init__(self,value):self.value=value
+            def __index__(self):return self.value
+        h=self.meta.resolve("SHFE.cu2701")
+        self.assertEqual(self.meta.resolve_id(Index(h.contract_id)),h)
+        cursor=self.meta.cursors([h],"2026-12-10T09:00:00+08:00")
+        self.assertEqual(cursor.current(Index(0)),cursor[0])
+        self.assertEqual(cursor.get_or_peek(Index(0),Index(cursor.position_unix_nanos)),cursor[0])
+        day=dt.datetime(2026,12,10,tzinfo=TZ8)
+        checkpoint=future_meta.ops.UpdateState.from_json_bytes(self.checkpoint())
+        for fn in [lambda:self.meta.resolve_on("SHFE.cu2701",day),lambda:self.meta.get_on(h,day),lambda:self.meta.all_on(day),lambda:self.meta.trading_day_cursors([h],day),lambda:checkpoint.is_date_covered(day),lambda:checkpoint.check(self.meta,h,day)]:
+            with self.assertRaises(TypeError):fn()
+        days=self.meta.trading_day_cursors([h],"2026-12-10")
+        for fn in [lambda:days.advance_to(day),lambda:days.advance_and_get(0,day),lambda:days.advance_and_get_all(day),lambda:self.meta.resolve_id(True),lambda:cursor.current(True),lambda:cursor.get_or_peek(True,day),lambda:cursor.get_or_peek(0,True),lambda:self.meta.get_at(h,False),lambda:self.meta.get_at(h,1.2),lambda:self.meta.get_at(h,dt.date(2026,12,10))]:
+            with self.assertRaises(TypeError):fn()
+        for value in [dt.datetime(2026,12,10),"2026-12-10T09:00:00",2**63]:
+            with self.assertRaises(ValueError):self.meta.get_at(h,value)
+        for value in [b"abc", "abc", {h},[123],iter([h])]:
+            with self.assertRaises(TypeError):self.meta.cursors(value,cursor.position)
+        for data in [self.v1_bytes,bytearray(self.v1_bytes),memoryview(self.v1_bytes),array.array('B',self.v1_bytes)]:
+            self.assertEqual(future_meta.FutureMeta.from_encoded_bytes(data).diagnostics().archive_sha256,hashlib.sha256(self.v1_bytes).digest())
+            self.assertEqual(future_meta.ops.validate_archive_bytes(data).archive_sha256,hashlib.sha256(self.v1_bytes).digest())
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"archive";path.write_bytes(self.v1_bytes)
+            with path.open('rb') as source,mmap.mmap(source.fileno(),0,access=mmap.ACCESS_READ) as data:
+                future_meta.FutureMeta.from_encoded_bytes(data)
+                future_meta.ops.validate_archive_bytes(data)
+            self.assertEqual(future_meta.ops.validate_archive_file(path),future_meta.ops.validate_archive_bytes(self.v1_bytes))
+        for fn in [future_meta.FutureMeta.from_encoded_bytes,future_meta.ops.validate_archive_bytes,future_meta.ops.UpdateState.from_json_bytes]:
+            with self.assertRaises(TypeError):fn(array.array('I',[1,2]))
+        dst=future_meta.FutureMeta.from_encoded_bytes(DST_1990_ZST_BYTES)
+        self.assertEqual(dst.get_at("SHFE.cu9009",dt.datetime(1990,6,1,tzinfo=TZ8)).lot_size,5)
+
+    def test_ops_diagnostics_and_checkpoint(self):
+        ops=future_meta.ops
+        diag=self.meta.diagnostics()
+        self.assertIsInstance(diag,ops.SnapshotDiagnostics)
+        self.assertEqual(diag,self.meta.diagnostics())
+        summary=ops.validate_archive_bytes(self.v1_bytes)
+        for name in "schema_version archive_sha256 archive_sha256_hex contract_count generated_at generated_at_unix_nanos history_start history_start_instant history_start_instant_unix_nanos last_fee_change_date".split():
+            self.assertEqual(getattr(diag,name),getattr(summary,name))
+        self.assertEqual(diag.archive_sha256_hex,hashlib.sha256(self.v1_bytes).hexdigest())
+        self.assertEqual(diag.generated_at,self.meta.generated_at)
+        self.assertIn("ArchiveSummary",repr(summary))
+        self.assertIn("SnapshotDiagnostics",repr(diag))
+        data=self.checkpoint()
+        for buffer in [data,bytearray(data),memoryview(data)]:
+            state=ops.UpdateState.from_json_bytes(buffer)
+            self.assertEqual(state.schema,2)
+            self.assertEqual(state.archive_sha256,diag.archive_sha256)
+            self.assertEqual(state.last_success_at_unix_nanos,int(state.last_success_at.timestamp())*10**9)
+            self.assertEqual(state.specs_approved_through,dt.date(2026,12,1))
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                future_meta.FutureMeta.from_encoded_file(Path(tmp) / "missing.fmeta.zst")
-            _assert_error(ctx.exception, code="IO")
-
-            # 16. INVALID_MANIFEST, 17. CHECKSUM_MISMATCH, 18. DOWNLOAD
-            self._verify_http_error_codes(Path(tmp))
-
-    def _verify_http_error_codes(self, tmp_dir: Path) -> None:
-        state: dict[str, object] = {"mode": "bad_json", "body": b"{not-json"}
-
-        class ErrHandler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                mode = state["mode"]
-                if self.path == "/manifest.json":
-                    if mode == "http_500":
-                        self.send_response(500)
-                        self.end_headers()
-                        return
-                    body = state["body"]
-                    assert isinstance(body, bytes)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                elif self.path == "/archive.fmeta.zst":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Length", str(len(self.server.v1_bytes)))  # type: ignore[attr-defined]
-                    self.end_headers()
-                    self.wfile.write(self.server.v1_bytes)  # type: ignore[attr-defined]
-
-            def log_message(self, format: str, *args: object) -> None:
-                return
-
-        try:
-            server = socketserver.TCPServer(("127.0.0.1", 0), ErrHandler)
-        except PermissionError:
-            self.skipTest("local socket bind not permitted in sandbox")
-        server.v1_bytes = self.v1_bytes  # type: ignore[attr-defined]
-        with server:
-            port = server.server_address[1]
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1.0):
-                        pass
-                except OSError:
-                    self.skipTest("loopback socket connect not permitted in sandbox")
-
-                cfg = future_meta.DownloadConfig(
-                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
-                    cache_dir=tmp_dir / "err-cache",
-                    timeout_seconds=5.0,
-                )
-
-                # 16. INVALID_MANIFEST
-                with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                    future_meta.load(cfg)
-                _assert_error(ctx.exception, code="INVALID_MANIFEST")
-
-                # 17. CHECKSUM_MISMATCH
-                state["mode"] = "bad_sha"
-                state["body"] = _make_manifest(
-                    self.v1_bytes,
-                    f"http://127.0.0.1:{port}/archive.fmeta.zst",
-                    sha256="0" * 64,
-                )
-                with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                    future_meta.load(cfg)
-                _assert_error(ctx.exception, code="CHECKSUM_MISMATCH")
-
-                # 18. DOWNLOAD
-                state["mode"] = "http_500"
-                with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                    future_meta.load(cfg)
-                _assert_error(ctx.exception, code="DOWNLOAD")
-            finally:
-                server.shutdown()
-
-    def test_cursors_ownership_isolation_and_multi_slot(self) -> None:
-        h35 = self.meta2.resolve("SHFE.cu2701")
-        cur = self.meta2.cursors([h35], "2026-12-10T20:59:59+08:00")
-        self.assertEqual(len(cur), 1)
-        nc = cur.next_change
-        nc_ns = cur.next_change_unix_nanos
-        self.assertEqual(nc, dt.datetime(2026, 12, 10, 21, 0, 0, tzinfo=TZ8))
-        assert nc is not None
-        self.assertEqual(nc_ns, int(nc.timestamp()) * 1_000_000_000)
-
-        pf_before = cur.current(0)
-        self.assertEqual(pf_before.lot_size, 5.0)
-        self.assertAlmostEqual(pf_before.open_amount(80_000.0, 2.0), 40.0)
-        intraday_before = pf_before.intraday_open_amount(80_000.0, 2.0)
-        self.assertIsNotNone(intraday_before)
-        assert intraday_before is not None
-        self.assertAlmostEqual(intraday_before, 0.0)
-
-        pf_after = cur.advance_and_get(0, "2026-12-10T21:00:00+08:00")
-        self.assertEqual(pf_after.lot_size, 10.0)
-        self.assertAlmostEqual(pf_after.open_amount(80_000.0, 2.0), 25.0)
-        self.assertAlmostEqual(pf_after.close_today_amount(80_000.0, 2.0), 50.0)
-        intraday_after = pf_after.intraday_open_amount(80_000.0, 2.0)
-        self.assertIsNotNone(intraday_after)
-        assert intraday_after is not None
-        self.assertAlmostEqual(intraday_after, 20.0)
-        self.assertIsNone(cur.next_change)
-        self.assertIsNone(cur.next_change_unix_nanos)
-
-        # Owned PreparedFee retains prior values after cursor advance and even after cursor deletion
-        del cur
-        self.assertEqual(pf_before.lot_size, 5.0)
-        self.assertAlmostEqual(pf_before.open_amount(80_000.0, 2.0), 40.0)
-
-        # Backward timestamp leaves cursor unchanged
-        cur2 = self.meta2.cursors([h35], "2026-12-10T20:00:00+08:00")
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            cur2.advance_to("2026-12-10T19:59:59+08:00")
-        _assert_error(ctx.exception, code="NON_MONOTONIC_TIMESTAMP")
-        self.assertEqual(cur2.current(0).lot_size, 5.0)
-
-        # Multi-slot error isolation across DCE.l2611F (gap -> Unknown -> expired) & SHFE.cu2701
-        h30 = self.meta2.resolve("DCE.l2611F")
-        iso = self.meta2.cursors([h30, h35], "2026-01-08T09:00:00+08:00")
-        self.assertEqual(len(iso), 2)
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            iso.current(0)
-        _assert_error(ctx.exception, code="NO_VERSION_AT", contract_id=30, symbol="DCE.l2611F")
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            iso.current(1)
-        _assert_error(ctx.exception, code="NO_VERSION_AT", contract_id=35, symbol="SHFE.cu2701")
-
-        iso.advance_to("2026-06-01T09:00:00+08:00")
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            iso.current(0)
-        _assert_error(
-            ctx.exception,
-            code="UNSUPPORTED_FEE_RULE",
-            contract_id=30,
-            symbol="DCE.l2611F",
-            leg="OPEN",
-        )
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            iso.current(1)
-        _assert_error(ctx.exception, code="NO_VERSION_AT", contract_id=35, symbol="SHFE.cu2701")
-
-        pf_s1 = iso.advance_and_get(1, "2026-12-10T09:00:00+08:00")
-        self.assertEqual(pf_s1.lot_size, 5.0)
-        with self.assertRaises(future_meta.FutureMetaError) as ctx:
-            iso.current(0)
-        _assert_error(ctx.exception, code="NO_VERSION_AT", contract_id=30, symbol="DCE.l2611F")
-
-        # Empty handles
-        empty = self.meta2.cursors([], "2026-12-10T09:00:00+08:00")
-        self.assertEqual(len(empty), 0)
-        self.assertFalse(empty)
-        self.assertIsNone(empty.next_change)
-        self.assertIsNone(empty.next_change_unix_nanos)
+            path=Path(tmp)/"state.json";path.write_bytes(data)
+            state=ops.UpdateState.from_file(path)
+        self.assertTrue(state.matches_snapshot(self.meta))
+        self.assertFalse(state.matches_snapshot(self.meta2))
+        self.assertTrue(state.is_date_covered("2026-12-10"))
+        self.assertFalse(state.is_date_covered("2026-12-11"))
+        report=state.check(self.meta,"SHFE.cu2701","2026-12-10")
+        self.assertIs(report.date_status,ops.CoverageDateStatus.COVERED)
+        self.assertTrue(report.is_fully_verified)
+        self.assertEqual(report,state.check(self.meta,self.meta.resolve("SHFE.cu2701"),"2026-12-10"))
+        self.assertIsNone(report.history_start)
+        self.assertIsNone(report.checked_through)
+        before=state.check(self.meta,"SHFE.cu2701","2010-01-01")
+        self.assertIs(before.date_status,ops.CoverageDateStatus.BEFORE_HISTORY)
+        self.assertEqual(before.history_start,self.meta.history_start)
+        beyond=state.check(self.meta,"SHFE.cu2701","2026-12-11")
+        self.assertEqual(beyond.checked_through,state.checked_through)
+        self.assertFalse(hasattr(state, "check_state"))
+        self.assertIn("CoverageReport",repr(beyond))
+        self.assertIn("UpdateState",repr(state))
+        labelled=ops.UpdateState.from_json_bytes(self.checkpoint(exceptions=dict(assumed_expiry={"SHFE.cu2701@2026-01-16":"label"},without_observations=["SHFE.cu2701@2026-01-16"])))
+        report=labelled.check(self.meta,"SHFE.cu2701","2026-12-10")
+        self.assertTrue(report.assumed_expiry)
+        self.assertTrue(report.without_observations)
+        self.assertFalse(report.is_fully_verified)
+        self.error("INVALID_UPDATE_STATE",lambda:ops.UpdateState.from_json_bytes(b"{}"))
 
     def test_download_config_client_refresh_isolation_and_gil_detachment(self) -> None:
         old_env = os.environ.get("FUTURE_META_CACHE_DIR")
@@ -1059,6 +381,10 @@ class PythonBindingsTests(unittest.TestCase):
             default_cfg = future_meta.DownloadConfig()
             self.assertEqual(default_cfg.cache_dir, "/tmp/custom-future-meta-cache")
             self.assertEqual(default_cfg.timeout_seconds, 20.0)
+            self.assertIsNone(default_cfg.update_state_url)
+            self.assertTrue((default_cfg.effective_update_state_url or "").endswith("/update-state.json"))
+            query_cfg = future_meta.DownloadConfig(manifest_url="https://example.invalid/data/manifest.json/?v=1")
+            self.assertEqual(query_cfg.effective_update_state_url, "https://example.invalid/data/update-state.json")
             self.assertTrue(default_cfg.manifest_url.endswith("/manifest.json"))
             self.assertEqual(default_cfg, future_meta.DownloadConfig())
         finally:
@@ -1078,8 +404,23 @@ class PythonBindingsTests(unittest.TestCase):
                 "delay_manifest": False,
             }
 
+            checkpoint_bytes = self.checkpoint()
+
             class Handler(http.server.BaseHTTPRequestHandler):
                 def do_GET(self) -> None:
+                    if self.path == "/update-state.json":
+                        if self.headers.get("If-None-Match") == '"state"':
+                            state["state_304"] = True
+                            self.send_response(304)
+                            self.end_headers()
+                            return
+                        body = checkpoint_bytes
+                        self.send_response(200)
+                        self.send_header("ETag", '"state"')
+                        self.send_header("Content-Length",str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                     if self.path == "/manifest.json":
                         if state["delay_manifest"]:
                             delay_event.wait(timeout=2.0)
@@ -1136,15 +477,22 @@ class PythonBindingsTests(unittest.TestCase):
                         manifest_url=f"http://127.0.0.1:{port}/manifest.json",
                         cache_dir=tmp_path / "cache",
                         timeout_seconds=10.0,
+                        update_state_url=f"http://127.0.0.1:{port}/update-state.json",
                     )
                     loaded_meta = future_meta.load(cfg)
                     self.assertEqual(loaded_meta.last_fee_change_date, dt.date(2026, 12, 10))
 
                     client = future_meta.Client.load(cfg)
                     self.assertEqual(client.config, cfg)
+                    checkpoint = client.fetch_update_state()
+                    self.assertTrue(checkpoint.matches_snapshot(client.snapshot()))
+                    self.assertEqual(client.fetch_update_state().archive_sha256,checkpoint.archive_sha256)
+                    self.assertTrue(state.get("state_304"))
+                    self.assertEqual(client.config.update_state_url,cfg.update_state_url)
                     snap1 = client.snapshot()
                     h1 = snap1.resolve("SHFE.cu2701")
                     self.assertFalse(client.refresh())
+                    self.assertIsNone(client.refresh_snapshot())
 
                     # Update to v2 with delayed manifest to verify py.detach releases the GIL
                     state["etag"] = '"v2"'
@@ -1153,10 +501,10 @@ class PythonBindingsTests(unittest.TestCase):
                     state["generated_at"] = "2026-12-11T10:50:43.459459+00:00"
                     state["delay_manifest"] = True
 
-                    refresh_result: list[bool] = []
+                    refresh_result: list[future_meta.FutureMeta | None] = []
 
                     def _bg_refresh() -> None:
-                        refresh_result.append(client.refresh())
+                        refresh_result.append(client.refresh_snapshot())
 
                     bg = threading.Thread(target=_bg_refresh)
                     bg.start()
@@ -1165,23 +513,25 @@ class PythonBindingsTests(unittest.TestCase):
                     # Main thread continues running snapshot queries freely while refresh waits on I/O
                     t0 = time.monotonic()
                     for _ in range(1_000):
-                        _ = snap1.fee_on(h1, "2026-12-10")
+                        _ = snap1.get_on(h1, "2026-12-10")
                     query_elapsed = time.monotonic() - t0
                     self.assertLess(query_elapsed, 0.25)
 
                     delay_event.set()
                     bg.join(timeout=5.0)
-                    self.assertEqual(refresh_result, [True])
+                    self.assertEqual(len(refresh_result), 1)
+                    self.assertIsInstance(refresh_result[0], future_meta.FutureMeta)
+                    self.assertEqual(refresh_result[0].last_fee_change_date, dt.date(2026, 12, 11))
 
                     snap2 = client.snapshot()
                     self.assertEqual(snap2.last_fee_change_date, dt.date(2026, 12, 11))
                     self.assertEqual(snap1.last_fee_change_date, dt.date(2026, 12, 10))
 
                     # Old handle still works on old snapshot, rejected on new snapshot
-                    self.assertEqual(snap1.fee_on(h1, "2026-12-10").open_fee.value, 0.5)
+                    self.assertEqual(snap1.get_on(h1, "2026-12-10").open_fee.value, 0.5)
                     with self.assertRaises(future_meta.FutureMetaError) as ctx:
-                        snap2.fee_on(h1, "2026-12-10")
-                    _assert_error(ctx.exception, code="INVALID_HANDLE")
+                        snap2.get_on(h1, "2026-12-10")
+                    self.assertIs(ctx.exception.code, future_meta.ErrorCode.INVALID_HANDLE)
                 finally:
                     delay_event.set()
                     server.shutdown()
@@ -1226,6 +576,7 @@ class PythonBindingsTests(unittest.TestCase):
                     with self.assertRaises(ImportError):
                         _import_isolated("_tmp_future_meta_shallow")
                 run_mock.assert_not_called()
+
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
+use future_meta::authoring::{Contract, ContractFee, ContractSpec};
 use future_meta::{
-    Contract, ContractFee, ContractId, ContractSpec, ContractSymbol, FeeArchive, FeeSpec,
-    FutureMeta, SCHEMA_VERSION, Timestamp, TradingDate, TradingStatus,
+    ContractId, ContractSymbol, FeeArchive, FeeSpec, FutureMeta, SCHEMA_VERSION, Timestamp,
+    TradingDate, TradingStatus,
 };
-use future_meta_daemon::model::sha256_hex;
+use future_meta_tools::model::sha256_hex;
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -77,8 +78,8 @@ fn baseline() -> FeeArchive {
                     td("2026-10-29"),
                     ts("2026-10-29T00:00:00+08:00"),
                 )
-                .buy_margin_rate(10.0)
-                .sell_margin_rate(10.0)
+                .buy_margin_percent(10.0)
+                .sell_margin_percent(10.0)
                 .open_fee(fee.clone())
                 .close_yesterday_fee(fee.clone())
                 .close_today_fee(fee.clone())
@@ -132,7 +133,7 @@ fn run(input: &Value, bytes: &[u8], success: bool) -> (tempfile::TempDir, std::p
     let out = dir.path().join("out");
     std::fs::write(&archive, bytes).unwrap();
     std::fs::write(&batch_path, serde_json::to_vec(input).unwrap()).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_future-meta-daemon"))
+    let result = Command::new(env!("CARGO_BIN_EXE_future-meta-tools"))
         .args(["update-archive", "--archive"])
         .arg(archive)
         .arg("--input")
@@ -190,7 +191,7 @@ fn extend_remaps_only_new_contract_ids_and_preserves_all_baseline_history() {
     std::fs::write(&base, &bytes).unwrap();
     std::fs::write(&extra, supplement.encode().unwrap()).unwrap();
     let run_extend = |out: &std::path::Path| {
-        Command::new(env!("CARGO_BIN_EXE_future-meta-daemon"))
+        Command::new(env!("CARGO_BIN_EXE_future-meta-tools"))
             .arg("extend-archive")
             .arg("--archive")
             .arg(&base)
@@ -353,7 +354,7 @@ fn specification_and_margin_changes_are_versions_without_renumbering_contracts()
     );
     let meta = FutureMeta::from_archive(archive).unwrap();
     let h = meta.resolve("CFFEX.IF2611").unwrap();
-    assert_eq!(meta.spec_on(h, td("2026-10-30")).unwrap().lot_size, 20.0);
+    assert_eq!(meta.get_on(h, td("2026-10-30")).unwrap().lot_size, 20.0);
 }
 
 #[test]
@@ -410,7 +411,7 @@ fn official_expiry_correction_moves_only_lifecycle_derived_caps() {
     );
     let meta = FutureMeta::from_archive(updated).unwrap();
     let h = meta.resolve("CFFEX.IF2611").unwrap();
-    assert!(meta.spec_on(h, td("2026-12-31")).is_ok());
+    assert!(meta.get_on(h, td("2026-12-31")).is_ok());
 }
 
 #[test]
@@ -438,7 +439,7 @@ fn new_contract_specification_is_unavailable_after_its_confirmed_expiry() {
     );
     let meta = FutureMeta::from_archive(updated).unwrap();
     let h = meta.resolve("DCE.m2711").unwrap();
-    assert!(meta.spec_on(h, td("2027-01-01")).is_err());
+    assert!(meta.get_on(h, td("2027-01-01")).is_err());
 }
 
 #[test]
@@ -545,8 +546,8 @@ fn unchanged_day_after_contract_expiry_keeps_archive_bytes_and_manifest_identica
             td("2026-10-29"),
             ts("2026-10-29T00:00:00+08:00"),
         )
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(10.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(10.0)
         .open_fee(cny(1.0))
         .close_yesterday_fee(cny(1.0))
         .close_today_fee(cny(1.0))
@@ -603,8 +604,8 @@ fn multi_generation_same_symbol_czce_sr801_coexists_and_updates_independently() 
             td("2018-01-02"),
             ts("2018-01-02T00:00:00+08:00"),
         )
-        .buy_margin_rate(7.0)
-        .sell_margin_rate(7.0)
+        .buy_margin_percent(7.0)
+        .sell_margin_percent(7.0)
         .open_fee(cny(3.0))
         .close_yesterday_fee(cny(3.0))
         .close_today_fee(FeeSpec::zero())
@@ -646,17 +647,12 @@ fn multi_generation_same_symbol_czce_sr801_coexists_and_updates_independently() 
     let h_new = meta.resolve_on("CZCE.SR801", td("2026-10-30")).unwrap();
     assert_ne!(h_old, h_new);
     assert_eq!(
-        meta.fee_on(h_old, td("2018-01-05")).unwrap().open_fee,
+        meta.get_on(h_old, td("2018-01-05")).unwrap().open_fee,
         cny(3.0)
     );
-    assert_eq!(
-        meta.fee_on(h_new, td("2026-10-30")).unwrap().open_fee,
-        cny(4.5)
-    );
-    assert_eq!(
-        meta.spec_on(h_new, td("2026-10-30")).unwrap().tick_size,
-        2.0
-    );
+    let new_state = meta.get_on(h_new, td("2026-10-30")).unwrap();
+    assert_eq!(new_state.open_fee, cny(4.5));
+    assert_eq!(new_state.tick_size, 2.0);
 }
 
 #[test]
@@ -697,16 +693,24 @@ fn expiry_revisions_update_observed_and_without_observations_and_reject_invarian
     let meta = FutureMeta::from_archive(updated.clone()).unwrap();
     let h1 = meta.resolve("CFFEX.IF2611").unwrap();
     let h7 = meta.resolve("CFFEX.IF2703").unwrap();
+    let s1 = meta.get_on(h1, td("2027-01-15")).unwrap();
+    assert_eq!(s1.expiry_date, Some(td("2027-01-15")));
+    let c7 = updated
+        .contracts
+        .iter()
+        .find(|c| c.id == h7.contract_id())
+        .unwrap();
+    assert_eq!(c7.expiry_date, Some(td("2027-03-26")));
     assert_eq!(
-        meta.contract(h1).unwrap().expiry_date,
-        Some(td("2027-01-15"))
+        meta.resolve_on("CFFEX.IF2703", td("2027-03-26")).unwrap(),
+        h7
     );
-    assert_eq!(
-        meta.contract(h7).unwrap().expiry_date,
-        Some(td("2027-03-26"))
-    );
-    assert!(meta.fee_on(h1, td("2027-01-15")).is_ok());
-    assert!(meta.spec_on(h7, td("2027-03-26")).is_ok());
+    let spec7 = updated
+        .specs
+        .iter()
+        .find(|s| s.contract_id == h7.contract_id())
+        .unwrap();
+    assert_eq!(spec7.trading_date_to, Some(td("2027-03-27")));
 
     // Reject #8 violation (new expiry cap <= active fee start 2026-10-29)
     let mut bad8 = batch(&bytes, &["2026-10-30"]);

@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, ensure};
 use future_meta::{ContractId, FeeArchive, SCHEMA_VERSION, Timestamp, TradingDate};
-use future_meta_daemon::model::{exchange_hms_timestamp, sha256_hex};
+use future_meta_tools::model::{exchange_hms_timestamp, sha256_hex};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -93,7 +93,7 @@ fn main() -> Result<()> {
     let batch_path = root.join("batch.json");
     std::fs::write(&archive_path, &bytes)?;
     std::fs::write(&batch_path, serde_json::to_vec(&batch)?)?;
-    let report = future_meta_daemon::archive_update::update(
+    let report = future_meta_tools::archive_update::update(
         &archive_path,
         &batch_path,
         &root.join("result"),

@@ -4,15 +4,15 @@
 //! Offline domain model, validation, and Wire v5 encoding for Chinese futures fees, margins,
 //! and contract specifications.
 //!
-//! All internal modules are private; public types and error enums are exported directly from the
-//! crate root.
+//! Query types are exported from the crate root. Archive authoring lives in [`authoring`],
+//! and operational validation and coverage live in [`ops`].
 //!
 //! ```compile_fail
 //! use future_meta::wire;
 //! ```
 //!
 //! ```compile_fail
-//! use future_meta::{Contract, ContractId, ContractSymbol};
+//! use future_meta::{authoring::Contract, ContractId, ContractSymbol};
 //! let _ = Contract {
 //!     id: ContractId::new(1),
 //!     symbol: ContractSymbol::parse("SHFE.cu2701").unwrap(),
@@ -36,6 +36,15 @@
 //! ```
 
 //! ```compile_fail
+//! use future_meta::{ContractState, FutureMeta};
+//! fn copy_state(state: ContractState) -> ContractState { ContractState { ..state } }
+//! ```
+//!
+//! ```compile_fail
+//! use future_meta::Contract;
+//! ```
+//!
+//! ```compile_fail
 //! use future_meta::query;
 //! ```
 //!
@@ -47,22 +56,23 @@
 mod download;
 mod error;
 mod model;
+pub mod ops;
 mod query;
 mod symbol;
 mod time;
 mod wire;
 
 #[cfg(feature = "download")]
-pub use crate::download::{Client, DownloadConfig, load};
+pub use crate::download::{Client, DownloadConfig, load, load_default};
 pub use crate::error::{
-    FutureMetaError, InvalidArchiveError, ParseDateError, ParseSymbolError, ParseTimestampError,
-    TemporalQuery, VersionKind,
+    ErrorCode, FutureMetaError, InvalidArchiveError, ParseDateError, ParseSymbolError,
+    ParseTimestampError, TemporalQuery, VersionKind,
 };
-pub use crate::model::{
-    Contract, ContractBuilder, ContractFee, ContractFeeBuilder, ContractSpec, ContractSpecBuilder,
-    FeeArchive, FeeArchiveBuilder, FeeLeg, FeeSpec, TradingStatus,
+pub use crate::model::{FeeArchive, FeeLeg, FeeSpec, TradingStatus};
+pub use crate::query::{
+    ContractHandle, ContractState, ContractTarget, Cursors, FutureMeta, PreparedContract,
+    ProductTarget, RebindOutcome, TradingDayCursors, UnmappedSlot,
 };
-pub use crate::query::{ContractHandle, FeeCursors, FutureMeta, PreparedFee, TradingDayCursors};
 pub use crate::symbol::{ContractId, ContractSymbol, Exchange, NonContractKind, ProductSymbol};
 pub use crate::time::{Timestamp, TradingDate};
 
@@ -71,3 +81,21 @@ pub const SCHEMA_VERSION: u32 = 5;
 
 /// Crate version exported for diagnostics and compatibility checks.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Common types and entry points for querying immutable snapshots.
+pub mod prelude {
+    #[cfg(feature = "download")]
+    pub use crate::download::{Client, DownloadConfig, load, load_default};
+    pub use crate::{
+        ContractHandle, ContractId, ContractState, ContractSymbol, ErrorCode, Exchange, FeeLeg,
+        FeeSpec, FutureMeta, FutureMetaError, ProductSymbol, Timestamp, TradingDate, TradingStatus,
+    };
+}
+
+/// Domain records and builders for authoring archives.
+pub mod authoring {
+    pub use crate::model::{
+        Contract, ContractBuilder, ContractFee, ContractFeeBuilder, ContractSpec,
+        ContractSpecBuilder, FeeArchive, FeeArchiveBuilder,
+    };
+}

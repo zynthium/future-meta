@@ -6,10 +6,8 @@ use crate::model::{
     weekday_neighbor_next,
 };
 use anyhow::{Context, Result, anyhow};
-use future_meta::{
-    Contract, ContractFee, ContractId, ContractSpec, FeeArchive, FutureMeta, Timestamp,
-    TradingDate, TradingStatus,
-};
+use future_meta::authoring::{Contract, ContractFee, ContractSpec};
+use future_meta::{ContractId, FeeArchive, FutureMeta, Timestamp, TradingDate, TradingStatus};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::Path;
@@ -233,8 +231,8 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
             let sell_margin_rate = sell_margin.map(|v| if v == 0.0 { 0.0 } else { v });
             fees.push(
                 ContractFee::builder(cid, td, eff_from)
-                    .maybe_buy_margin_rate(buy_margin_rate)
-                    .maybe_sell_margin_rate(sell_margin_rate)
+                    .maybe_buy_margin_percent(buy_margin_rate)
+                    .maybe_sell_margin_percent(sell_margin_rate)
                     .open_fee(canonicalize_fee_spec(&parse_fee_spec_json(&open_json)?)?)
                     .close_yesterday_fee(canonicalize_fee_spec(&parse_fee_spec_json(
                         &close_yest_json,

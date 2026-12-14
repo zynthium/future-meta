@@ -1,5 +1,5 @@
 [package]
-name = "future-meta-daemon"
+name = "future-meta-tools"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ repository.workspace = true
 publish = false
 
 [[bin]]
-name = "future-meta-daemon"
+name = "future-meta-tools"
 path = "src/main.rs"
 
 [features]

@@ -73,6 +73,7 @@ pub struct DownloadConfig {
     manifest_url: String,
     cache_dir: PathBuf,
     timeout: Duration,
+    update_state_url: Option<String>,
 }
 
 impl Default for DownloadConfig {
@@ -88,6 +89,7 @@ impl Default for DownloadConfig {
             manifest_url: DEFAULT_MANIFEST_URL.to_owned(),
             cache_dir,
             timeout: DEFAULT_TIMEOUT,
+            update_state_url: None,
         }
     }
 }
@@ -131,6 +133,34 @@ impl DownloadConfig {
     pub const fn timeout(&self) -> Duration {
         self.timeout
     }
+    /// Override the remote update-state JSON URL.
+    #[must_use]
+    pub fn with_update_state_url(mut self, url: impl Into<String>) -> Self {
+        self.update_state_url = Some(url.into());
+        self
+    }
+    /// Configured update-state URL, if explicitly supplied.
+    #[must_use]
+    pub fn update_state_url(&self) -> Option<&str> {
+        self.update_state_url.as_deref()
+    }
+    /// Effective update-state URL used by [`Client::fetch_update_state`]: either the explicit
+    /// override or derived from a `.../manifest.json` manifest URL (ignoring query/fragment
+    /// and trailing slashes).
+    #[must_use]
+    pub fn effective_update_state_url(&self) -> Option<String> {
+        if let Some(url) = &self.update_state_url {
+            return Some(url.clone());
+        }
+        let base = self
+            .manifest_url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(&self.manifest_url)
+            .trim_end_matches('/');
+        base.strip_suffix("/manifest.json")
+            .map(|prefix| format!("{prefix}/update-state.json"))
+    }
 }
 
 /// Synchronously fetch/verify the manifest and archive (reusing disk cache when valid) and return
@@ -144,6 +174,14 @@ impl DownloadConfig {
 /// [`FutureMetaError::Io`].
 pub fn load(config: DownloadConfig) -> Result<FutureMeta> {
     Ok(Client::load(config)?.snapshot())
+}
+
+/// Load a verified snapshot using the default manifest URL and cache directory.
+///
+/// # Errors
+/// Returns manifest, checksum, archive, download, or cache I/O errors.
+pub fn load_default() -> Result<FutureMeta> {
+    load(DownloadConfig::default())
 }
 
 #[derive(Debug)]
@@ -171,6 +209,7 @@ pub struct Client {
     agent: ureq::Agent,
     refresh_lock: Mutex<RefreshState>,
     snapshot: RwLock<FutureMeta>,
+    update_state_lock: Mutex<Option<CachedUpdateState>>,
 }
 
 impl Client {
@@ -213,6 +252,7 @@ impl Client {
                 etag,
             }),
             snapshot: RwLock::new(meta),
+            update_state_lock: Mutex::new(None),
         })
     }
 
@@ -239,6 +279,14 @@ impl Client {
     /// Returns manifest, checksum, archive, download, or cache I/O errors without modifying the
     /// active snapshot or validator state.
     pub fn refresh(&self) -> Result<bool> {
+        Ok(self.refresh_snapshot()?.is_some())
+    }
+
+    /// Refresh and return the newly installed snapshot, or `None` when unchanged.
+    ///
+    /// # Errors
+    /// Returns manifest, checksum, download, archive, or I/O errors without replacing the snapshot.
+    pub fn refresh_snapshot(&self) -> Result<Option<FutureMeta>> {
         let mut state = self
             .refresh_lock
             .lock()
@@ -253,7 +301,7 @@ impl Client {
                 if let Some(tag) = etag {
                     state.etag = Some(tag);
                 }
-                return Ok(false);
+                return Ok(None);
             }
             ManifestFetch::Updated { manifest, etag } => (manifest, etag),
         };
@@ -262,7 +310,7 @@ impl Client {
             let current = self.snapshot();
             verify_archive_matches_manifest(&current, &manifest)?;
             state.etag = new_etag;
-            return Ok(false);
+            return Ok(None);
         }
 
         let new_meta = load_or_download_archive(&self.agent, &self.config.cache_dir, &manifest)?;
@@ -271,12 +319,64 @@ impl Client {
                 .snapshot
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
-            *guard = new_meta;
+            *guard = new_meta.clone();
         }
         state.sha256 = manifest.sha256;
         state.etag = new_etag;
-        Ok(true)
+        Ok(Some(new_meta))
     }
+    /// Fetch and cache the operational update-state checkpoint without changing the snapshot.
+    /// # Errors
+    /// Returns download, parse, or I/O errors.
+    pub fn fetch_update_state(&self) -> Result<crate::ops::UpdateState> {
+        let url = self.config.effective_update_state_url().ok_or_else(|| {
+            FutureMetaError::download("configure update-state URL with with_update_state_url")
+        })?;
+        let mut cache = self
+            .update_state_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut req = self.agent.get(&url);
+        if let Some(cached) = cache.as_ref().and_then(|c| c.etag.as_deref()) {
+            req = req.header("If-None-Match", cached);
+        }
+        let mut res = req
+            .call()
+            .map_err(|e| download_with_context(e, "update-state request failed"))?;
+        let etag = extract_etag(&res);
+        match res.status().as_u16() {
+            304 => {
+                drain_empty_body(&mut res)?;
+                if let Some(cached) = cache.as_mut()
+                    && let Some(etag) = etag
+                {
+                    cached.etag = Some(etag);
+                }
+                cache.as_ref().map(|c| c.state.clone()).ok_or_else(|| {
+                    FutureMetaError::download("update-state returned 304 without cached state")
+                })
+            }
+            200 => {
+                let body = read_body_capped(&mut res, MAX_MANIFEST_BYTES)
+                    .map_err(|e| download_with_context(e, "update-state body error"))?;
+                let state = crate::ops::UpdateState::from_json_bytes(&body)?;
+                *cache = Some(CachedUpdateState {
+                    etag,
+                    state: state.clone(),
+                });
+                Ok(state)
+            }
+            status => Err(FutureMetaError::download(format!(
+                "unexpected update-state HTTP status {status}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedUpdateState {
+    etag: Option<String>,
+    state: crate::ops::UpdateState,
 }
 
 #[derive(Deserialize)]

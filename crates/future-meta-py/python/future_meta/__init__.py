@@ -1,6 +1,10 @@
 """Chinese futures fee, margin, and contract specification as-of query client."""
 
 from enum import Enum as _Enum
+from typing import TYPE_CHECKING as _TYPE_CHECKING, Sequence as _Sequence
+
+if _TYPE_CHECKING:
+    from .ops import ContractCandidate as _ContractCandidate
 
 
 class Exchange(str, _Enum):
@@ -34,6 +38,17 @@ class FeeKind(str, _Enum):
         return self.value
 
 
+class FeeLeg(str, _Enum):
+    OPEN = "OPEN"
+    CLOSE_YESTERDAY = "CLOSE_YESTERDAY"
+    CLOSE_TODAY = "CLOSE_TODAY"
+    INTRADAY_OPEN = "INTRADAY_OPEN"
+    UNKNOWN = "UNKNOWN"
+
+    def __str__(self) -> str:
+        return self.value
+
+
 class ErrorCode(str, _Enum):
     PARSE_SYMBOL = "PARSE_SYMBOL"
     UNKNOWN_CONTRACT = "UNKNOWN_CONTRACT"
@@ -55,6 +70,8 @@ class ErrorCode(str, _Enum):
     CHECKSUM_MISMATCH = "CHECKSUM_MISMATCH"
     DOWNLOAD = "DOWNLOAD"
     IO = "IO"
+    UNMAPPED_SLOT = "UNMAPPED_SLOT"
+    INVALID_UPDATE_STATE = "INVALID_UPDATE_STATE"
     UNKNOWN = "UNKNOWN"
 
     def __str__(self) -> str:
@@ -71,7 +88,11 @@ class FutureMetaError(Exception):
         non_contract_kind: str | None = None,
         contract_id: int | None = None,
         symbol: str | None = None,
-        leg: str | None = None,
+        leg: FeeLeg | str | None = None,
+        candidates: _Sequence["_ContractCandidate"] | None = None,
+        handle_token: int | None = None,
+        current_token: int | None = None,
+        slot: int | None = None,
     ) -> None:
         super().__init__(message)
         if isinstance(code, ErrorCode):
@@ -88,11 +109,23 @@ class FutureMetaError(Exception):
         self._non_contract_kind = non_contract_kind
         self._contract_id = contract_id
         self._symbol = symbol
-        self._leg = leg
+        if leg is None:
+            self._leg = None
+        elif isinstance(leg, FeeLeg):
+            self._leg = leg
+        else:
+            try:
+                self._leg = FeeLeg(leg)
+            except ValueError:
+                self._leg = FeeLeg.UNKNOWN
+        self._candidates = tuple(candidates) if candidates is not None else None
+        self._handle_token = handle_token
+        self._current_token = current_token
+        self._slot = slot
 
     def __repr__(self) -> str:
         fields = [f"code={self.code!r}"]
-        for name in ("subcode", "non_contract_kind", "contract_id", "symbol", "leg"):
+        for name in ("subcode", "non_contract_kind", "contract_id", "symbol", "leg", "candidates", "handle_token", "current_token", "slot"):
             value = getattr(self, name)
             if value is not None:
                 fields.append(f"{name}={value!r}")
@@ -119,8 +152,25 @@ class FutureMetaError(Exception):
         return self._symbol
 
     @property
-    def leg(self) -> str | None:
+    def leg(self) -> FeeLeg | None:
         return self._leg
+
+
+    @property
+    def candidates(self) -> tuple["_ContractCandidate", ...] | None:
+        return self._candidates
+
+    @property
+    def handle_token(self) -> int | None:
+        return self._handle_token
+
+    @property
+    def current_token(self) -> int | None:
+        return self._current_token
+
+    @property
+    def slot(self) -> int | None:
+        return self._slot
 
 
 def _load_native():
@@ -200,13 +250,13 @@ _native._init_python_types(Exchange, TradingStatus, FeeKind, FutureMetaError)
 __version__ = _native.__version__
 SCHEMA_VERSION = _native.SCHEMA_VERSION
 FeeSpec = _native.FeeSpec
-ContractSpec = _native.ContractSpec
-ContractFee = _native.ContractFee
 ContractHandle = _native.ContractHandle
-Contract = _native.Contract
-PreparedFee = _native.PreparedFee
-FeeCursors = _native.FeeCursors
+ContractState = _native.ContractState
+PreparedContract = _native.PreparedContract
+Cursors = _native.Cursors
 TradingDayCursors = _native.TradingDayCursors
+UnmappedSlot = _native.UnmappedSlot
+RebindOutcome = _native.RebindOutcome
 FutureMeta = _native.FutureMeta
 DownloadConfig = _native.DownloadConfig
 Client = _native.Client
@@ -214,25 +264,6 @@ load = _native.load
 parse_contract_symbol = _native.parse_contract_symbol
 product_symbol = _native.product_symbol
 
-__all__ = [
-    "SCHEMA_VERSION",
-    "Exchange",
-    "TradingStatus",
-    "FeeKind",
-    "ErrorCode",
-    "FutureMetaError",
-    "FeeSpec",
-    "ContractSpec",
-    "ContractFee",
-    "ContractHandle",
-    "Contract",
-    "PreparedFee",
-    "FeeCursors",
-    "TradingDayCursors",
-    "FutureMeta",
-    "DownloadConfig",
-    "Client",
-    "load",
-    "parse_contract_symbol",
-    "product_symbol",
-]
+from . import ops
+
+__all__ = ['SCHEMA_VERSION', 'Exchange', 'TradingStatus', 'FeeKind', 'FeeLeg', 'ErrorCode', 'FutureMetaError', 'FeeSpec', 'ContractHandle', 'ContractState', 'PreparedContract', 'Cursors', 'TradingDayCursors', 'UnmappedSlot', 'RebindOutcome', 'FutureMeta', 'DownloadConfig', 'Client', 'load', 'parse_contract_symbol', 'product_symbol']

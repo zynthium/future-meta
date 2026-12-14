@@ -350,7 +350,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "future-meta-daemon"
+name = "future-meta-py"
+version = "0.10.0"
+dependencies = [
+ "future-meta",
+ "pyo3",
+]
+
+[[package]]
+name = "future-meta-tools"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -366,14 +374,6 @@ dependencies = [
  "tempfile",
  "time",
  "url",
-]
-
-[[package]]
-name = "future-meta-py"
-version = "0.10.0"
-dependencies = [
- "future-meta",
- "pyo3",
 ]
 
 [[package]]

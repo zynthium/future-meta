@@ -15,14 +15,15 @@ path = "src/lib.rs"
 
 [features]
 default = []
-download = ["dep:rustls", "dep:serde_json", "dep:sha2", "dep:ureq"]
+update-state = ["dep:serde_json"]
+download = ["update-state", "dep:rustls", "dep:ureq"]
 
 [dependencies]
 bincode.workspace = true
 rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
+sha2.workspace = true
 thiserror.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing"] }
 ureq = { workspace = true, optional = true }
@@ -38,3 +39,7 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "quick_query"
+required-features = ["download"]

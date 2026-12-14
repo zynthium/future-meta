@@ -1,13 +1,13 @@
 use future_meta::{FeeArchive, FeeSpec, FutureMeta, Timestamp, TradingDate, TradingStatus};
-use future_meta_daemon::coverage::{
+use future_meta_tools::coverage::{
     CoverageBoundary, CoverageFindingKind, audit_history_coverage, audit_history_coverage_to_path,
 };
-use future_meta_daemon::db::{
+use future_meta_tools::db::{
     connect, connect_readonly, ensure_schema, validate_fee_history_integrity,
 };
-use future_meta_daemon::export::export_archive;
-use future_meta_daemon::hash::row_rule_hash;
-use future_meta_daemon::model::AllowedRow;
+use future_meta_tools::export::export_archive;
+use future_meta_tools::hash::row_rule_hash;
+use future_meta_tools::model::AllowedRow;
 use time::{Date, Month};
 
 fn attach_fixture_fee_evidence(connection: &rusqlite::Connection) {
@@ -470,7 +470,7 @@ fn exports_archive_loadable_by_client() {
     let meta = FutureMeta::from_archive(archive).unwrap();
 
     assert!(
-        meta.fee_on_by_symbol("SHFE.cu2607", TradingDate::from_ymd(2026, 6, 4).unwrap())
+        meta.get_on("SHFE.cu2607", TradingDate::from_ymd(2026, 6, 4).unwrap())
             .is_ok()
     );
 }
@@ -1307,7 +1307,7 @@ fn multi_gen_sqlite_migration_preserves_rebuild_provenance_and_exports_v5() {
     assert!(dup.is_err());
 
     drop(conn);
-    future_meta_daemon::export::export_archive(&db_path, &export_dir).unwrap();
+    future_meta_tools::export::export_archive(&db_path, &export_dir).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(export_dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest["schema_version"], 5);
@@ -1315,7 +1315,7 @@ fn multi_gen_sqlite_migration_preserves_rebuild_provenance_and_exports_v5() {
 
     let meta =
         future_meta::FutureMeta::from_encoded_file(export_dir.join("latest.fmeta.zst")).unwrap();
-    assert_eq!(meta.contracts().len(), 3);
+    assert_eq!(meta.diagnostics().contract_count, 3);
     let h_2018 = meta
         .resolve_on(
             "CZCE.SR801",

@@ -1,4 +1,5 @@
 #![cfg(feature = "download")]
+use future_meta::authoring::{Contract, ContractFee, ContractSpec};
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -11,9 +12,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use future_meta::{
-    Client, Contract, ContractFee, ContractId, ContractSpec, ContractSymbol, DownloadConfig,
-    FeeArchive, FeeSpec, FutureMetaError, SCHEMA_VERSION, Timestamp, TradingDate, TradingStatus,
-    load,
+    Client, ContractId, ContractSymbol, DownloadConfig, FeeArchive, FeeSpec, FutureMetaError,
+    SCHEMA_VERSION, Timestamp, TradingDate, TradingStatus, load,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -48,8 +48,8 @@ fn archive_bytes(open_fee_value: f64, last_change_date: &str, generated_at: &str
     let first_instant = ts("2026-06-03T21:00:00+08:00");
     let mut fees = vec![
         ContractFee::builder(ContractId::new(1), start_date, first_instant)
-            .buy_margin_rate(12.0)
-            .sell_margin_rate(12.0)
+            .buy_margin_percent(12.0)
+            .sell_margin_percent(12.0)
             .open_fee(FeeSpec::cny_per_lot(open_fee_value).unwrap())
             .close_yesterday_fee(FeeSpec::cny_per_lot(open_fee_value).unwrap())
             .close_today_fee(FeeSpec::zero())
@@ -73,8 +73,8 @@ fn archive_bytes(open_fee_value: f64, last_change_date: &str, generated_at: &str
                 end_date,
                 ts("2026-06-04T21:00:00+08:00"),
             )
-            .buy_margin_rate(14.0)
-            .sell_margin_rate(14.0)
+            .buy_margin_percent(14.0)
+            .sell_margin_percent(14.0)
             .open_fee(FeeSpec::cny_per_lot(open_fee_value + 1.0).unwrap())
             .close_yesterday_fee(FeeSpec::cny_per_lot(open_fee_value + 1.0).unwrap())
             .close_today_fee(FeeSpec::zero())
@@ -285,14 +285,14 @@ fn keep_alive_304_and_unchanged_sha_preserve_handles_without_touching_disk() {
     assert!(cache.join(format!("{sha}.fmeta.zst")).is_file());
 
     fs::remove_dir_all(&cache).unwrap();
-    assert!(!client.refresh().unwrap());
-    assert!(!client.refresh().unwrap());
+    assert!(client.refresh_snapshot().unwrap().is_none());
+    assert!(client.refresh_snapshot().unwrap().is_none());
     assert!(!client.refresh().unwrap());
     assert!(!client.refresh().unwrap());
     assert!(!cache.exists());
 
     assert_eq!(client.snapshot().resolve(SYMBOL).unwrap(), handle);
-    assert!(client.snapshot().contract(handle).is_ok());
+    assert!(client.snapshot().get_on(handle, td(TD_STR)).is_ok());
     server.finish();
 }
 
@@ -367,20 +367,24 @@ fn checksum_and_length_mismatches_preserve_state_then_retry_succeeds() {
         ));
         assert!(temp.path().join(format!("{old_sha}.fmeta.zst")).is_file());
         assert!(!temp.path().join(format!("{new_sha}.fmeta.zst")).exists());
-        assert!(client.snapshot().contract(handle).is_ok());
+        assert!(client.snapshot().get_on(handle, td(TD_STR)).is_ok());
     }
 
-    assert!(client.refresh().unwrap());
+    let installed = client.refresh_snapshot().unwrap().unwrap();
+    assert_eq!(
+        installed.resolve(SYMBOL).unwrap(),
+        client.snapshot().resolve(SYMBOL).unwrap()
+    );
     assert!(temp.path().join(format!("{new_sha}.fmeta.zst")).is_file());
     assert!(matches!(
-        client.snapshot().contract(handle),
-        Err(FutureMetaError::InvalidHandle)
+        client.snapshot().get_on(handle, td(TD_STR)),
+        Err(FutureMetaError::InvalidHandle { .. })
     ));
-    assert!(previous.contract(handle).is_ok());
+    assert!(previous.get_on(handle, td(TD_STR)).is_ok());
     assert_eq!(
         client
             .snapshot()
-            .fee_on_by_symbol(SYMBOL, td(TD_STR))
+            .get_on(SYMBOL, td(TD_STR))
             .unwrap()
             .open_fee,
         FeeSpec::cny_per_lot(2.0).unwrap()
@@ -497,7 +501,7 @@ fn mirror_failover_and_immediate_abort_after_verified_sha() {
         .with_manifest_url(format!("{base}/manifest-failover"))
         .with_cache_dir(tmp1.path());
     let meta = load(cfg1).unwrap();
-    assert_eq!(meta.contracts().len(), 1);
+    assert_eq!(meta.diagnostics().contract_count, 1);
     assert_eq!(m1_hits.load(Ordering::SeqCst), 1);
     assert_eq!(m2_hits.load(Ordering::SeqCst), 1);
 
@@ -734,7 +738,7 @@ fn manifest_validation_error_mapping_and_utc_instant_equivalence() {
     }
 
     assert!(!client.refresh().unwrap());
-    assert!(client.snapshot().contract(handle).is_ok());
+    assert!(client.snapshot().get_on(handle, td(TD_STR)).is_ok());
     server.finish();
 }
 
@@ -915,7 +919,7 @@ fn cache_hit_and_corrupt_cache_repair_and_blocked_target_recovery() {
     fs::write(tmp1.path().join(format!("{old_sha}.fmeta.zst")), &old).unwrap();
     let m1 = load(s1.config(tmp1.path())).unwrap();
     assert_eq!(
-        m1.fee_on_by_symbol(SYMBOL, td(TD_STR)).unwrap().open_fee,
+        m1.get_on(SYMBOL, td(TD_STR)).unwrap().open_fee,
         FeeSpec::cny_per_lot(1.0).unwrap()
     );
     s1.finish();
@@ -960,7 +964,7 @@ fn cache_hit_and_corrupt_cache_repair_and_blocked_target_recovery() {
     let new_path = tmp2.path().join(format!("{new_sha}.fmeta.zst"));
     fs::create_dir(&new_path).unwrap();
     assert!(matches!(client.refresh(), Err(FutureMetaError::Io(_))));
-    assert!(client.snapshot().contract(handle).is_ok());
+    assert!(client.snapshot().get_on(handle, td(TD_STR)).is_ok());
     assert_eq!(fs::read(&old_path).unwrap(), old);
 
     fs::remove_dir(&new_path).unwrap();
@@ -1242,7 +1246,7 @@ fn concurrent_arc_client_readers_and_multiprocess_cache_race() {
             let mut saw_v2 = false;
             while !d.load(Ordering::SeqCst) {
                 let s = c.snapshot();
-                let fee = s.fee_on_by_symbol(SYMBOL, td(TD_STR)).unwrap();
+                let fee = s.get_on(SYMBOL, td(TD_STR)).unwrap();
                 if fee.open_fee == FeeSpec::cny_per_lot(1.0).unwrap() {
                     assert!(!saw_v2, "snapshot regressed from v2 back to v1");
                 } else if fee.open_fee == FeeSpec::cny_per_lot(3.0).unwrap() {
@@ -1272,13 +1276,13 @@ fn concurrent_arc_client_readers_and_multiprocess_cache_race() {
         2.0
     );
     assert!(matches!(
-        client.snapshot().contract(h1),
-        Err(FutureMetaError::InvalidHandle)
+        client.snapshot().get_on(h1, td(TD_STR)),
+        Err(FutureMetaError::InvalidHandle { .. })
     ));
     assert_eq!(
         client
             .snapshot()
-            .fee_on_by_symbol(SYMBOL, td("2026-06-05"))
+            .get_on(SYMBOL, td("2026-06-05"))
             .unwrap()
             .open_fee,
         FeeSpec::cny_per_lot(4.0).unwrap()
@@ -1348,9 +1352,7 @@ fn multiprocess_cache_child() {
     )
     .unwrap();
     assert_eq!(
-        meta.fee_on_by_symbol(SYMBOL, td("2026-06-05"))
-            .unwrap()
-            .open_fee,
+        meta.get_on(SYMBOL, td("2026-06-05")).unwrap().open_fee,
         FeeSpec::cny_per_lot(4.0).unwrap()
     );
 }
@@ -1428,7 +1430,7 @@ fn follows_local_302_redirects_and_respects_proxy_env() {
             .with_cache_dir(tmp.path()),
     )
     .unwrap();
-    assert_eq!(meta.contracts().len(), 1);
+    assert_eq!(meta.diagnostics().contract_count, 1);
     redir_thread.join().unwrap();
 
     // 2. Proxy routing + NO_PROXY bypass in isolated child processes
@@ -1582,5 +1584,71 @@ fn proxy_child_entrypoint() {
             .with_cache_dir(cache),
     )
     .unwrap();
-    assert_eq!(meta.contracts().len(), 1);
+    assert_eq!(meta.diagnostics().contract_count, 1);
+}
+
+#[test]
+fn update_state_conditional_cache_does_not_replace_snapshot() {
+    let bytes = archive_bytes(1.0, TD_STR, GENERATED_AT_V1);
+    let state=serde_json::to_vec(&json!({"schema":2,"archive_sha256":sha256_hex(&bytes),"checked_through":{"CFFEX":TD_STR,"CZCE":TD_STR,"DCE":TD_STR,"GFEX":TD_STR,"INE":TD_STR,"SHFE":TD_STR},"exceptions":{"assumed_expiry":{},"without_observations":[]}})).unwrap();
+    let server = KeepAliveServer::start(|base| {
+        vec![
+            reply("/manifest", 200, default_manifest(base, &bytes), None, None),
+            reply("/archive", 200, bytes.clone(), None, None),
+            reply("/update-state.json", 200, state, Some("\"s1\""), None),
+            reply(
+                "/update-state.json",
+                304,
+                vec![],
+                Some("\"s2\""),
+                Some("\"s1\""),
+            ),
+            reply("/update-state.json", 304, vec![], None, Some("\"s2\"")),
+            reply(
+                "/update-state.json",
+                200,
+                b"{}".to_vec(),
+                None,
+                Some("\"s2\""),
+            ),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let config = server
+        .config(dir.path())
+        .with_update_state_url(server.url.replace("/manifest", "/update-state.json"));
+    assert!(config.update_state_url().is_some());
+    assert_eq!(
+        config.effective_update_state_url().as_deref(),
+        config.update_state_url()
+    );
+    let default_cfg = DownloadConfig::default();
+    assert!(default_cfg.update_state_url().is_none());
+    assert!(
+        default_cfg
+            .effective_update_state_url()
+            .as_deref()
+            .is_some_and(|u| u.ends_with("/update-state.json"))
+    );
+    let query_cfg = DownloadConfig::default()
+        .with_manifest_url("https://example.invalid/data/manifest.json/?v=1#top");
+    assert_eq!(
+        query_cfg.effective_update_state_url().as_deref(),
+        Some("https://example.invalid/data/update-state.json")
+    );
+    let custom_cfg = DownloadConfig::default().with_manifest_url("https://example.invalid/custom");
+    assert_eq!(custom_cfg.effective_update_state_url(), None);
+    let client = Client::load(config).unwrap();
+    let before = client.snapshot().diagnostics();
+    for _ in 0..3 {
+        let state = client.fetch_update_state().unwrap();
+        assert_eq!(state.matches_snapshot(&client.snapshot()), Some(true));
+        assert_eq!(client.snapshot().diagnostics(), before);
+    }
+    assert_eq!(
+        client.fetch_update_state().unwrap_err().code(),
+        future_meta::ErrorCode::InvalidUpdateState
+    );
+    assert_eq!(client.snapshot().diagnostics(), before);
+    server.finish();
 }

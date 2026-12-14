@@ -21,7 +21,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "future-meta-daemon")]
+#[command(name = "future-meta-tools")]
 #[command(about = "Maintain and export future-meta fee history")]
 pub struct Cli {
     #[command(subcommand)]
@@ -263,7 +263,7 @@ mod tests {
             "repair-review-history",
             "migrate-contract-specs",
         ] {
-            let error = Cli::try_parse_from(["future-meta-daemon", command]).unwrap_err();
+            let error = Cli::try_parse_from(["future-meta-tools", command]).unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
         }
     }
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn core_archive_commands_parse_cleanly() {
         let inspect = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "inspect-archive",
             "--archive",
             "/tmp/latest.fmeta.zst",
@@ -282,7 +282,7 @@ mod tests {
         assert!(matches!(inspect.command, Command::InspectArchive { .. }));
 
         let update = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "update-archive",
             "--archive",
             "/tmp/latest.fmeta.zst",
@@ -295,7 +295,7 @@ mod tests {
         assert!(matches!(update.command, Command::UpdateArchive { .. }));
 
         let extend = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "extend-archive",
             "--archive",
             "/tmp/latest.fmeta.zst",
@@ -324,7 +324,7 @@ mod tests {
             "inspect",
             "audit-coverage",
         ] {
-            let error = Cli::try_parse_from(["future-meta-daemon", command]).unwrap_err();
+            let error = Cli::try_parse_from(["future-meta-tools", command]).unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
         }
     }
@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn official_increment_cli_keeps_seed_delta_and_new_output_separate() {
         let cli = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "update-collected",
             "--db",
             "/tmp/seed.sqlite",
@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn coverage_cli_requires_boundary_output_and_strict_flag() {
         let cli = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "audit-coverage",
             "--db",
             "data/future-meta.sqlite",
@@ -393,7 +393,7 @@ mod tests {
     #[test]
     fn sqlite_maintenance_clis_parse_expected_flags() {
         let rebuild = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "rebuild-collected",
             "--metadata-dir",
             "/tmp/meta",
@@ -408,7 +408,7 @@ mod tests {
         assert!(matches!(rebuild.command, Command::RebuildCollected { .. }));
 
         let export = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "export",
             "--db",
             "/tmp/rebuilt.sqlite",
@@ -419,7 +419,7 @@ mod tests {
         assert!(matches!(export.command, Command::Export { .. }));
 
         let inspect = Cli::try_parse_from([
-            "future-meta-daemon",
+            "future-meta-tools",
             "inspect",
             "--db",
             "/tmp/rebuilt.sqlite",

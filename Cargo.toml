@@ -1,7 +1,7 @@
 [workspace]
 members = [
     "crates/future-meta",
-    "crates/future-meta-daemon",
+    "crates/future-meta-tools",
     "crates/future-meta-py",
 ]
 resolver = "2"

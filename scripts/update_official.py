@@ -33,7 +33,7 @@ def daemon(*args):
         "run",
         "-q",
         "-p",
-        "future-meta-daemon",
+        "future-meta-tools",
         "--",
         *[str(a) for a in args],
     ]

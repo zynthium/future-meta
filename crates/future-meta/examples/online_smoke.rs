@@ -20,21 +20,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let meta = load(config)?;
     let handle = meta.resolve_on(&symbol, trading_date)?;
-    let contract = meta.contract(handle)?;
-    let fee = meta.fee_on(handle, trading_date)?;
-    let spec = meta.spec_on(handle, trading_date)?;
+    let fee = meta.get_on(handle, trading_date)?;
 
     println!(
         "contracts={} symbol={} date={} contract_id={} lot_size={} tick_size={} open_fee={:?} close_today_fee={:?} buy_margin={:?} last_fee_change_date={}",
-        meta.contracts().len(),
-        contract.symbol,
+        meta.diagnostics().contract_count,
+        fee.symbol,
         trading_date,
-        contract.id,
-        spec.lot_size,
-        spec.tick_size,
+        fee.contract_id,
+        fee.lot_size,
+        fee.tick_size,
         fee.open_fee,
         fee.close_today_fee,
-        fee.buy_margin_rate,
+        fee.buy_margin_percent,
         meta.last_fee_change_date(),
     );
 

@@ -1,4 +1,4 @@
-//! Indexed read-only query engine, batch coefficient compiler, and owned `FeeCursors` state machine.
+//! Indexed read-only query engine, batch coefficient compiler, and owned `Cursors` state machine.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -47,13 +47,328 @@ impl ContractHandle {
     }
 }
 
+mod private {
+    use super::{ContractHandle, FutureMetaError, ProductSymbol};
+
+    pub trait Sealed {
+        fn handle(&self) -> Option<ContractHandle> {
+            None
+        }
+        fn symbol(&self) -> &str {
+            unreachable!("handle target")
+        }
+    }
+
+    pub trait ProductSealed {
+        fn product(self) -> Result<ProductSymbol, FutureMetaError>;
+    }
+}
+
+/// A snapshot handle or concrete contract symbol accepted by contract queries.
+/// Implemented only for handles, borrowed handles, and borrowed string or symbol values.
+pub trait ContractTarget: private::Sealed + Copy {}
+
+/// A product symbol or borrowed string accepted by product queries.
+pub trait ProductTarget: private::Sealed + private::ProductSealed {}
+
+impl private::Sealed for &ProductSymbol {}
+
+impl private::Sealed for ContractHandle {
+    fn handle(&self) -> Option<ContractHandle> {
+        Some(*self)
+    }
+}
+impl ContractTarget for ContractHandle {}
+impl private::Sealed for &ContractHandle {
+    fn handle(&self) -> Option<ContractHandle> {
+        Some(**self)
+    }
+}
+impl ContractTarget for &ContractHandle {}
+impl private::Sealed for &str {
+    fn symbol(&self) -> &str {
+        self
+    }
+}
+impl ContractTarget for &str {}
+impl private::Sealed for &String {
+    fn symbol(&self) -> &str {
+        self.as_ref()
+    }
+}
+impl ContractTarget for &String {}
+impl private::Sealed for &ContractSymbol {
+    fn symbol(&self) -> &str {
+        self.as_ref()
+    }
+}
+impl ContractTarget for &ContractSymbol {}
+impl private::ProductSealed for &str {
+    fn product(self) -> Result<ProductSymbol, FutureMetaError> {
+        Ok(ProductSymbol::parse(self)?)
+    }
+}
+impl ProductTarget for &str {}
+impl private::ProductSealed for &String {
+    fn product(self) -> Result<ProductSymbol, FutureMetaError> {
+        Ok(ProductSymbol::parse(self)?)
+    }
+}
+impl ProductTarget for &String {}
+impl private::ProductSealed for &ProductSymbol {
+    fn product(self) -> Result<ProductSymbol, FutureMetaError> {
+        Ok(self.clone())
+    }
+}
+impl ProductTarget for &ProductSymbol {}
+impl private::Sealed for ProductSymbol {}
+impl private::ProductSealed for ProductSymbol {
+    fn product(self) -> Result<ProductSymbol, FutureMetaError> {
+        Ok(self)
+    }
+}
+impl ProductTarget for ProductSymbol {}
+
+/// Owned contract state at a joint fee and specification interval.
+///
+/// Derived `PartialEq` includes `handle` (which carries a snapshot-scoped token),
+/// so states from two different snapshots compare unequal even for the same contract
+/// and date; compare business fields or [`PreparedContract`] across snapshots.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContractState {
+    /// Contract id.
+    pub contract_id: ContractId,
+    /// Handle.
+    pub handle: ContractHandle,
+    /// Symbol.
+    pub symbol: ContractSymbol,
+    /// Trading status.
+    pub trading_status: TradingStatus,
+    /// Listing date.
+    pub listing_date: Option<TradingDate>,
+    /// Expiry date.
+    pub expiry_date: Option<TradingDate>,
+    /// Lot size.
+    pub lot_size: f64,
+    /// Tick size.
+    pub tick_size: f64,
+    /// Buy margin percent.
+    pub buy_margin_percent: f64,
+    /// Sell margin percent.
+    pub sell_margin_percent: f64,
+    /// Open fee.
+    pub open_fee: FeeSpec,
+    /// Close yesterday fee.
+    pub close_yesterday_fee: FeeSpec,
+    /// Close today fee.
+    pub close_today_fee: FeeSpec,
+    /// Intraday open fee.
+    pub intraday_open_fee: Option<FeeSpec>,
+    /// Trading date from.
+    pub trading_date_from: TradingDate,
+    /// Trading date to.
+    pub trading_date_to: Option<TradingDate>,
+    /// Effective from.
+    pub effective_from: Timestamp,
+    /// Effective to.
+    pub effective_to: Option<Timestamp>,
+}
+
+/// Normalize IEEE 754 `-0.0` to `+0.0` so `FeeSpec::Zero` (and zero-lot calculations)
+/// always return positive zero regardless of operand signs.
+#[inline]
+fn pos_zero(x: f64) -> f64 {
+    x + 0.0
+}
+
+impl ContractState {
+    /// Owning exchange.
+    #[must_use]
+    pub fn exchange(&self) -> Exchange {
+        self.symbol.exchange()
+    }
+    /// Product shared by ordinary and monthly-average contracts.
+    #[must_use]
+    pub fn product(&self) -> ProductSymbol {
+        self.symbol.product()
+    }
+    /// Value of one tick per lot.
+    #[must_use]
+    pub const fn tick_value(&self) -> f64 {
+        self.lot_size * self.tick_size
+    }
+    /// Buy margin decimal ratio.
+    #[must_use]
+    pub const fn buy_margin_ratio(&self) -> f64 {
+        self.buy_margin_percent / 100.0
+    }
+    /// Sell margin decimal ratio.
+    #[must_use]
+    pub const fn sell_margin_ratio(&self) -> f64 {
+        self.sell_margin_percent / 100.0
+    }
+    /// Buy margin amount.
+    #[must_use]
+    pub fn buy_margin_amount(&self, price: f64, lots: f64) -> f64 {
+        lots * price * self.lot_size * self.buy_margin_ratio()
+    }
+    /// Sell margin amount.
+    #[must_use]
+    pub fn sell_margin_amount(&self, price: f64, lots: f64) -> f64 {
+        lots * price * self.lot_size * self.sell_margin_ratio()
+    }
+    fn amount(
+        &self,
+        leg: FeeLeg,
+        spec: &FeeSpec,
+        price: f64,
+        lots: f64,
+    ) -> Result<f64, FutureMetaError> {
+        let (fixed, rate) =
+            compile_leg_values(self.contract_id, &self.symbol, self.lot_size, leg, spec)?;
+        Ok(pos_zero(lots * (fixed + rate * price)))
+    }
+    /// Compute the open fee.
+    /// # Errors
+    /// Returns `UnsupportedFeeRule` for an unknown fee.
+    pub fn open_amount(&self, price: f64, lots: f64) -> Result<f64, FutureMetaError> {
+        self.amount(FeeLeg::Open, &self.open_fee, price, lots)
+    }
+    /// Compute the close yesterday fee.
+    /// # Errors
+    /// Returns `UnsupportedFeeRule` for an unknown fee.
+    pub fn close_yesterday_amount(&self, price: f64, lots: f64) -> Result<f64, FutureMetaError> {
+        self.amount(
+            FeeLeg::CloseYesterday,
+            &self.close_yesterday_fee,
+            price,
+            lots,
+        )
+    }
+    /// Compute the close today fee.
+    /// # Errors
+    /// Returns `UnsupportedFeeRule` for an unknown fee.
+    pub fn close_today_amount(&self, price: f64, lots: f64) -> Result<f64, FutureMetaError> {
+        self.amount(FeeLeg::CloseToday, &self.close_today_fee, price, lots)
+    }
+    /// Separately published intraday fee.
+    /// # Errors
+    /// Returns `UnsupportedFeeRule` for an unknown fee.
+    pub fn intraday_open_amount(
+        &self,
+        price: f64,
+        lots: f64,
+    ) -> Result<Option<f64>, FutureMetaError> {
+        self.intraday_open_fee
+            .as_ref()
+            .map(|spec| self.amount(FeeLeg::IntradayOpen, spec, price, lots))
+            .transpose()
+    }
+    /// Intraday fee with ordinary opening fee as fallback.
+    /// # Errors
+    /// Returns `UnsupportedFeeRule` for an unknown applicable fee.
+    pub fn effective_intraday_open_amount(
+        &self,
+        price: f64,
+        lots: f64,
+    ) -> Result<f64, FutureMetaError> {
+        match self.intraday_open_amount(price, lots)? {
+            Some(v) => Ok(v),
+            None => self.open_amount(price, lots),
+        }
+    }
+    /// Compile all fee legs for repeated arithmetic.
+    /// # Errors
+    /// Returns `UnsupportedFeeRule` for any unknown fee leg.
+    pub fn prepare(&self) -> Result<PreparedContract, FutureMetaError> {
+        let (o, or) = compile_leg_values(
+            self.contract_id,
+            &self.symbol,
+            self.lot_size,
+            FeeLeg::Open,
+            &self.open_fee,
+        )?;
+        let (cy, cyr) = compile_leg_values(
+            self.contract_id,
+            &self.symbol,
+            self.lot_size,
+            FeeLeg::CloseYesterday,
+            &self.close_yesterday_fee,
+        )?;
+        let (ct, ctr) = compile_leg_values(
+            self.contract_id,
+            &self.symbol,
+            self.lot_size,
+            FeeLeg::CloseToday,
+            &self.close_today_fee,
+        )?;
+        let intraday_open = self
+            .intraday_open_fee
+            .as_ref()
+            .map(|s| {
+                compile_leg_values(
+                    self.contract_id,
+                    &self.symbol,
+                    self.lot_size,
+                    FeeLeg::IntradayOpen,
+                    s,
+                )
+            })
+            .transpose()?;
+        Ok(PreparedContract {
+            contract_id: self.contract_id,
+            lot_size: self.lot_size,
+            tick_size: self.tick_size,
+            buy_margin_ratio: self.buy_margin_ratio(),
+            sell_margin_ratio: self.sell_margin_ratio(),
+            trading_status: self.trading_status,
+            open_fixed_per_lot: o,
+            open_price_rate: or,
+            close_yesterday_fixed_per_lot: cy,
+            close_yesterday_price_rate: cyr,
+            close_today_fixed_per_lot: ct,
+            close_today_price_rate: ctr,
+            intraday_open,
+        })
+    }
+}
+fn contract_state(
+    handle: ContractHandle,
+    contract: &Contract,
+    fee: &ContractFee,
+    spec: &ContractSpec,
+) -> ContractState {
+    ContractState {
+        contract_id: contract.id,
+        handle,
+        symbol: contract.symbol.clone(),
+        trading_status: fee.trading_status,
+        listing_date: contract.listing_date,
+        expiry_date: contract.expiry_date,
+        lot_size: spec.lot_size,
+        tick_size: spec.tick_size,
+        buy_margin_percent: fee.buy_margin_percent.expect("validated margin"),
+        sell_margin_percent: fee.sell_margin_percent.expect("validated margin"),
+        open_fee: fee.open_fee.clone(),
+        close_yesterday_fee: fee.close_yesterday_fee.clone(),
+        close_today_fee: fee.close_today_fee.clone(),
+        intraday_open_fee: fee.intraday_open_fee.clone(),
+        trading_date_from: fee.trading_date.max(spec.trading_date),
+        trading_date_to: min_opt_date(fee.trading_date_to, spec.trading_date_to),
+        effective_from: fee.effective_from.max(spec.effective_from),
+        effective_to: min_opt_ts(fee.effective_to, spec.effective_to),
+    }
+}
+
 /// Owned, pre-compiled numeric fee, margin, and specification snapshot ready for tick-level arithmetic.
 #[derive(Copy, Clone, PartialEq, Debug)]
-pub struct PreparedFee {
+pub struct PreparedContract {
+    contract_id: ContractId,
     lot_size: f64,
     tick_size: f64,
-    buy_margin_ratio: Option<f64>,
-    sell_margin_ratio: Option<f64>,
+    buy_margin_ratio: f64,
+    sell_margin_ratio: f64,
     trading_status: TradingStatus,
     open_fixed_per_lot: f64,
     open_price_rate: f64,
@@ -64,7 +379,13 @@ pub struct PreparedFee {
     intraday_open: Option<(f64, f64)>,
 }
 
-impl PreparedFee {
+impl PreparedContract {
+    /// Permanent contract identity.
+    #[must_use]
+    pub const fn contract_id(&self) -> ContractId {
+        self.contract_id
+    }
+
     /// Contract lot multiplier in effect for this fee snapshot.
     #[must_use]
     #[inline]
@@ -94,56 +415,56 @@ impl PreparedFee {
     }
 
     /// Buy margin as a decimal ratio in `0.0..=1.0` (for example, `0.08` for 8%).
-    /// Unlike [`ContractFee::buy_margin_rate`], this is not a percentage in `0.0..=100.0`.
+    /// Unlike [`ContractState::buy_margin_percent`], this is not a percentage in `0.0..=100.0`.
     #[must_use]
     #[inline]
-    pub const fn buy_margin_ratio(&self) -> Option<f64> {
+    pub const fn buy_margin_ratio(&self) -> f64 {
         self.buy_margin_ratio
     }
 
     /// Sell margin as a decimal ratio in `0.0..=1.0` (for example, `0.08` for 8%).
-    /// Unlike [`ContractFee::sell_margin_rate`], this is not a percentage in `0.0..=100.0`.
+    /// Unlike [`ContractState::sell_margin_percent`], this is not a percentage in `0.0..=100.0`.
     #[must_use]
     #[inline]
-    pub const fn sell_margin_ratio(&self) -> Option<f64> {
+    pub const fn sell_margin_ratio(&self) -> f64 {
         self.sell_margin_ratio
     }
 
-    /// Buy margin amount, or `None` when the official margin is unknown.
+    /// Estimated buy margin amount for `lots` contracts at `price`.
     #[must_use]
     #[inline]
-    pub fn buy_margin_amount(&self, price: f64, lots: f64) -> Option<f64> {
-        self.buy_margin_ratio
-            .map(|ratio| lots * price * self.lot_size * ratio)
+    pub fn buy_margin_amount(&self, price: f64, lots: f64) -> f64 {
+        lots * price * self.lot_size * self.buy_margin_ratio
     }
 
-    /// Sell margin amount, or `None` when the official margin is unknown.
+    /// Estimated sell margin amount for `lots` contracts at `price`.
     #[must_use]
     #[inline]
-    pub fn sell_margin_amount(&self, price: f64, lots: f64) -> Option<f64> {
-        self.sell_margin_ratio
-            .map(|ratio| lots * price * self.lot_size * ratio)
+    pub fn sell_margin_amount(&self, price: f64, lots: f64) -> f64 {
+        lots * price * self.lot_size * self.sell_margin_ratio
     }
 
     /// Transaction fee amount for opening `lots` contracts at `price`.
     #[must_use]
     #[inline]
     pub fn open_amount(&self, price: f64, lots: f64) -> f64 {
-        lots * (self.open_fixed_per_lot + self.open_price_rate * price)
+        pos_zero(lots * (self.open_fixed_per_lot + self.open_price_rate * price))
     }
 
     /// Transaction fee amount for closing `lots` historical/yesterday contracts at `price`.
     #[must_use]
     #[inline]
     pub fn close_yesterday_amount(&self, price: f64, lots: f64) -> f64 {
-        lots * (self.close_yesterday_fixed_per_lot + self.close_yesterday_price_rate * price)
+        pos_zero(
+            lots * (self.close_yesterday_fixed_per_lot + self.close_yesterday_price_rate * price),
+        )
     }
 
     /// Transaction fee amount for closing `lots` intraday/today contracts at `price`.
     #[must_use]
     #[inline]
     pub fn close_today_amount(&self, price: f64, lots: f64) -> f64 {
-        lots * (self.close_today_fixed_per_lot + self.close_today_price_rate * price)
+        pos_zero(lots * (self.close_today_fixed_per_lot + self.close_today_price_rate * price))
     }
 
     /// Separately published intraday open fee (`Some(0.0)` for known zero).
@@ -152,8 +473,9 @@ impl PreparedFee {
     #[must_use]
     #[inline]
     pub fn intraday_open_amount(&self, price: f64, lots: f64) -> Option<f64> {
-        self.intraday_open
-            .map(|(fixed_per_lot, price_rate)| lots * (fixed_per_lot + price_rate * price))
+        self.intraday_open.map(|(fixed_per_lot, price_rate)| {
+            pos_zero(lots * (fixed_per_lot + price_rate * price))
+        })
     }
     /// Intraday open fee, falling back to the ordinary open fee when not separately published.
     /// A separately published intraday fee replaces, rather than adds to, the ordinary fee.
@@ -180,7 +502,6 @@ struct VersionKey {
     trading_date: TradingDate,
     trading_date_to: Option<TradingDate>,
     has_end: bool,
-    is_not_trading: bool,
 }
 
 impl VersionKey {
@@ -191,7 +512,6 @@ impl VersionKey {
             trading_date: s.trading_date,
             trading_date_to: s.trading_date_to,
             has_end: s.effective_to.is_some(),
-            is_not_trading: false,
         }
     }
 
@@ -202,7 +522,6 @@ impl VersionKey {
             trading_date: f.trading_date,
             trading_date_to: f.trading_date_to,
             has_end: f.effective_to.is_some(),
-            is_not_trading: f.trading_status == TradingStatus::NotTrading,
         }
     }
 }
@@ -327,6 +646,7 @@ enum SymbolHandles {
 #[derive(Debug)]
 struct Storage {
     archive: FeeArchive,
+    archive_sha256: Option<[u8; 32]>,
     handles_by_symbol: HashMap<String, SymbolHandles>,
     handles_by_product: [HashMap<String, Vec<ContractHandle>>; 6],
     spec_keys: Vec<VersionKey>,
@@ -350,7 +670,7 @@ impl FutureMeta {
     /// Returns [`FutureMetaError::InvalidArchive`] when `archive` violates any Schema 5 invariant.
     pub fn from_archive(archive: FeeArchive) -> Result<Self, FutureMetaError> {
         archive.validate()?;
-        Ok(Self::from_validated_archive(archive))
+        Ok(Self::from_validated_archive(archive, None))
     }
 
     /// Decode Wire v5 bytes, validate once, and build its query indexes.
@@ -361,7 +681,10 @@ impl FutureMeta {
     /// [`FutureMetaError::CorruptArchive`], or [`FutureMetaError::InvalidArchive`].
     pub fn from_encoded_bytes(bytes: &[u8]) -> Result<Self, FutureMetaError> {
         let archive = FeeArchive::decode(bytes)?;
-        Ok(Self::from_validated_archive(archive))
+        Ok(Self::from_validated_archive(
+            archive,
+            Some(crate::wire::sha256_bytes(bytes)),
+        ))
     }
 
     /// Stream-decode a compressed Wire v5 file under the 64 MiB decompression guard, validate once,
@@ -381,12 +704,11 @@ impl FutureMeta {
     /// # Errors
     /// Returns the same framing, schema, and validation errors as [`FeeArchive::decode_reader`].
     pub fn from_reader<R: std::io::Read>(reader: R) -> Result<Self, FutureMetaError> {
-        Ok(Self::from_validated_archive(FeeArchive::decode_reader(
-            reader,
-        )?))
+        let (archive, sha) = crate::wire::decode_reader_with_sha256(reader)?;
+        Ok(Self::from_validated_archive(archive, Some(sha)))
     }
 
-    fn from_validated_archive(archive: FeeArchive) -> Self {
+    fn from_validated_archive(archive: FeeArchive, archive_sha256: Option<[u8; 32]>) -> Self {
         let token = alloc_handle_token();
         let contract_count = archive.contracts.len();
 
@@ -449,6 +771,7 @@ impl FutureMeta {
         Self {
             storage: Arc::new(Storage {
                 archive,
+                archive_sha256,
                 handles_by_symbol,
                 handles_by_product,
                 spec_keys,
@@ -473,12 +796,27 @@ impl FutureMeta {
             Some(SymbolHandles::Single(handle)) => Ok(*handle),
             Some(SymbolHandles::Multi(list)) => Err(FutureMetaError::AmbiguousContract {
                 symbol: self.storage.archive.contracts[list[0].index].symbol.clone(),
+                candidates: list
+                    .iter()
+                    .map(|h| {
+                        let c = &self.storage.archive.contracts[h.index];
+                        crate::error::ContractCandidate {
+                            contract_id: c.id,
+                            listing_date: lifecycle_dates(c).0,
+                            expiry_date: lifecycle_dates(c).1,
+                        }
+                    })
+                    .collect(),
             }),
             None => {
                 let parsed = ContractSymbol::parse(raw)?;
                 Err(FutureMetaError::UnknownContract(parsed))
             }
         }
+    }
+
+    fn handle_for_id(&self, id: ContractId) -> ContractHandle {
+        self.resolve_id(id).expect("validated contract identity")
     }
 
     /// Resolve a permanent contract ID within this snapshot.
@@ -544,15 +882,13 @@ impl FutureMeta {
     /// # Errors
     ///
     /// Returns [`FutureMetaError::InvalidHandle`] if `handle` does not belong to this snapshot.
-    pub fn contract(&self, handle: ContractHandle) -> Result<&Contract, FutureMetaError> {
+    fn contract(&self, target: impl ContractTarget) -> Result<&Contract, FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => handle,
+            None => self.resolve(target.symbol())?,
+        };
         self.validate_handle(handle)?;
         Ok(&self.storage.archive.contracts[handle.index])
-    }
-
-    /// Slice of all contracts in the archive in ascending [`ContractId`] order.
-    #[must_use]
-    pub fn contracts(&self) -> &[Contract] {
-        &self.storage.archive.contracts
     }
 
     /// Earliest fee trading date retained in the archive.
@@ -567,7 +903,7 @@ impl FutureMeta {
         self.storage.archive.last_fee_change_date
     }
 
-    /// Global lower timestamp boundary for instant queries and `FeeCursors`.
+    /// Global lower timestamp boundary for instant queries and `Cursors`.
     #[must_use]
     pub fn history_start_instant(&self) -> Timestamp {
         self.storage.archive.history_start_instant
@@ -586,11 +922,15 @@ impl FutureMeta {
     /// Returns [`FutureMetaError::InvalidHandle`], [`FutureMetaError::BeforeHistory`], or
     /// [`FutureMetaError::NoVersionAt`].
     #[inline]
-    pub fn fee_on(
+    fn fee_on(
         &self,
-        handle: ContractHandle,
+        target: impl ContractTarget,
         date: TradingDate,
     ) -> Result<&ContractFee, FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => handle,
+            None => self.resolve_on(target.symbol(), date)?,
+        };
         let contract = self.contract(handle)?;
         self.check_date_lower_bound(date)?;
         let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
@@ -603,20 +943,6 @@ impl FutureMeta {
             })
     }
 
-    /// Resolve `symbol` active on `date` and look up its [`ContractFee`] rule.
-    ///
-    /// # Errors
-    ///
-    /// Returns symbol resolution, lower-bound, or coverage errors.
-    pub fn fee_on_by_symbol(
-        &self,
-        symbol: impl AsRef<str>,
-        date: TradingDate,
-    ) -> Result<&ContractFee, FutureMetaError> {
-        let handle = self.resolve_on(symbol, date)?;
-        self.fee_on(handle, date)
-    }
-
     /// Look up the [`ContractFee`] version active at instant `at` for `handle`.
     ///
     /// # Errors
@@ -624,11 +950,14 @@ impl FutureMeta {
     /// Returns [`FutureMetaError::InvalidHandle`], [`FutureMetaError::BeforeHistory`], or
     /// [`FutureMetaError::NoVersionAt`].
     #[inline]
-    pub fn fee_at(
+    fn fee_at(
         &self,
-        handle: ContractHandle,
+        target: impl ContractTarget,
         at: Timestamp,
     ) -> Result<&ContractFee, FutureMetaError> {
+        let Some(handle) = target.handle() else {
+            return self.fee_at_symbol(target.symbol(), at);
+        };
         let contract = self.contract(handle)?;
         self.check_instant_lower_bound(at)?;
         let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
@@ -647,7 +976,7 @@ impl FutureMeta {
     ///
     /// Checks symbol validity (`ParseSymbol` / `UnknownContract`), then `at >= history_start_instant`
     /// (`BeforeHistory`), then searches fee instant intervals across generations (`NoVersionAt`).
-    pub fn fee_at_by_symbol(
+    fn fee_at_symbol(
         &self,
         symbol: impl AsRef<str>,
         at: Timestamp,
@@ -693,11 +1022,19 @@ impl FutureMeta {
     /// Returns [`FutureMetaError::InvalidHandle`], [`FutureMetaError::BeforeHistory`], or
     /// [`FutureMetaError::NoVersionAt`].
     #[inline]
-    pub fn spec_at(
+    fn spec_at(
         &self,
-        handle: ContractHandle,
+        target: impl ContractTarget,
         at: Timestamp,
     ) -> Result<&ContractSpec, FutureMetaError> {
+        let Some(handle) = target.handle() else {
+            let fee = self.fee_at_symbol(target.symbol(), at)?;
+            return self.spec_at(
+                self.resolve_id(fee.contract_id)
+                    .expect("validated contract"),
+                at,
+            );
+        };
         let contract = self.contract(handle)?;
         self.check_instant_lower_bound(at)?;
         let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
@@ -710,51 +1047,6 @@ impl FutureMeta {
             })
     }
 
-    /// Look up the [`ContractSpec`] active at exact instant `at` directly across generations of `symbol`.
-    ///
-    /// # Errors
-    ///
-    /// Checks symbol validity (`ParseSymbol` / `UnknownContract`), then `at >= history_start_instant`
-    /// (`BeforeHistory`), then searches spec instant intervals across generations (`NoVersionAt`).
-    pub fn spec_at_by_symbol(
-        &self,
-        symbol: impl AsRef<str>,
-        at: Timestamp,
-    ) -> Result<&ContractSpec, FutureMetaError> {
-        let raw = symbol.as_ref();
-        let Some(entry) = self.storage.handles_by_symbol.get(raw) else {
-            let parsed = ContractSymbol::parse(raw)?;
-            return Err(FutureMetaError::UnknownContract(parsed));
-        };
-        self.check_instant_lower_bound(at)?;
-        match entry {
-            SymbolHandles::Single(handle) => {
-                let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
-                if let Some(local) = find_at(&self.storage.spec_keys[start..end], at) {
-                    return Ok(&self.storage.archive.specs[start + local]);
-                }
-                Err(FutureMetaError::NoVersionAt {
-                    contract_id: None,
-                    symbol: self.storage.archive.contracts[handle.index].symbol.clone(),
-                    when: TemporalQuery::Instant(at),
-                })
-            }
-            SymbolHandles::Multi(list) => {
-                for &handle in list {
-                    let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
-                    if let Some(local) = find_at(&self.storage.spec_keys[start..end], at) {
-                        return Ok(&self.storage.archive.specs[start + local]);
-                    }
-                }
-                Err(FutureMetaError::NoVersionAt {
-                    contract_id: None,
-                    symbol: self.storage.archive.contracts[list[0].index].symbol.clone(),
-                    when: TemporalQuery::Instant(at),
-                })
-            }
-        }
-    }
-
     /// Look up the [`ContractSpec`] active on trading date `date` for `handle`.
     ///
     /// # Errors
@@ -762,11 +1054,15 @@ impl FutureMeta {
     /// Returns [`FutureMetaError::InvalidHandle`], [`FutureMetaError::BeforeHistory`], or
     /// [`FutureMetaError::NoVersionAt`].
     #[inline]
-    pub fn spec_on(
+    fn spec_on(
         &self,
-        handle: ContractHandle,
+        target: impl ContractTarget,
         date: TradingDate,
     ) -> Result<&ContractSpec, FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => handle,
+            None => self.resolve_on(target.symbol(), date)?,
+        };
         let contract = self.contract(handle)?;
         self.check_date_lower_bound(date)?;
         let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
@@ -779,90 +1075,16 @@ impl FutureMeta {
             })
     }
 
-    /// Resolve `symbol` active on `date` and look up its [`ContractSpec`].
-    ///
-    /// # Errors
-    ///
-    /// Returns symbol resolution, lower-bound, or coverage errors.
-    pub fn spec_on_by_symbol(
-        &self,
-        symbol: impl AsRef<str>,
-        date: TradingDate,
-    ) -> Result<&ContractSpec, FutureMetaError> {
-        let handle = self.resolve_on(symbol, date)?;
-        self.spec_on(handle, date)
-    }
-
-    /// Iterate `(&Contract, &ContractFee)` pairs for `product` on `date` in ascending
-    /// [`ContractId`] order, excluding contracts outside lifecycle or marked
-    /// [`TradingStatus::NotTrading`] (retaining `Unknown` and DCE `F` monthly-average contracts).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FutureMetaError::UnknownProduct`] if the product is absent from the archive or
-    /// [`FutureMetaError::BeforeHistory`] if `date < self.history_start()`.
-    pub fn fees_on<'a>(
-        &'a self,
-        product: &ProductSymbol,
-        date: TradingDate,
-    ) -> Result<impl Iterator<Item = (&'a Contract, &'a ContractFee)> + use<'a>, FutureMetaError>
-    {
-        let handles = self.storage.handles_by_product[exchange_idx(product.exchange())]
-            .get(product.code())
-            .ok_or_else(|| FutureMetaError::UnknownProduct(product.clone()))?;
-        self.check_date_lower_bound(date)?;
-        Ok(handles.iter().filter_map(move |&handle| {
-            let contract = &self.storage.archive.contracts[handle.index];
-            if !contract.is_active_on(date) {
-                return None;
-            }
-            let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
-            let local = find_on(&self.storage.fee_keys[start..end], date)?;
-            let key = &self.storage.fee_keys[start + local];
-            if key.is_not_trading {
-                None
-            } else {
-                Some((contract, &self.storage.archive.fees[start + local]))
-            }
-        }))
-    }
-
-    /// Iterate active, fee-covered handles for `product` in ascending contract ID order.
-    /// Excludes `NotTrading`, retaining unknown status and DCE monthly-average contracts.
-    ///
-    /// # Errors
-    /// Returns `UnknownProduct` before `BeforeHistory`.
-    pub fn handles_on<'a>(
-        &'a self,
-        product: &ProductSymbol,
-        date: TradingDate,
-    ) -> Result<impl Iterator<Item = ContractHandle> + use<'a>, FutureMetaError> {
-        let handles = self.storage.handles_by_product[exchange_idx(product.exchange())]
-            .get(product.code())
-            .ok_or_else(|| FutureMetaError::UnknownProduct(product.clone()))?;
-        self.check_date_lower_bound(date)?;
-        Ok(handles.iter().filter_map(move |&handle| {
-            let contract = &self.storage.archive.contracts[handle.index];
-            if !contract.is_active_on(date) {
-                return None;
-            }
-            let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
-            let local = find_on(&self.storage.fee_keys[start..end], date)?;
-            let key = &self.storage.fee_keys[start + local];
-            if key.is_not_trading {
-                None
-            } else {
-                Some(handle)
-            }
-        }))
-    }
-
     /// Borrow canonical ascending fee history; pending listings may have no fees yet.
     ///
     /// # Errors
     /// Returns [`FutureMetaError::InvalidHandle`] for a foreign handle.
     #[inline]
-    pub fn fee_history(&self, handle: ContractHandle) -> Result<&[ContractFee], FutureMetaError> {
+    fn fee_history(&self, target: impl ContractTarget) -> Result<&[ContractFee], FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => handle,
+            None => self.resolve(target.symbol())?,
+        };
         self.validate_handle(handle)?;
         let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
         Ok(&self.storage.archive.fees[start..end])
@@ -873,61 +1095,280 @@ impl FutureMeta {
     /// # Errors
     /// Returns [`FutureMetaError::InvalidHandle`] for a foreign handle.
     #[inline]
-    pub fn spec_history(&self, handle: ContractHandle) -> Result<&[ContractSpec], FutureMetaError> {
+    fn spec_history(
+        &self,
+        target: impl ContractTarget,
+    ) -> Result<&[ContractSpec], FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => handle,
+            None => self.resolve(target.symbol())?,
+        };
         self.validate_handle(handle)?;
         let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
         Ok(&self.storage.archive.specs[start..end])
     }
 
-    /// Pre-compile [`PreparedFee`] snapshots for `handles` on `date` in caller slot order.
-    ///
-    /// Validates all handles before checking `date >= history_start()`, preserves duplicates, and
-    /// returns the first [`FutureMetaError::NoVersionAt`] or
-    /// [`FutureMetaError::UnsupportedFeeRule`] encountered.
+    /// Remap a permanent contract identity into this snapshot, if it still exists.
+    #[must_use]
+    pub fn remap_handle(&self, old: ContractHandle) -> Option<ContractHandle> {
+        if old.token == self.token && self.validate_handle(old).is_ok() {
+            Some(old)
+        } else {
+            self.resolve_id(old.contract_id())
+        }
+    }
+
+    /// Remap handles in caller order, preserving missing identities as `None`.
+    #[must_use]
+    pub fn remap_handles(&self, olds: &[ContractHandle]) -> Vec<Option<ContractHandle>> {
+        olds.iter().map(|&old| self.remap_handle(old)).collect()
+    }
+
+    /// Return handles for all contracts in this snapshot in ascending [`ContractId`] order,
+    /// including contracts that are not yet listed, suspended, or expired on any given date.
+    #[must_use]
+    pub fn handles(&self) -> Vec<ContractHandle> {
+        self.storage
+            .archive
+            .contracts
+            .iter()
+            .enumerate()
+            .map(|(index, c)| ContractHandle {
+                token: self.token,
+                index,
+                contract_id: c.id,
+            })
+            .collect()
+    }
+
+    /// Query fee and specification on a trading date for the same contract generation.
     ///
     /// # Errors
-    ///
-    /// Returns handle, lower-bound, coverage, or unsupported-rule errors.
-    pub fn prepare_fees(
+    /// Returns target, lower-bound, or version coverage errors.
+    pub fn get_on(
         &self,
-        handles: impl IntoIterator<Item = ContractHandle>,
+        target: impl ContractTarget,
         date: TradingDate,
-    ) -> Result<Vec<PreparedFee>, FutureMetaError> {
-        let handles: Vec<ContractHandle> = handles.into_iter().collect();
-        for &handle in &handles {
-            self.validate_handle(handle)?;
-        }
+    ) -> Result<ContractState, FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => handle,
+            None => self.resolve_on(target.symbol(), date)?,
+        };
+        let contract = self.contract(handle)?;
         self.check_date_lower_bound(date)?;
-        let mut out = Vec::with_capacity(handles.len());
-        for handle in handles {
-            let contract = &self.storage.archive.contracts[handle.index];
-            let (f_start, f_end) = self.storage.fee_ranges_by_contract[handle.index];
-            let fee_local =
-                find_on(&self.storage.fee_keys[f_start..f_end], date).ok_or_else(|| {
-                    FutureMetaError::NoVersionAt {
-                        contract_id: Some(contract.id),
-                        symbol: contract.symbol.clone(),
-                        when: TemporalQuery::Date(date),
-                    }
-                })?;
-            let fee = &self.storage.archive.fees[f_start + fee_local];
+        Ok(contract_state(
+            handle,
+            contract,
+            self.fee_on(handle, date)?,
+            self.spec_on(handle, date)?,
+        ))
+    }
 
-            let (s_start, s_end) = self.storage.spec_ranges_by_contract[handle.index];
-            let spec_local =
-                find_on(&self.storage.spec_keys[s_start..s_end], date).ok_or_else(|| {
-                    FutureMetaError::NoVersionAt {
-                        contract_id: Some(contract.id),
-                        symbol: contract.symbol.clone(),
-                        when: TemporalQuery::Date(date),
-                    }
-                })?;
-            let spec = &self.storage.archive.specs[s_start + spec_local];
-            out.push(compile_prepared_fee(contract, spec, fee)?);
+    /// Query fee and specification at an instant for the generation covering the fee.
+    ///
+    /// # Errors
+    /// Returns target, lower-bound, or version coverage errors.
+    pub fn get_at(
+        &self,
+        target: impl ContractTarget,
+        at: Timestamp,
+    ) -> Result<ContractState, FutureMetaError> {
+        let handle = if let Some(handle) = target.handle() {
+            handle
+        } else {
+            let fee = self.fee_at_symbol(target.symbol(), at)?;
+            self.handle_for_id(fee.contract_id)
+        };
+        let contract = self.contract(handle)?;
+        self.check_instant_lower_bound(at)?;
+        Ok(contract_state(
+            handle,
+            contract,
+            self.fee_at(handle, at)?,
+            self.spec_at(handle, at)?,
+        ))
+    }
+
+    /// Describe this snapshot and its compressed source digest, when available.
+    #[must_use]
+    pub fn diagnostics(&self) -> crate::ops::SnapshotDiagnostics {
+        crate::ops::SnapshotDiagnostics {
+            schema_version: crate::SCHEMA_VERSION,
+            archive_sha256: self.storage.archive_sha256,
+            handle_token: self.token,
+            contract_count: self.storage.archive.contracts.len(),
+            generated_at: self.generated_at(),
+            history_start: self.history_start(),
+            history_start_instant: self.history_start_instant(),
+            last_fee_change_date: self.last_fee_change_date(),
+        }
+    }
+    /// Return every joint fee/specification interval for one identity.
+    /// # Errors
+    /// Returns target validation or ambiguity errors.
+    pub fn history(
+        &self,
+        target: impl ContractTarget,
+    ) -> Result<Vec<ContractState>, FutureMetaError> {
+        let handle = match target.handle() {
+            Some(h) => h,
+            None => self.resolve(target.symbol())?,
+        };
+        let contract = self.contract(handle)?;
+        let fees = self.fee_history(handle)?;
+        let specs = self.spec_history(handle)?;
+        let (mut f, mut s) = (0, 0);
+        let mut out = Vec::new();
+        while f < fees.len() && s < specs.len() {
+            let state = contract_state(handle, contract, &fees[f], &specs[s]);
+            if state
+                .trading_date_to
+                .is_none_or(|end| state.trading_date_from < end)
+                && state
+                    .effective_to
+                    .is_none_or(|end| state.effective_from < end)
+            {
+                out.push(state);
+            }
+            match (fees[f].effective_to, specs[s].effective_to) {
+                (Some(a), Some(b)) if a < b => f += 1,
+                (Some(a), Some(b)) if b < a => s += 1,
+                (Some(_), None) => f += 1,
+                (None, Some(_)) => s += 1,
+                (Some(_), Some(_)) => {
+                    f += 1;
+                    s += 1;
+                }
+                (None, None) => break,
+            }
         }
         Ok(out)
     }
+    fn state_for_index_on(&self, index: usize, date: TradingDate) -> Option<ContractState> {
+        let contract = &self.storage.archive.contracts[index];
+        if !contract.is_active_on(date) {
+            return None;
+        }
+        let (f_start, f_end) = self.storage.fee_ranges_by_contract[index];
+        let fee_local = find_on(&self.storage.fee_keys[f_start..f_end], date)?;
+        let fee = &self.storage.archive.fees[f_start + fee_local];
+        if fee.trading_status == TradingStatus::NotTrading {
+            return None;
+        }
+        let (s_start, s_end) = self.storage.spec_ranges_by_contract[index];
+        let spec_local = find_on(&self.storage.spec_keys[s_start..s_end], date)?;
+        let spec = &self.storage.archive.specs[s_start + spec_local];
+        let handle = ContractHandle {
+            token: self.token,
+            index,
+            contract_id: contract.id,
+        };
+        Some(contract_state(handle, contract, fee, spec))
+    }
 
-    /// Construct an owned [`FeeCursors`] state machine initialized at instant `start`.
+    fn state_for_index_at(&self, index: usize, at: Timestamp) -> Option<ContractState> {
+        let contract = &self.storage.archive.contracts[index];
+        let (f_start, f_end) = self.storage.fee_ranges_by_contract[index];
+        let fee_local = find_at(&self.storage.fee_keys[f_start..f_end], at)?;
+        let fee = &self.storage.archive.fees[f_start + fee_local];
+        if fee.trading_status == TradingStatus::NotTrading {
+            return None;
+        }
+        let (s_start, s_end) = self.storage.spec_ranges_by_contract[index];
+        let spec_local = find_at(&self.storage.spec_keys[s_start..s_end], at)?;
+        let spec = &self.storage.archive.specs[s_start + spec_local];
+        let handle = ContractHandle {
+            token: self.token,
+            index,
+            contract_id: contract.id,
+        };
+        Some(contract_state(handle, contract, fee, spec))
+    }
+
+    /// Return all tradable, fee-covered contracts on a trading date in identity order.
+    /// # Errors
+    /// Returns `BeforeHistory` before the archive boundary.
+    pub fn all_on(&self, date: TradingDate) -> Result<Vec<ContractState>, FutureMetaError> {
+        self.check_date_lower_bound(date)?;
+        Ok((0..self.storage.archive.contracts.len())
+            .filter_map(|index| self.state_for_index_on(index, date))
+            .collect())
+    }
+    /// Return all tradable, fee-covered contracts at an instant in identity order.
+    /// # Errors
+    /// Returns `BeforeHistory` before the archive boundary.
+    pub fn all_at(&self, at: Timestamp) -> Result<Vec<ContractState>, FutureMetaError> {
+        self.check_instant_lower_bound(at)?;
+        Ok((0..self.storage.archive.contracts.len())
+            .filter_map(|index| self.state_for_index_at(index, at))
+            .collect())
+    }
+    fn product_handles(
+        &self,
+        product: impl ProductTarget,
+    ) -> Result<&[ContractHandle], FutureMetaError> {
+        let product = product.product()?;
+        self.storage.handles_by_product[exchange_idx(product.exchange())]
+            .get(product.code())
+            .map(Vec::as_slice)
+            .ok_or(FutureMetaError::UnknownProduct(product))
+    }
+    /// Return tradable contracts for a product on a trading date.
+    /// # Errors
+    /// Returns `ParseSymbol`, `UnknownProduct`, then `BeforeHistory` in that order.
+    pub fn product_on(
+        &self,
+        product: impl ProductTarget,
+        date: TradingDate,
+    ) -> Result<Vec<ContractState>, FutureMetaError> {
+        let handles = self.product_handles(product)?;
+        self.check_date_lower_bound(date)?;
+        Ok(handles
+            .iter()
+            .filter_map(|h| self.state_for_index_on(h.index, date))
+            .collect())
+    }
+    /// Return tradable contracts for a product at an instant.
+    /// # Errors
+    /// Returns `ParseSymbol`, `UnknownProduct`, then `BeforeHistory` in that order.
+    pub fn product_at(
+        &self,
+        product: impl ProductTarget,
+        at: Timestamp,
+    ) -> Result<Vec<ContractState>, FutureMetaError> {
+        let handles = self.product_handles(product)?;
+        self.check_instant_lower_bound(at)?;
+        Ok(handles
+            .iter()
+            .filter_map(|h| self.state_for_index_at(h.index, at))
+            .collect())
+    }
+    pub(crate) fn coverage_contract(
+        &self,
+        target: impl ContractTarget,
+        date: TradingDate,
+    ) -> Result<&Contract, FutureMetaError> {
+        if let Some(h) = target.handle() {
+            return self.contract(h);
+        }
+        match self.storage.handles_by_symbol.get(target.symbol()) {
+            Some(SymbolHandles::Single(h)) => self.contract(*h),
+            Some(SymbolHandles::Multi(list)) => list
+                .iter()
+                .find(|h| self.storage.archive.contracts[h.index].is_active_on(date))
+                .map(|h| &self.storage.archive.contracts[h.index])
+                .ok_or_else(|| FutureMetaError::NoVersionAt {
+                    contract_id: None,
+                    symbol: self.storage.archive.contracts[list[0].index].symbol.clone(),
+                    when: TemporalQuery::Date(date),
+                }),
+            None => Err(FutureMetaError::UnknownContract(ContractSymbol::parse(
+                target.symbol(),
+            )?)),
+        }
+    }
+
+    /// Construct an owned [`Cursors`] state machine initialized at instant `start`.
     ///
     /// # Errors
     ///
@@ -935,13 +1376,13 @@ impl FutureMeta {
     /// `start >= self.history_start_instant()` ([`FutureMetaError::BeforeHistory`]). Slots lacking
     /// coverage or carrying unknown rules at `start` still construct cleanly and isolate errors
     /// per slot.
-    pub fn cursors(
-        &self,
-        handles: impl IntoIterator<Item = ContractHandle>,
-        start: Timestamp,
-    ) -> Result<FeeCursors, FutureMetaError> {
-        let handles: Vec<ContractHandle> = handles.into_iter().collect();
-        for &handle in &handles {
+    pub fn cursors<I, H>(&self, handles: I, start: Timestamp) -> Result<Cursors, FutureMetaError>
+    where
+        I: IntoIterator<Item = H>,
+        H: Into<Option<ContractHandle>>,
+    {
+        let handles: Vec<Option<ContractHandle>> = handles.into_iter().map(Into::into).collect();
+        for &handle in handles.iter().flatten() {
             self.validate_handle(handle)?;
         }
         self.check_instant_lower_bound(start)?;
@@ -951,7 +1392,9 @@ impl FutureMeta {
         let mut next_change: Option<Timestamp> = None;
 
         for &handle in &handles {
-            let (state, snc) = compute_slot_at(self, handle, start);
+            let (state, snc) = handle.map_or((CursorSlotState::Unmapped, None), |h| {
+                compute_slot_at(self, h, start)
+            });
             if let Some(t) = snc {
                 next_change = Some(next_change.map_or(t, |cur| cur.min(t)));
             }
@@ -959,8 +1402,9 @@ impl FutureMeta {
             slot_next_change.push(snc);
         }
 
-        Ok(FeeCursors {
+        Ok(Cursors {
             meta: self.clone(),
+            unmapped: vec![None; handles.len()],
             handles,
             slot_next_change,
             slots,
@@ -973,13 +1417,17 @@ impl FutureMeta {
     ///
     /// # Errors
     /// Validates every handle before checking the archive's lower trading-date boundary.
-    pub fn trading_day_cursors(
+    pub fn trading_day_cursors<I, H>(
         &self,
-        handles: impl IntoIterator<Item = ContractHandle>,
+        handles: I,
         start: TradingDate,
-    ) -> Result<TradingDayCursors, FutureMetaError> {
-        let handles: Vec<ContractHandle> = handles.into_iter().collect();
-        for &handle in &handles {
+    ) -> Result<TradingDayCursors, FutureMetaError>
+    where
+        I: IntoIterator<Item = H>,
+        H: Into<Option<ContractHandle>>,
+    {
+        let handles: Vec<Option<ContractHandle>> = handles.into_iter().map(Into::into).collect();
+        for &handle in handles.iter().flatten() {
             self.validate_handle(handle)?;
         }
         self.check_date_lower_bound(start)?;
@@ -989,7 +1437,9 @@ impl FutureMeta {
         let mut next_change: Option<TradingDate> = None;
 
         for &handle in &handles {
-            let (state, snc) = compute_slot_on(self, handle, start);
+            let (state, snc) = handle.map_or((CursorSlotState::Unmapped, None), |h| {
+                compute_slot_on(self, h, start)
+            });
             if let Some(t) = snc {
                 next_change = Some(next_change.map_or(t, |cur| cur.min(t)));
             }
@@ -999,6 +1449,7 @@ impl FutureMeta {
 
         Ok(TradingDayCursors {
             meta: self.clone(),
+            unmapped: vec![None; handles.len()],
             handles,
             slot_next_change,
             slots,
@@ -1006,8 +1457,13 @@ impl FutureMeta {
             next_change,
         })
     }
+    /// Verify in O(1) that `handle` belongs to this snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FutureMetaError::InvalidHandle`] if `handle` was issued by a different snapshot.
     #[inline]
-    fn validate_handle(&self, handle: ContractHandle) -> Result<(), FutureMetaError> {
+    pub fn validate_handle(&self, handle: ContractHandle) -> Result<(), FutureMetaError> {
         let valid = self
             .storage
             .archive
@@ -1017,7 +1473,17 @@ impl FutureMeta {
         if valid {
             Ok(())
         } else {
-            Err(FutureMetaError::InvalidHandle)
+            Err(FutureMetaError::InvalidHandle {
+                handle_token: handle.token,
+                current_token: self.token,
+                contract_id: handle.contract_id,
+                symbol: self.resolve_id(handle.contract_id).map(|h| {
+                    self.storage.archive.contracts[h.index]
+                        .symbol
+                        .as_str()
+                        .into()
+                }),
+            })
         }
     }
 
@@ -1048,23 +1514,163 @@ impl FutureMeta {
 
 #[derive(Copy, Clone, Debug)]
 enum CursorSlotState {
-    Prepared(PreparedFee),
+    Prepared(PreparedContract),
     NoVersion,
     UnsupportedRule { leg: FeeLeg, fee_idx: usize },
+    Unmapped,
+}
+
+/// An unresolved cursor slot, with its original identity when known.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmappedSlot {
+    /// Caller slot index.
+    pub slot: usize,
+    /// Original permanent identity.
+    pub contract_id: Option<ContractId>,
+    /// Original symbol.
+    pub symbol: Option<Box<str>>,
+}
+/// Rebound cursors and all unresolved identities.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct RebindOutcome<C> {
+    /// New cursor table.
+    pub cursors: C,
+    /// Slots missing in the new snapshot.
+    pub unmapped: Vec<UnmappedSlot>,
+}
+impl<C> RebindOutcome<C> {
+    /// Whether any slot could not be mapped.
+    #[must_use]
+    pub fn has_unmapped(&self) -> bool {
+        !self.unmapped.is_empty()
+    }
+}
+fn unmapped_error(slot: usize, metadata: Option<&UnmappedSlot>) -> FutureMetaError {
+    FutureMetaError::UnmappedSlot {
+        slot,
+        contract_id: metadata.and_then(|m| m.contract_id),
+        symbol: metadata.and_then(|m| m.symbol.clone()),
+    }
 }
 
 /// Owned, monotonic cursor table tracking both fee and spec transitions per slot.
 #[derive(Clone, Debug)]
-pub struct FeeCursors {
+pub struct Cursors {
     meta: FutureMeta,
-    handles: Vec<ContractHandle>,
+    handles: Vec<Option<ContractHandle>>,
+    unmapped: Vec<Option<UnmappedSlot>>,
     slot_next_change: Vec<Option<Timestamp>>,
     slots: Vec<CursorSlotState>,
     last: Timestamp,
     next_change: Option<Timestamp>,
 }
 
-impl FeeCursors {
+impl Cursors {
+    /// Advance forward, or evaluate an earlier instant without changing cursor state.
+    /// # Errors
+    /// Returns slot, lower-bound, coverage, or unsupported-rule errors.
+    pub fn get_or_peek(
+        &mut self,
+        slot: usize,
+        at: Timestamp,
+    ) -> Result<PreparedContract, FutureMetaError> {
+        if slot >= self.len() {
+            return Err(FutureMetaError::InvalidFeeSlot(slot));
+        }
+        if at >= self.last {
+            self.advance_to(at)?;
+            return self.current(slot).copied();
+        }
+        self.meta.check_instant_lower_bound(at)?;
+        let handle =
+            self.handles[slot].ok_or_else(|| unmapped_error(slot, self.unmapped[slot].as_ref()))?;
+        let contract = &self.meta.storage.archive.contracts[handle.index];
+        let (f_start, f_end) = self.meta.storage.fee_ranges_by_contract[handle.index];
+        let fee_local =
+            find_at(&self.meta.storage.fee_keys[f_start..f_end], at).ok_or_else(|| {
+                FutureMetaError::NoVersionAt {
+                    contract_id: Some(contract.id),
+                    symbol: contract.symbol.clone(),
+                    when: TemporalQuery::Instant(at),
+                }
+            })?;
+        let (s_start, s_end) = self.meta.storage.spec_ranges_by_contract[handle.index];
+        let spec_local =
+            find_at(&self.meta.storage.spec_keys[s_start..s_end], at).ok_or_else(|| {
+                FutureMetaError::NoVersionAt {
+                    contract_id: Some(contract.id),
+                    symbol: contract.symbol.clone(),
+                    when: TemporalQuery::Instant(at),
+                }
+            })?;
+        compile_prepared_fee(
+            contract,
+            &self.meta.storage.archive.specs[s_start + spec_local],
+            &self.meta.storage.archive.fees[f_start + fee_local],
+        )
+    }
+
+    /// Rebind every slot to a new snapshot while preserving identity and position.
+    /// # Errors
+    /// Returns `BeforeHistory` if the new snapshot starts after this position.
+    pub fn rebind_to(&self, new_meta: &FutureMeta) -> Result<RebindOutcome<Self>, FutureMetaError> {
+        new_meta.check_instant_lower_bound(self.last)?;
+        let mut unmapped = Vec::new();
+        let mut metadata = Vec::with_capacity(self.len());
+        let handles = self
+            .handles
+            .iter()
+            .enumerate()
+            .map(|(slot, handle)| {
+                let old = self.unmapped[slot].clone().unwrap_or_else(|| UnmappedSlot {
+                    slot,
+                    contract_id: handle.map(ContractHandle::contract_id),
+                    symbol: handle.map(|h| {
+                        self.meta.storage.archive.contracts[h.index]
+                            .symbol
+                            .as_str()
+                            .into()
+                    }),
+                });
+                let mapped = handle
+                    .and_then(|h| new_meta.remap_handle(h))
+                    .or_else(|| old.contract_id.and_then(|id| new_meta.resolve_id(id)));
+                if mapped.is_none() {
+                    unmapped.push(old.clone());
+                    metadata.push(Some(old));
+                } else {
+                    metadata.push(None);
+                }
+                mapped
+            })
+            .collect::<Vec<_>>();
+        let mut cursors = new_meta.cursors(handles, self.last)?;
+        cursors.unmapped = metadata;
+        Ok(RebindOutcome { cursors, unmapped })
+    }
+
+    /// Copy all prepared slots in caller order, retaining per-slot errors.
+    #[must_use]
+    pub fn current_all(&self) -> Vec<Result<PreparedContract, FutureMetaError>> {
+        (0..self.len())
+            .map(|slot| self.current(slot).copied())
+            .collect()
+    }
+
+    /// Advance all slots and copy their results.
+    ///
+    /// # Errors
+    /// Returns a monotonicity error without changing state for an earlier position.
+    pub fn advance_and_get_all(
+        &mut self,
+        at: Timestamp,
+    ) -> Result<Vec<Result<PreparedContract, FutureMetaError>>, FutureMetaError> {
+        self.advance_to(at)?;
+        Ok(self.current_all())
+    }
+
     /// Current cursor timestamp, including the initial position before advancement.
     #[must_use]
     pub const fn position(&self) -> Timestamp {
@@ -1073,7 +1679,7 @@ impl FeeCursors {
 
     /// Contract handles in caller slot order.
     #[must_use]
-    pub fn handles(&self) -> &[ContractHandle] {
+    pub fn handles(&self) -> &[Option<ContractHandle>] {
         &self.handles
     }
 
@@ -1105,7 +1711,11 @@ impl FeeCursors {
         let mut global_nc: Option<Timestamp> = None;
         for i in 0..self.handles.len() {
             if self.slot_next_change[i].is_some_and(|snc| at >= snc) {
-                let (state, snc) = compute_slot_at(&self.meta, self.handles[i], at);
+                let (state, snc) = compute_slot_at(
+                    &self.meta,
+                    self.handles[i].expect("mapped changing slot"),
+                    at,
+                );
                 self.slots[i] = state;
                 self.slot_next_change[i] = snc;
             }
@@ -1131,7 +1741,7 @@ impl FeeCursors {
         &mut self,
         slot: usize,
         at: Timestamp,
-    ) -> Result<&PreparedFee, FutureMetaError> {
+    ) -> Result<&PreparedContract, FutureMetaError> {
         if slot >= self.slots.len() {
             return Err(FutureMetaError::InvalidFeeSlot(slot));
         }
@@ -1146,15 +1756,15 @@ impl FeeCursors {
     /// Returns [`FutureMetaError::InvalidFeeSlot`], [`FutureMetaError::NoVersionAt`], or
     /// [`FutureMetaError::UnsupportedFeeRule`].
     #[inline]
-    pub fn current(&self, slot: usize) -> Result<&PreparedFee, FutureMetaError> {
+    pub fn current(&self, slot: usize) -> Result<&PreparedContract, FutureMetaError> {
         let Some(state) = self.slots.get(slot) else {
             return Err(FutureMetaError::InvalidFeeSlot(slot));
         };
         match state {
             CursorSlotState::Prepared(pf) => Ok(pf),
-            CursorSlotState::NoVersion | CursorSlotState::UnsupportedRule { .. } => {
-                self.current_error(slot, *state)
-            }
+            CursorSlotState::NoVersion
+            | CursorSlotState::UnsupportedRule { .. }
+            | CursorSlotState::Unmapped => self.current_error(slot, *state),
         }
     }
 
@@ -1163,8 +1773,12 @@ impl FeeCursors {
         &self,
         slot: usize,
         state: CursorSlotState,
-    ) -> Result<&PreparedFee, FutureMetaError> {
-        let contract = &self.meta.storage.archive.contracts[self.handles[slot].index];
+    ) -> Result<&PreparedContract, FutureMetaError> {
+        if matches!(state, CursorSlotState::Unmapped) {
+            return Err(unmapped_error(slot, self.unmapped[slot].as_ref()));
+        }
+        let contract =
+            &self.meta.storage.archive.contracts[self.handles[slot].expect("mapped slot").index];
         match state {
             CursorSlotState::NoVersion => Err(FutureMetaError::NoVersionAt {
                 contract_id: Some(contract.id),
@@ -1181,7 +1795,9 @@ impl FeeCursors {
                     spec: spec.clone(),
                 })
             }
-            CursorSlotState::Prepared(_) => unreachable!("handled in current fast path"),
+            CursorSlotState::Prepared(_) | CursorSlotState::Unmapped => {
+                unreachable!("handled above")
+            }
         }
     }
 
@@ -1209,7 +1825,8 @@ impl FeeCursors {
 #[derive(Clone, Debug)]
 pub struct TradingDayCursors {
     meta: FutureMeta,
-    handles: Vec<ContractHandle>,
+    handles: Vec<Option<ContractHandle>>,
+    unmapped: Vec<Option<UnmappedSlot>>,
     slot_next_change: Vec<Option<TradingDate>>,
     slots: Vec<CursorSlotState>,
     last: TradingDate,
@@ -1217,6 +1834,65 @@ pub struct TradingDayCursors {
 }
 
 impl TradingDayCursors {
+    /// Rebind every slot to a new snapshot while preserving identity and position.
+    /// # Errors
+    /// Returns `BeforeHistory` if the new snapshot starts after this position.
+    pub fn rebind_to(&self, new_meta: &FutureMeta) -> Result<RebindOutcome<Self>, FutureMetaError> {
+        new_meta.check_date_lower_bound(self.last)?;
+        let mut unmapped = Vec::new();
+        let mut metadata = Vec::with_capacity(self.len());
+        let handles = self
+            .handles
+            .iter()
+            .enumerate()
+            .map(|(slot, handle)| {
+                let old = self.unmapped[slot].clone().unwrap_or_else(|| UnmappedSlot {
+                    slot,
+                    contract_id: handle.map(ContractHandle::contract_id),
+                    symbol: handle.map(|h| {
+                        self.meta.storage.archive.contracts[h.index]
+                            .symbol
+                            .as_str()
+                            .into()
+                    }),
+                });
+                let mapped = handle
+                    .and_then(|h| new_meta.remap_handle(h))
+                    .or_else(|| old.contract_id.and_then(|id| new_meta.resolve_id(id)));
+                if mapped.is_none() {
+                    unmapped.push(old.clone());
+                    metadata.push(Some(old));
+                } else {
+                    metadata.push(None);
+                }
+                mapped
+            })
+            .collect::<Vec<_>>();
+        let mut cursors = new_meta.trading_day_cursors(handles, self.last)?;
+        cursors.unmapped = metadata;
+        Ok(RebindOutcome { cursors, unmapped })
+    }
+
+    /// Copy all prepared slots in caller order, retaining per-slot errors.
+    #[must_use]
+    pub fn current_all(&self) -> Vec<Result<PreparedContract, FutureMetaError>> {
+        (0..self.len())
+            .map(|slot| self.current(slot).copied())
+            .collect()
+    }
+
+    /// Advance all slots and copy their results.
+    ///
+    /// # Errors
+    /// Returns a monotonicity error without changing state for an earlier position.
+    pub fn advance_and_get_all(
+        &mut self,
+        at: TradingDate,
+    ) -> Result<Vec<Result<PreparedContract, FutureMetaError>>, FutureMetaError> {
+        self.advance_to(at)?;
+        Ok(self.current_all())
+    }
+
     /// Current cursor trading date, including the initial position before advancement.
     #[must_use]
     pub const fn position(&self) -> TradingDate {
@@ -1225,7 +1901,7 @@ impl TradingDayCursors {
 
     /// Contract handles in caller slot order.
     #[must_use]
-    pub fn handles(&self) -> &[ContractHandle] {
+    pub fn handles(&self) -> &[Option<ContractHandle>] {
         &self.handles
     }
 
@@ -1257,7 +1933,11 @@ impl TradingDayCursors {
         let mut global_nc: Option<TradingDate> = None;
         for i in 0..self.handles.len() {
             if self.slot_next_change[i].is_some_and(|snc| at >= snc) {
-                let (state, snc) = compute_slot_on(&self.meta, self.handles[i], at);
+                let (state, snc) = compute_slot_on(
+                    &self.meta,
+                    self.handles[i].expect("mapped changing slot"),
+                    at,
+                );
                 self.slots[i] = state;
                 self.slot_next_change[i] = snc;
             }
@@ -1283,7 +1963,7 @@ impl TradingDayCursors {
         &mut self,
         slot: usize,
         at: TradingDate,
-    ) -> Result<&PreparedFee, FutureMetaError> {
+    ) -> Result<&PreparedContract, FutureMetaError> {
         if slot >= self.slots.len() {
             return Err(FutureMetaError::InvalidFeeSlot(slot));
         }
@@ -1298,15 +1978,15 @@ impl TradingDayCursors {
     /// Returns [`FutureMetaError::InvalidFeeSlot`], [`FutureMetaError::NoVersionAt`], or
     /// [`FutureMetaError::UnsupportedFeeRule`].
     #[inline]
-    pub fn current(&self, slot: usize) -> Result<&PreparedFee, FutureMetaError> {
+    pub fn current(&self, slot: usize) -> Result<&PreparedContract, FutureMetaError> {
         let Some(state) = self.slots.get(slot) else {
             return Err(FutureMetaError::InvalidFeeSlot(slot));
         };
         match state {
             CursorSlotState::Prepared(pf) => Ok(pf),
-            CursorSlotState::NoVersion | CursorSlotState::UnsupportedRule { .. } => {
-                self.current_error(slot, *state)
-            }
+            CursorSlotState::NoVersion
+            | CursorSlotState::UnsupportedRule { .. }
+            | CursorSlotState::Unmapped => self.current_error(slot, *state),
         }
     }
 
@@ -1315,8 +1995,12 @@ impl TradingDayCursors {
         &self,
         slot: usize,
         state: CursorSlotState,
-    ) -> Result<&PreparedFee, FutureMetaError> {
-        let contract = &self.meta.storage.archive.contracts[self.handles[slot].index];
+    ) -> Result<&PreparedContract, FutureMetaError> {
+        if matches!(state, CursorSlotState::Unmapped) {
+            return Err(unmapped_error(slot, self.unmapped[slot].as_ref()));
+        }
+        let contract =
+            &self.meta.storage.archive.contracts[self.handles[slot].expect("mapped slot").index];
         match state {
             CursorSlotState::NoVersion => Err(FutureMetaError::NoVersionAt {
                 contract_id: Some(contract.id),
@@ -1333,7 +2017,9 @@ impl TradingDayCursors {
                     spec: spec.clone(),
                 })
             }
-            CursorSlotState::Prepared(_) => unreachable!("handled in current fast path"),
+            CursorSlotState::Prepared(_) | CursorSlotState::Unmapped => {
+                unreachable!("handled above")
+            }
         }
     }
 
@@ -1472,7 +2158,7 @@ fn compile_prepared_fee(
     contract: &Contract,
     spec: &ContractSpec,
     fee: &ContractFee,
-) -> Result<PreparedFee, FutureMetaError> {
+) -> Result<PreparedContract, FutureMetaError> {
     let lot_size = spec.lot_size;
     let (open_fixed_per_lot, open_price_rate) =
         compile_leg(contract, lot_size, FeeLeg::Open, &fee.open_fee)?;
@@ -1490,11 +2176,12 @@ fn compile_prepared_fee(
         .map(|spec| compile_leg(contract, lot_size, FeeLeg::IntradayOpen, spec))
         .transpose()?;
 
-    Ok(PreparedFee {
+    Ok(PreparedContract {
+        contract_id: contract.id,
         lot_size,
         tick_size: spec.tick_size,
-        buy_margin_ratio: fee.buy_margin_rate.map(|pct| pct / 100.0),
-        sell_margin_ratio: fee.sell_margin_rate.map(|pct| pct / 100.0),
+        buy_margin_ratio: fee.buy_margin_percent.expect("validated margin") / 100.0,
+        sell_margin_ratio: fee.sell_margin_percent.expect("validated margin") / 100.0,
         trading_status: fee.trading_status,
         open_fixed_per_lot,
         open_price_rate,
@@ -1513,13 +2200,22 @@ fn compile_leg(
     leg: FeeLeg,
     spec: &FeeSpec,
 ) -> Result<(f64, f64), FutureMetaError> {
+    compile_leg_values(contract.id, &contract.symbol, lot_size, leg, spec)
+}
+fn compile_leg_values(
+    contract_id: ContractId,
+    symbol: &ContractSymbol,
+    lot_size: f64,
+    leg: FeeLeg,
+    spec: &FeeSpec,
+) -> Result<(f64, f64), FutureMetaError> {
     match spec {
         FeeSpec::CnyPerLot { amount } => Ok((*amount, 0.0)),
         FeeSpec::TurnoverRatePerTenThousand { rate } => Ok((0.0, lot_size * (*rate) / 10_000.0)),
         FeeSpec::Zero => Ok((0.0, 0.0)),
         FeeSpec::Unknown { .. } => Err(FutureMetaError::UnsupportedFeeRule {
-            contract_id: contract.id,
-            symbol: contract.symbol.clone(),
+            contract_id,
+            symbol: symbol.clone(),
             leg,
             spec: spec.clone(),
         }),
@@ -1549,17 +2245,28 @@ where
     ranges
 }
 
+fn lifecycle_dates(contract: &Contract) -> (TradingDate, TradingDate) {
+    (
+        contract
+            .listing_date
+            .expect("validated multi-generation lifecycle"),
+        contract
+            .expiry_date
+            .expect("validated multi-generation lifecycle"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PreparedFee, VersionKey};
+    use super::{PreparedContract, VersionKey};
 
     #[test]
     fn hot_path_sizes_are_pinned() {
         // 64-bit layout baselines: `VersionKey` stayed at 32 bytes when its
         // date fields became `TradingDate`/`Option<TradingDate>` (padding
-        // absorbs the discriminant); `PreparedFee` grew 80 -> 128 bytes with
-        // tick/margin/status. Update deliberately when fields change.
+        // absorbs the discriminant); `PreparedContract` uses 112 bytes with
+        // identity, mandatory margins, tick size, and status. Update deliberately when fields change.
         assert_eq!(std::mem::size_of::<VersionKey>(), 32);
-        assert_eq!(std::mem::size_of::<PreparedFee>(), 128);
+        assert_eq!(std::mem::size_of::<PreparedContract>(), 112);
     }
 }

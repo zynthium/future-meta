@@ -1,4 +1,4 @@
-use future_meta_daemon::{compact, db, rebuild, update_collected::update_collected};
+use future_meta_tools::{compact, db, rebuild, update_collected::update_collected};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use sha2::{Digest, Sha256};

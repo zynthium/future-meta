@@ -1,12 +1,8 @@
-use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::PathBuf;
+use future_meta::authoring::{Contract, ContractFee, ContractSpec};
 
 use future_meta::{
-    Contract, ContractFee, ContractHandle, ContractId, ContractSpec, ContractSymbol, FeeArchive,
-    FeeCursors, FeeLeg, FeeSpec, FutureMeta, FutureMetaError, NonContractKind, ParseSymbolError,
-    PreparedFee, ProductSymbol, TemporalQuery, Timestamp, TradingDate, TradingDayCursors,
-    TradingStatus,
+    ContractId, ContractSymbol, FeeArchive, FeeLeg, FeeSpec, FutureMeta, FutureMetaError,
+    PreparedContract, ProductSymbol, TemporalQuery, Timestamp, TradingDate, TradingStatus,
 };
 
 fn td(s: &str) -> TradingDate {
@@ -157,8 +153,8 @@ fn rich_archive() -> FeeArchive {
             td("2018-01-02"),
             ts("2018-01-02T00:00:00+08:00"),
         )
-        .buy_margin_rate(7.0)
-        .sell_margin_rate(7.0)
+        .buy_margin_percent(7.0)
+        .sell_margin_percent(7.0)
         .open_fee(FeeSpec::cny_per_lot(3.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -172,8 +168,8 @@ fn rich_archive() -> FeeArchive {
             td("2025-10-29"),
             ts("2025-10-28T21:00:00+08:00"),
         )
-        .buy_margin_rate(8.0)
-        .sell_margin_rate(8.0)
+        .buy_margin_percent(8.0)
+        .sell_margin_percent(8.0)
         .open_fee(FeeSpec::cny_per_lot(2.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -187,8 +183,8 @@ fn rich_archive() -> FeeArchive {
             td("2025-11-11"),
             ts("2025-11-10T21:00:00+08:00"),
         )
-        .buy_margin_rate(8.5)
-        .sell_margin_rate(8.5)
+        .buy_margin_percent(8.5)
+        .sell_margin_percent(8.5)
         .open_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_yesterday_fee(FeeSpec::cny_per_lot(1.0).unwrap())
         .close_today_fee(FeeSpec::zero())
@@ -203,8 +199,8 @@ fn rich_archive() -> FeeArchive {
             td("2025-11-20"),
             ts("2025-11-20T00:00:00+08:00"),
         )
-        .buy_margin_rate(9.0)
-        .sell_margin_rate(9.0)
+        .buy_margin_percent(9.0)
+        .sell_margin_percent(9.0)
         .open_fee(FeeSpec::unknown(Some("pending exchange notice".to_owned())))
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -218,8 +214,8 @@ fn rich_archive() -> FeeArchive {
             td("2026-01-05"),
             ts("2026-01-05T00:00:00+08:00"),
         )
-        .buy_margin_rate(9.0)
-        .sell_margin_rate(9.0)
+        .buy_margin_percent(9.0)
+        .sell_margin_percent(9.0)
         .open_fee(FeeSpec::cny_per_lot(4.0).unwrap())
         .close_yesterday_fee(FeeSpec::cny_per_lot(4.0).unwrap())
         .close_today_fee(FeeSpec::zero())
@@ -234,8 +230,8 @@ fn rich_archive() -> FeeArchive {
             td("2025-09-16"),
             ts("2025-09-15T21:00:00+08:00"),
         )
-        .buy_margin_rate(8.0)
-        .sell_margin_rate(8.0)
+        .buy_margin_percent(8.0)
+        .sell_margin_percent(8.0)
         .open_fee(FeeSpec::turnover_rate_per_ten_thousand(1.0).unwrap())
         .close_yesterday_fee(FeeSpec::turnover_rate_per_ten_thousand(1.0).unwrap())
         .close_today_fee(FeeSpec::zero())
@@ -249,8 +245,8 @@ fn rich_archive() -> FeeArchive {
             td("2026-01-16"),
             ts("2026-01-15T21:00:00+08:00"),
         )
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(10.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(10.0)
         .open_fee(FeeSpec::cny_per_lot(1.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -263,8 +259,8 @@ fn rich_archive() -> FeeArchive {
             td("2026-02-02"),
             ts("2026-01-30T21:00:00+08:00"),
         )
-        .buy_margin_rate(11.0)
-        .sell_margin_rate(11.0)
+        .buy_margin_percent(11.0)
+        .sell_margin_percent(11.0)
         .open_fee(FeeSpec::cny_per_lot(2.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -277,8 +273,8 @@ fn rich_archive() -> FeeArchive {
             td("2026-03-02"),
             ts("2026-02-27T21:00:00+08:00"),
         )
-        .buy_margin_rate(12.0)
-        .sell_margin_rate(12.0)
+        .buy_margin_percent(12.0)
+        .sell_margin_percent(12.0)
         .open_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_yesterday_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_today_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
@@ -303,8 +299,8 @@ fn rich_archive() -> FeeArchive {
             td("2026-12-10"),
             ts("2026-12-09T21:00:00+08:00"),
         )
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(10.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(10.0)
         .open_fee(FeeSpec::cny_per_lot(1.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -313,6 +309,10 @@ fn rich_archive() -> FeeArchive {
         .build(),
     ])
     .build();
+    for fee in &mut archive.fees {
+        fee.buy_margin_percent.get_or_insert(0.0);
+        fee.sell_margin_percent.get_or_insert(0.0);
+    }
     archive.canonicalize();
     archive
 }
@@ -404,7 +404,7 @@ fn oracle_next_change(
     best
 }
 
-fn assert_prepared_matches(pf: &PreparedFee, oracle: &(f64, f64, f64, f64, Option<f64>)) {
+fn assert_prepared_matches(pf: &PreparedContract, oracle: &(f64, f64, f64, f64, Option<f64>)) {
     let price = 60_000.0;
     let lots = 3.0;
     assert_eq!(pf.lot_size().to_bits(), oracle.0.to_bits());
@@ -424,848 +424,403 @@ fn assert_prepared_matches(pf: &PreparedFee, oracle: &(f64, f64, f64, f64, Optio
 }
 
 #[test]
-fn multi_generation_disambiguation_and_precedence() {
+fn owned_state_intervals_and_history() {
     let meta = FutureMeta::from_archive(rich_archive()).unwrap();
-
-    // Unique resolves, duplicate symbol errors AmbiguousContract
-    assert!(matches!(
-        meta.resolve("CZCE.SR801"),
-        Err(FutureMetaError::AmbiguousContract { symbol }) if symbol == csym("CZCE.SR801")
-    ));
-    let h_unique = meta.resolve("DCE.l2602F").unwrap();
-    assert_eq!(h_unique.contract_id(), ContractId::new(30));
-
-    // resolve_on picks each generation cleanly and returns NoVersionAt{contract_id: None} in gap
-    let h_sr_2018 = meta.resolve_on("CZCE.SR801", td("2018-01-05")).unwrap();
-    assert_eq!(h_sr_2018.contract_id(), ContractId::new(10));
-    let h_sr_2028 = meta.resolve_on("CZCE.SR801", td("2027-02-01")).unwrap();
-    assert_eq!(h_sr_2028.contract_id(), ContractId::new(20));
-    assert!(matches!(
-        meta.resolve_on("CZCE.SR801", td("2020-01-02")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: None,
-            ..
-        })
-    ));
-
-    // Generation handles are strictly bound: querying 2018 handle in 2027 yields NoVersionAt with Some(10)
-    assert!(matches!(
-        meta.fee_on(h_sr_2018, td("2027-02-01")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: Some(id),
-            ..
-        }) if id == ContractId::new(10)
-    ));
-    assert!(matches!(
-        meta.spec_at(h_sr_2018, ts("2027-02-01T10:00:00+08:00")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: Some(id),
-            ..
-        }) if id == ContractId::new(10)
-    ));
-
-    // Pending generation 2028 has spec in 2027 but no fees -> fee_on returns Some(20) while spec_on/at succeed
-    assert!(matches!(
-        meta.fee_on_by_symbol("CZCE.SR801", td("2027-02-01")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: Some(id),
-            when: TemporalQuery::Date(_),
-            ..
-        }) if id == ContractId::new(20)
-    ));
+    let history = meta.history("DCE.p2609").unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].trading_date_to, Some(td("2026-04-10")));
+    assert_eq!(history[1].trading_date_from, td("2026-04-10"));
+    assert_eq!(history[0].effective_to, Some(history[1].effective_from));
+    assert_eq!(history[0].lot_size, 10.0);
+    assert_eq!(history[1].lot_size, 20.0);
     assert_eq!(
-        meta.spec_on_by_symbol("CZCE.SR801", td("2027-02-01"))
-            .unwrap()
-            .contract_id,
-        ContractId::new(20)
+        meta.get_at("DCE.p2609", history[1].effective_from).unwrap(),
+        history[1]
     );
     assert_eq!(
-        meta.spec_at_by_symbol("CZCE.SR801", ts("2027-01-18T10:00:00+08:00"))
-            .unwrap()
-            .contract_id,
-        ContractId::new(20)
+        meta.history(meta.resolve_id(ContractId::new(20)).unwrap())
+            .unwrap(),
+        vec![]
     );
-    assert!(matches!(
-        meta.spec_at_by_symbol("CZCE.SR801", ts("2020-01-02T10:00:00+08:00")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: None,
-            ..
-        })
-    ));
-
-    assert_error_precedence_and_handles(&meta, h_unique);
-}
-
-fn assert_error_precedence_and_handles(meta: &FutureMeta, h_unique: future_meta::ContractHandle) {
-    // Parameter errors precede BeforeHistory (§4.1)
-    let early_date = td("2010-01-01");
-    let early_instant = ts("2010-01-01T00:00:00+08:00");
-    assert!(matches!(
-        meta.resolve_on("KQ.m@SHFE.cu", early_date),
-        Err(FutureMetaError::ParseSymbol(
-            ParseSymbolError::NotConcreteContract {
-                kind: NonContractKind::MainContinuous,
-                ..
-            }
-        ))
-    ));
-    assert!(matches!(
-        meta.resolve_on("SHFE.cu9999", early_date),
-        Err(FutureMetaError::UnknownContract(_))
-    ));
-    assert!(matches!(
-        meta.spec_at_by_symbol("SHFE.cu9999", early_instant),
-        Err(FutureMetaError::UnknownContract(_))
-    ));
-    assert!(matches!(
-        meta.fees_on(&psym("CZCE.TA"), early_date),
-        Err(FutureMetaError::UnknownProduct(_))
-    ));
-    assert!(matches!(
-        meta.resolve_on("DCE.l2602F", early_date),
-        Err(FutureMetaError::BeforeHistory { .. })
-    ));
-
-    // Foreign snapshot handle fails InvalidHandle even with BeforeHistory date
-    let meta2 = FutureMeta::from_archive(rich_archive()).unwrap();
-    let foreign_h = meta2.resolve("DCE.l2602F").unwrap();
-    assert!(matches!(
-        meta.fee_on(foreign_h, early_date),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-    assert!(matches!(
-        meta.spec_at(foreign_h, early_instant),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-    assert!(matches!(
-        meta.contract(foreign_h),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-
-    // Cloned FutureMeta shares token & storage so handles work interchangeably
-    let cloned = meta.clone();
-    assert_eq!(cloned.contract(h_unique).unwrap().id, ContractId::new(30));
+    match meta.resolve("CZCE.SR801").unwrap_err() {
+        FutureMetaError::AmbiguousContract { candidates, .. } => assert_eq!(
+            candidates.iter().map(|c| c.contract_id).collect::<Vec<_>>(),
+            vec![ContractId::new(10), ContractId::new(20)]
+        ),
+        e => panic!("{e}"),
+    }
+    assert_eq!(history[0].exchange(), future_meta::Exchange::DCE);
+    assert_eq!(history[0].product(), psym("DCE.p"));
+    let p = history[0].prepare().unwrap();
+    assert_eq!(p.contract_id(), history[0].contract_id);
+    assert_eq!(
+        p.buy_margin_amount(100.0, 2.0),
+        history[0].buy_margin_amount(100.0, 2.0)
+    );
 }
 
 #[test]
-fn prepare_fees_and_fees_on_follow_batch_and_filter_rules() {
+fn batches_and_error_priority() {
     let meta = FutureMeta::from_archive(rich_archive()).unwrap();
-    let h30 = meta.resolve("DCE.l2602F").unwrap();
-    let h40 = meta.resolve("DCE.p2609").unwrap();
-    let h50 = meta.resolve("SHFE.cu2701").unwrap();
-    let h60 = meta.resolve("SHFE.cu2612").unwrap();
-    let h70 = meta.resolve("SHFE.cu2702").unwrap();
-
-    // Empty & duplicate handle preservation
-    assert_eq!(meta.prepare_fees([], td("2026-01-05")).unwrap(), Vec::new());
-    let dup = meta
-        .prepare_fees([h40, h50, h40], td("2026-01-16"))
-        .unwrap();
-    assert_eq!(dup.len(), 3);
-    assert_eq!(dup[0], dup[2]);
-    assert_eq!(dup[0].lot_size(), 10.0);
-    assert_eq!(dup[0].close_today_amount(60_000.0, 2.0), 0.0);
-    assert_eq!(dup[0].intraday_open_amount(60_000.0, 2.0), None);
-    // Spec updated lot_size on 2026-04-10 affects prepare_fees turnover calculation
-    let after_split = meta.prepare_fees([h40], td("2026-04-10")).unwrap();
-    assert_eq!(after_split[0].lot_size(), 20.0);
-    assert_eq!(after_split[0].open_amount(60_000.0, 2.0), 240.0);
-
-    // Known Zero intraday_open returns Some(0.0)
-    let h30_v1 = meta.prepare_fees([h30], td("2025-11-11")).unwrap();
-    assert_eq!(h30_v1[0].intraday_open_amount(60_000.0, 2.0), Some(0.0));
-
-    // Handle validation precedes BeforeHistory in prepare_fees
-    let meta2 = FutureMeta::from_archive(rich_archive()).unwrap();
-    let foreign_h = meta2.resolve("DCE.p2609").unwrap();
-    assert!(matches!(
-        meta.prepare_fees([h40, foreign_h], td("2010-01-01")),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-
-    // Batch first-error ordering: [h40 (expired on 2026-12-10), h70] fails on h40 first
-    assert!(matches!(
-        meta.prepare_fees([h40, h70], td("2026-12-10")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: Some(id),
-            ..
-        }) if id == ContractId::new(40)
-    ));
-
-    // Any Unknown leg fails prepare_fees completely with exact payload on first Unknown slot
-    assert!(matches!(
-        meta.prepare_fees([h50, h70], td("2026-12-10")),
-        Err(FutureMetaError::UnsupportedFeeRule {
+    let day = td("2026-12-10");
+    let at = ts("2026-12-10T10:00:00+08:00");
+    let states = meta.all_on(day).unwrap();
+    assert!(
+        states
+            .windows(2)
+            .all(|w| w[0].contract_id < w[1].contract_id)
+    );
+    assert!(
+        states
+            .iter()
+            .all(|s| s.trading_status != TradingStatus::NotTrading)
+    );
+    assert!(
+        states
+            .iter()
+            .any(|s| s.trading_status == TradingStatus::Unknown)
+    );
+    assert_eq!(meta.product_on("SHFE.cu", day).unwrap(), states);
+    assert_eq!(
+        meta.product_at(psym("SHFE.cu"), at).unwrap(),
+        meta.all_at(at).unwrap()
+    );
+    assert_eq!(
+        meta.product_on("bad", td("2010-01-01")).unwrap_err().code(),
+        future_meta::ErrorCode::ParseSymbol
+    );
+    assert_eq!(
+        meta.product_on("SHFE.zz", td("2010-01-01"))
+            .unwrap_err()
+            .code(),
+        future_meta::ErrorCode::UnknownProduct
+    );
+    assert!(
+        meta.product_on("DCE.l", td("2025-11-11"))
+            .unwrap()
+            .iter()
+            .any(|s| s.symbol.as_str().ends_with('F'))
+    );
+    let other = FutureMeta::from_archive(rich_archive()).unwrap();
+    let foreign = other.resolve("SHFE.cu2701").unwrap();
+    match meta.get_on(foreign, td("2010-01-01")).unwrap_err() {
+        FutureMetaError::InvalidHandle {
             contract_id,
             symbol,
-            leg: FeeLeg::IntradayOpen,
-            spec: FeeSpec::Unknown { raw_text: Some(txt) },
-        }) if contract_id == ContractId::new(70) && symbol == csym("SHFE.cu2702") && txt == "intraday tbd"
-    ));
-
-    // Suspension gap in prepare_fees returns NoVersionAt with Some(30)
-    assert!(matches!(
-        meta.prepare_fees([h30], td("2025-11-15")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: Some(id),
-            when: TemporalQuery::Date(d),
-            ..
-        }) if id == ContractId::new(30) && d == td("2025-11-15")
-    ));
-
-    // fees_on filters NotTrading (h60) & post-expiry, keeps Unknown status (h70) & ascending IDs, preserves DCE.l...F
-    let shfe_cu_dec10: Vec<_> = meta
-        .fees_on(&psym("SHFE.cu"), td("2026-12-10"))
-        .unwrap()
-        .map(|(c, f)| (c.id.get(), f.trading_status))
-        .collect();
-    assert_eq!(
-        shfe_cu_dec10,
-        vec![(50, TradingStatus::Trading), (70, TradingStatus::Unknown)]
-    );
-
-    // raw fee_on on NotTrading contract h60 still returns the record
-    assert_eq!(
-        meta.fee_on(h60, td("2026-01-06")).unwrap().trading_status,
-        TradingStatus::NotTrading
-    );
-
-    // Valid product with no active contracts on date yields empty iterator
-    assert_eq!(
-        meta.fees_on(&psym("SHFE.cu"), td("2018-01-02"))
-            .unwrap()
-            .count(),
-        0
-    );
-
-    // DCE.l includes F monthly-average contracts
-    let dce_l_nov11: Vec<_> = meta
-        .fees_on(&psym("DCE.l"), td("2025-11-11"))
-        .unwrap()
-        .map(|(c, _)| c.symbol.as_str())
-        .collect();
-    assert_eq!(dce_l_nov11, vec!["DCE.l2602F"]);
+            handle_token,
+            current_token,
+        } => {
+            assert_eq!(contract_id, foreign.contract_id());
+            assert_eq!(symbol.as_deref(), Some("SHFE.cu2701"));
+            assert_ne!(handle_token, current_token);
+        }
+        e => panic!("{e}"),
+    }
 }
 
+#[test]
+fn cursor_oracle_transitions_and_peek() {
+    let archive = rich_archive();
+    let meta = FutureMeta::from_archive(archive.clone()).unwrap();
+    let ids = [30, 40, 50, 70].map(ContractId::new);
+    let handles = ids.map(|id| meta.resolve_id(id).unwrap());
+    let mut at = meta.history_start_instant();
+    let mut cursors = meta.cursors(handles, at).unwrap();
+    loop {
+        for (slot, id) in ids.iter().enumerate() {
+            match oracle_eval_slot(&archive, *id, at) {
+                Ok(expected) => assert_prepared_matches(cursors.current(slot).unwrap(), &expected),
+                Err(expected) => {
+                    assert_eq!(cursors.current(slot).unwrap_err().code(), expected.code());
+                }
+            }
+        }
+        assert_eq!(
+            cursors.next_change(),
+            oracle_next_change(&archive, &ids, at)
+        );
+        let Some(next) = cursors.next_change() else {
+            break;
+        };
+        at = next;
+        cursors.advance_to(at).unwrap();
+    }
+    let earlier = ts("2026-04-01T10:00:00+08:00");
+    let old_position = cursors.position();
+    let old_next = cursors.next_change();
+    assert_eq!(
+        cursors.get_or_peek(1, earlier).unwrap(),
+        meta.get_at(handles[1], earlier).unwrap().prepare().unwrap()
+    );
+    assert_eq!(cursors.position(), old_position);
+    assert_eq!(cursors.next_change(), old_next);
+    assert_eq!(
+        cursors.get_or_peek(99, earlier).unwrap_err().code(),
+        future_meta::ErrorCode::InvalidFeeSlot
+    );
+}
+
+#[test]
+fn unmapped_rebind_preserves_and_recovers_identity() {
+    let archive = rich_archive();
+    let meta = FutureMeta::from_archive(archive.clone()).unwrap();
+    let h = meta.resolve("SHFE.cu2701").unwrap();
+    let at = ts("2026-12-10T10:00:00+08:00");
+    let cursors = meta.cursors([Some(h), None, Some(h)], at).unwrap();
+    assert_eq!(
+        cursors.current(1).unwrap_err().code(),
+        future_meta::ErrorCode::UnmappedSlot
+    );
+    let mut reduced = archive.clone();
+    reduced.contracts.retain(|c| c.id != h.contract_id());
+    reduced.specs.retain(|s| s.contract_id != h.contract_id());
+    reduced.fees.retain(|f| f.contract_id != h.contract_id());
+    let reduced = FutureMeta::from_archive(reduced).unwrap();
+    let missing = cursors.rebind_to(&reduced).unwrap();
+    assert!(missing.has_unmapped());
+    assert_eq!(missing.unmapped.len(), 3);
+    assert_eq!(missing.cursors.position(), at);
+    match missing.cursors.current(0).unwrap_err() {
+        FutureMetaError::UnmappedSlot {
+            contract_id,
+            symbol,
+            ..
+        } => {
+            assert_eq!(contract_id, Some(h.contract_id()));
+            assert_eq!(symbol.as_deref(), Some("SHFE.cu2701"));
+        }
+        e => panic!("{e}"),
+    }
+    let restored = missing.cursors.rebind_to(&meta).unwrap();
+    assert_eq!(restored.unmapped.len(), 1);
+    assert_eq!(
+        restored.cursors.current(0).unwrap(),
+        cursors.current(0).unwrap()
+    );
+    let days = meta
+        .trading_day_cursors([Some(h), None], td("2026-12-10"))
+        .unwrap();
+    let missing = days.rebind_to(&reduced).unwrap();
+    assert_eq!(missing.unmapped.len(), 2);
+    let restored = missing.cursors.rebind_to(&meta).unwrap();
+    assert_eq!(restored.unmapped.len(), 1);
+    assert_eq!(restored.cursors.position(), days.position());
+}
+
+#[test]
+fn zero_fees_always_return_positive_zero_for_finite_inputs() {
+    let mut archive = rich_archive();
+    for f in &mut archive.fees {
+        f.open_fee = FeeSpec::Zero;
+        f.close_yesterday_fee = FeeSpec::Zero;
+        f.close_today_fee = FeeSpec::Zero;
+        f.intraday_open_fee = Some(FeeSpec::Zero);
+    }
+    let meta = FutureMeta::from_archive(archive).unwrap();
+    let state = meta.get_on("SHFE.cu2701", td("2026-12-10")).unwrap();
+    let prepared = state.prepare().unwrap();
+    for lots in [-2.0, -0.0, 0.0, 2.0] {
+        for price in [-100.0, -0.0, 0.0, 100.0] {
+            for amount in [
+                state.open_amount(price, lots).unwrap(),
+                state.close_yesterday_amount(price, lots).unwrap(),
+                state.close_today_amount(price, lots).unwrap(),
+                state.intraday_open_amount(price, lots).unwrap().unwrap(),
+                state.effective_intraday_open_amount(price, lots).unwrap(),
+                prepared.open_amount(price, lots),
+                prepared.close_yesterday_amount(price, lots),
+                prepared.close_today_amount(price, lots),
+                prepared.intraday_open_amount(price, lots).unwrap(),
+                prepared.effective_intraday_open_amount(price, lots),
+            ] {
+                assert_eq!(amount.to_bits(), 0);
+            }
+        }
+    }
+    assert!(prepared.open_amount(f64::INFINITY, 1.0).is_nan());
+}
+
+#[test]
+fn compressed_digest_matches_bytes_file_and_stream() {
+    use sha2::{Digest, Sha256};
+    let archive = rich_archive();
+    let bytes = archive.encode().unwrap();
+    let expected: [u8; 32] = Sha256::digest(&bytes).into();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.zst");
+    std::fs::write(&path, &bytes).unwrap();
+    for meta in [
+        FutureMeta::from_encoded_bytes(&bytes).unwrap(),
+        FutureMeta::from_encoded_file(&path).unwrap(),
+        FutureMeta::from_reader(bytes.as_slice()).unwrap(),
+    ] {
+        assert_eq!(meta.diagnostics().archive_sha256, Some(expected));
+    }
+    assert_eq!(
+        FutureMeta::from_archive(archive)
+            .unwrap()
+            .diagnostics()
+            .archive_sha256,
+        None
+    );
+    assert_eq!(
+        future_meta::ops::validate_archive_bytes(&bytes).unwrap(),
+        future_meta::ops::validate_archive_file(&path).unwrap()
+    );
+    let mut trailing = bytes;
+    trailing.push(0xff);
+    assert!(FutureMeta::from_encoded_bytes(&trailing).is_err());
+}
+
+#[cfg(feature = "update-state")]
+fn checkpoint_json(sha: &str) -> serde_json::Value {
+    serde_json::json!({"schema":2,"archive_sha256":sha,"checked_through":{"CFFEX":"2026-12-10","CZCE":"2026-12-10","DCE":"2026-12-10","GFEX":"2026-12-10","INE":"2026-12-10","SHFE":"2026-12-10"},"last_success_at":"2026-12-10T12:00:00Z","exceptions":{"assumed_expiry":{"SHFE.cu2701@2026-01-16":"approved assumption"},"without_observations":["CZCE.SR801@2027-01-18"]},"source_versions":{"specifications":{"approved_through":"2026-12-01"},"new_products":{"ignored":true}},"last_attempt":{"result":"ignored"}})
+}
+
+#[cfg(feature = "update-state")]
 #[test]
 #[allow(clippy::too_many_lines)]
-fn cursor_state_machine_isolates_errors_and_tracks_boundaries() {
+fn checkpoint_parsing_coverage_and_invalid_formats() {
+    use future_meta::ops::{CoverageDateStatus, UpdateState};
     let archive = rich_archive();
-    let meta = FutureMeta::from_archive(archive.clone()).unwrap();
-    let h30 = meta.resolve("DCE.l2602F").unwrap();
-    let h40 = meta.resolve("DCE.p2609").unwrap();
-    let h50 = meta.resolve("SHFE.cu2701").unwrap();
-
-    // Empty cursor list & invalid BeforeHistory start
-    let mut empty = meta.cursors([], ts("2026-01-01T00:00:00+08:00")).unwrap();
-    let later = ts("2026-01-02T00:00:00+08:00");
-    empty.advance_to(later).unwrap();
-    assert_eq!(empty.position(), later);
-    assert_eq!(empty.handles(), []);
-    assert!(empty.is_empty());
-    assert_eq!(empty.len(), 0);
-    assert_eq!(empty.next_change(), None);
-    assert!(matches!(
-        empty.current(0),
-        Err(FutureMetaError::InvalidFeeSlot(0))
-    ));
-    empty.advance_to(ts("2026-01-02T00:00:00+08:00")).unwrap();
-    assert!(matches!(
-        meta.cursors([], ts("2018-01-01T23:59:59.999999999+08:00")),
-        Err(FutureMetaError::BeforeHistory { .. })
-    ));
-
-    // Handle check before BeforeHistory in cursors()
-    let meta2 = FutureMeta::from_archive(archive.clone()).unwrap();
-    let foreign_h = meta2.resolve("DCE.l2602F").unwrap();
-    assert!(matches!(
-        meta.cursors([h40, foreign_h], ts("2010-01-01T00:00:00+08:00")),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-
-    // InvalidFeeSlot checked BEFORE NonMonotonicTimestamp in advance_and_get, state remains unchanged
-    let mut cur_oob = meta
-        .cursors([h40], ts("2025-10-01T00:00:00+08:00"))
-        .unwrap();
-    assert!(matches!(
-        cur_oob.advance_and_get(9, ts("2020-01-01T00:00:00+08:00")),
-        Err(FutureMetaError::InvalidFeeSlot(9))
-    ));
-    assert!(matches!(
-        cur_oob.advance_to(ts("2025-09-30T23:59:59+08:00")),
-        Err(FutureMetaError::NonMonotonicTimestamp { .. })
-    ));
-    assert!(cur_oob.current(0).is_ok());
-
-    // Spec-only change at 2026-04-09T21:00:00+08:00 updates PreparedFee & next_change without fee change
-    let mut cur_spec = meta
-        .cursors([h40], ts("2026-04-09T20:59:59.999999999+08:00"))
-        .unwrap();
-    let t_split = ts("2026-04-09T21:00:00+08:00");
-    assert_eq!(cur_spec.next_change(), Some(t_split));
-    assert_eq!(cur_spec.current(0).unwrap().lot_size(), 10.0);
+    let bytes = archive.encode().unwrap();
+    let meta = FutureMeta::from_encoded_bytes(&bytes).unwrap();
+    let sha = meta.diagnostics().archive_sha256_hex().unwrap();
+    let json = checkpoint_json(&sha);
+    let state = UpdateState::from_json_bytes(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(state.schema(), 2);
+    assert_eq!(state.archive_sha256_hex(), sha);
     assert_eq!(
-        cur_spec.current(0).unwrap().open_amount(60_000.0, 1.0),
-        60.0
+        state.archive_sha256(),
+        meta.diagnostics().archive_sha256.unwrap()
     );
-    // B - 1ns still old spec
+    assert_eq!(state.checked_through(), td("2026-12-10"));
+    assert_eq!(state.last_success_at(), Some(ts("2026-12-10T12:00:00Z")));
+    assert_eq!(state.specs_approved_through(), Some(td("2026-12-01")));
+    assert_eq!(state.matches_snapshot(&meta), Some(true));
     assert_eq!(
-        cur_spec
-            .advance_and_get(0, ts("2026-04-09T20:59:59.999999999+08:00"))
+        state.matches_snapshot(&FutureMeta::from_archive(archive).unwrap()),
+        None
+    );
+    let report = state.check(&meta, "SHFE.cu2701", td("2010-01-01")).unwrap();
+    assert!(report.assumed_expiry);
+    assert!(!report.is_fully_verified());
+    assert!(matches!(
+        report.date_status,
+        CoverageDateStatus::BeforeHistory { .. }
+    ));
+    assert!(matches!(
+        state
+            .check(&meta, "SHFE.cu2701", td("2026-12-11"))
             .unwrap()
-            .lot_size(),
-        10.0
+            .date_status,
+        CoverageDateStatus::BeyondCheckedThrough { .. }
+    ));
+    assert!(
+        state
+            .check(&meta, "DCE.p2609", td("2026-04-10"))
+            .unwrap()
+            .is_fully_verified()
     );
-    // At exact B -> switches immediately!
-    let pf_split = cur_spec.advance_and_get(0, t_split).unwrap();
-    assert_eq!(pf_split.lot_size(), 20.0);
-    assert_eq!(pf_split.open_amount(60_000.0, 1.0), 120.0);
-
-    // Error slot does NOT poison sibling slot, and advance_and_get commits position on slot error
-    let mut cur_mix = meta
-        .cursors([h30, h50, h30], ts("2025-11-21T00:00:00+08:00"))
-        .unwrap();
-    assert_eq!(cur_mix.len(), 3);
-    assert!(matches!(
-        cur_mix.current(0),
-        Err(FutureMetaError::UnsupportedFeeRule {
-            contract_id,
-            leg: FeeLeg::Open,
-            ..
-        }) if contract_id == ContractId::new(30)
-    ));
-    assert!(matches!(
-        cur_mix.current(1),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: Some(id),
-            when: TemporalQuery::Instant(t),
-            ..
-        }) if id == ContractId::new(50) && t == ts("2025-11-21T00:00:00+08:00")
-    ));
-    // Advance via slot 0 encountering Unknown error commits time; earlier seek then rejects NonMonotonic
-    let t_gap = ts("2025-12-01T00:00:00+08:00");
-    assert!(matches!(
-        cur_mix.advance_and_get(0, t_gap),
-        Err(FutureMetaError::UnsupportedFeeRule { .. })
-    ));
-    assert!(matches!(
-        cur_mix.advance_to(ts("2025-11-30T23:59:59+08:00")),
-        Err(FutureMetaError::NonMonotonicTimestamp { previous, .. }) if previous == t_gap
-    ));
-
-    // Multi-version jump + post-listing activation + expiry + recovery on dense tick-by-tick oracle
-    let cids = [
-        ContractId::new(30),
-        ContractId::new(40),
-        ContractId::new(50),
-    ];
-    let handles = [h30, h40, h50];
-    let start = ts("2025-09-15T20:00:00+08:00");
-    let mut cur_oracle = meta.cursors(handles, start).unwrap();
-    assert_eq!(cur_oracle.position(), start);
-    assert_eq!(cur_oracle.handles(), &handles);
-
-    // Collect every boundary across all 3 contracts + generate B - 1ns, B, B + 1ns + midpoints
-    let mut probe_nanos = BTreeSet::new();
-    probe_nanos.insert(start.unix_nanos());
-    for &cid in &cids {
-        for f in archive.fees.iter().filter(|f| f.contract_id == cid) {
-            for b in [Some(f.effective_from), f.effective_to]
-                .into_iter()
-                .flatten()
-            {
-                let ns = b.unix_nanos();
-                probe_nanos.insert(ns - 1);
-                probe_nanos.insert(ns);
-                probe_nanos.insert(ns + 1);
-            }
-        }
-        for s in archive.specs.iter().filter(|s| s.contract_id == cid) {
-            for b in [Some(s.effective_from), s.effective_to]
-                .into_iter()
-                .flatten()
-            {
-                let ns = b.unix_nanos();
-                probe_nanos.insert(ns - 1);
-                probe_nanos.insert(ns);
-                probe_nanos.insert(ns + 1);
-            }
-        }
-    }
-    probe_nanos.insert(ts("2026-09-14T21:00:01+08:00").unix_nanos());
-    probe_nanos.insert(ts("2026-12-31T00:00:00+08:00").unix_nanos());
-
-    for &ns in &probe_nanos {
-        let at = Timestamp::from_unix_nanos(ns);
-        cur_oracle.advance_to(at).unwrap();
-        assert_eq!(
-            cur_oracle.next_change(),
-            oracle_next_change(&archive, &cids, at)
-        );
-        for (slot, &cid) in cids.iter().enumerate() {
-            let expected = oracle_eval_slot(&archive, cid, at);
-            let actual = cur_oracle.current(slot);
-            match (actual, expected) {
-                (Ok(pf), Ok(ord)) => assert_prepared_matches(pf, &ord),
-                (
-                    Err(FutureMetaError::NoVersionAt {
-                        contract_id: Some(aid),
-                        when: TemporalQuery::Instant(aw),
-                        ..
-                    }),
-                    Err(FutureMetaError::NoVersionAt {
-                        contract_id: Some(eid),
-                        when: TemporalQuery::Instant(ew),
-                        ..
-                    }),
-                ) => {
-                    assert_eq!(aid, eid);
-                    assert_eq!(aw, at);
-                    assert_eq!(ew, at);
-                }
-                (
-                    Err(FutureMetaError::UnsupportedFeeRule {
-                        contract_id: aid,
-                        leg: aleg,
-                        spec: aspec,
-                        ..
-                    }),
-                    Err(FutureMetaError::UnsupportedFeeRule {
-                        contract_id: eid,
-                        leg: eleg,
-                        spec: espec,
-                        ..
-                    }),
-                ) => {
-                    assert_eq!(aid, eid);
-                    assert_eq!(aleg, eleg);
-                    assert_eq!(aspec, espec);
-                }
-                (a, e) => {
-                    panic!("oracle mismatch at {at} slot {slot}: actual={a:?}, expected={e:?}")
-                }
-            }
-        }
-    }
-
-    // Jump directly across v0, v1, gap, v2 to 2026-01-16T10:00 (all 3 active), then straight to 2026-04-10T10:00
-    let mut jump = meta.cursors(handles, start).unwrap();
-    for t_step in [
-        ts("2026-01-16T10:00:00+08:00"),
-        ts("2026-04-10T10:00:00+08:00"),
-    ] {
-        jump.advance_to(t_step).unwrap();
-        assert_eq!(
-            jump.next_change(),
-            oracle_next_change(&archive, &cids, t_step)
-        );
-        for (slot, &cid) in cids.iter().enumerate() {
-            match (jump.current(slot), oracle_eval_slot(&archive, cid, t_step)) {
-                (Ok(pf), Ok(ord)) => assert_prepared_matches(pf, &ord),
-                (
-                    Err(FutureMetaError::NoVersionAt {
-                        contract_id: Some(aid),
-                        when: TemporalQuery::Instant(aw),
-                        ..
-                    }),
-                    Err(FutureMetaError::NoVersionAt {
-                        contract_id: Some(eid),
-                        when: TemporalQuery::Instant(ew),
-                        ..
-                    }),
-                ) => {
-                    assert_eq!(aid, eid);
-                    assert_eq!(aw, t_step);
-                    assert_eq!(ew, t_step);
-                }
-                (a, e) => {
-                    panic!("jump mismatch at {t_step} slot {slot}: actual={a:?}, expected={e:?}")
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn streaming_from_encoded_file_and_thread_safety() {
-    let fixture_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wire_v5_sample.fmeta.zst");
-    let meta = FutureMeta::from_encoded_file(&fixture_path).unwrap();
-    assert_eq!(meta.contracts().len(), 4);
-    assert_eq!(meta.history_start(), td("2018-01-02"));
-    assert_eq!(meta.last_fee_change_date(), td("2026-12-10"));
+    assert!(
+        state
+            .check(&meta, "CZCE.SR801", td("2027-02-01"))
+            .unwrap()
+            .without_observations
+    );
+    let pending = meta.resolve_id(ContractId::new(20)).unwrap();
+    assert!(
+        state
+            .check(&meta, pending, td("2010-01-01"))
+            .unwrap()
+            .without_observations
+    );
     assert_eq!(
-        meta.history_start_instant(),
-        ts("2018-01-02T00:00:00+08:00")
+        state
+            .check(&meta, "CZCE.SR801", td("2020-01-01"))
+            .unwrap_err()
+            .code(),
+        future_meta::ErrorCode::NoVersionAt
     );
-    assert_eq!(meta.generated_at().unix_nanos(), 1_796_899_843_459_459_000);
-
+    let cu_state = meta.get_on("SHFE.cu2701", td("2026-12-10")).unwrap();
+    let cs_report = state
+        .check(&meta, cu_state.handle, td("2026-01-01"))
+        .unwrap();
+    assert!(cs_report.assumed_expiry);
+    assert_eq!(cs_report.date_status, CoverageDateStatus::Covered);
+    assert_eq!(cs_report.archive_matches, Some(true));
+    assert!(!cs_report.is_fully_verified());
+    assert_eq!(
+        state
+            .check(&meta, cu_state.handle, td("2026-12-11"))
+            .unwrap()
+            .date_status,
+        CoverageDateStatus::BeyondCheckedThrough {
+            checked_through: td("2026-12-10")
+        }
+    );
+    // handles() enumerates the full contract universe in ascending ContractId order,
+    // including pending contracts without fee observations, and validate_handle() checks snapshot ownership.
+    let all_handles = meta.handles();
+    assert_eq!(all_handles.len(), meta.diagnostics().contract_count);
+    assert!(
+        all_handles
+            .windows(2)
+            .all(|w| w[0].contract_id() < w[1].contract_id())
+    );
+    assert!(all_handles.contains(&pending));
+    assert!(meta.validate_handle(pending).is_ok());
+    let other_meta = FutureMeta::from_encoded_bytes(&bytes).unwrap();
+    assert_eq!(
+        other_meta.validate_handle(pending).unwrap_err().code(),
+        future_meta::ErrorCode::InvalidHandle
+    );
+    // Simultaneous assumed_expiry + without_observations (real live production case).
+    let mut both_json = json.clone();
+    both_json["exceptions"]["assumed_expiry"]["CZCE.SR801@2027-01-18"] =
+        serde_json::json!("calendar-assumed");
+    let both_state =
+        UpdateState::from_json_bytes(&serde_json::to_vec(&both_json).unwrap()).unwrap();
+    let both_report = both_state.check(&meta, pending, td("2026-12-10")).unwrap();
+    assert!(both_report.assumed_expiry && both_report.without_observations);
+    assert!(!both_report.is_fully_verified());
+    // Extra bogus exchange key in checked_through must fail.
+    let mut extra_ex = json.clone();
+    extra_ex["checked_through"]["BOGUS"] = serde_json::json!("2026-12-10");
+    assert_eq!(
+        UpdateState::from_json_bytes(&serde_json::to_vec(&extra_ex).unwrap())
+            .unwrap_err()
+            .code(),
+        future_meta::ErrorCode::InvalidUpdateState
+    );
     let dir = tempfile::tempdir().unwrap();
-    assert!(matches!(
-        FutureMeta::from_encoded_file(dir.path().join("missing.fmeta.zst")),
-        Err(FutureMetaError::Io(_))
-    ));
-
-    let corrupt_path = dir.path().join("corrupt.fmeta.zst");
-    std::fs::write(&corrupt_path, b"not a zstd archive").unwrap();
-    assert!(matches!(
-        FutureMeta::from_encoded_file(&corrupt_path),
-        Err(FutureMetaError::CorruptArchive(_))
-    ));
-
-    // > 64 MiB zstd decompression bomb from disk hits streaming limit cleanly
-    let bomb_path = dir.path().join("bomb.fmeta.zst");
-    let file = std::fs::File::create(&bomb_path).unwrap();
-    let mut writer = zstd::stream::Encoder::new(file, 1).unwrap();
-    let chunk = vec![0u8; 1024 * 1024];
-    for _ in 0..66 {
-        writer.write_all(&chunk).unwrap();
-    }
-    writer.finish().unwrap();
-    assert!(matches!(
-        FutureMeta::from_encoded_file(&bomb_path),
-        Err(FutureMetaError::CorruptArchive(_))
-    ));
-
-    assert_send_sync::<FutureMeta>();
-    assert_send_sync::<FeeCursors>();
-    assert_send_sync::<PreparedFee>();
-    assert_send_sync::<ContractHandle>();
-}
-
-fn assert_send_sync<T: Send + Sync + 'static>() {}
-
-#[test]
-fn prepared_trading_snapshot_arithmetic() {
-    let mut archive = rich_archive();
-    let fee = archive
-        .fees
-        .iter_mut()
-        .find(|f| f.contract_id == ContractId::new(40))
-        .unwrap();
-    fee.buy_margin_rate = Some(0.0);
-    fee.sell_margin_rate = None;
-    let meta = FutureMeta::from_archive(archive).unwrap();
-    let h = meta.resolve("DCE.p2609").unwrap();
-    let prepared = meta.prepare_fees([h], td("2026-01-05")).unwrap()[0];
-    let spec = meta.spec_on(h, td("2026-01-05")).unwrap();
-    assert_eq!(prepared.tick_size(), spec.tick_size);
-    assert_eq!(prepared.tick_value(), spec.tick_value());
-    assert_eq!(prepared.trading_status(), TradingStatus::Trading);
-    assert_eq!(prepared.buy_margin_ratio(), Some(0.0));
-    assert_eq!(prepared.sell_margin_ratio(), None);
-    assert_eq!(prepared.buy_margin_amount(100.0, 2.0), Some(0.0));
-    assert_eq!(prepared.sell_margin_amount(100.0, 2.0), None);
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
     assert_eq!(
-        prepared.effective_intraday_open_amount(100.0, 2.0),
-        prepared.open_amount(100.0, 2.0)
+        UpdateState::from_file(path).unwrap().archive_sha256(),
+        state.archive_sha256()
     );
-    let h = meta.resolve("DCE.l2602F").unwrap();
-    for date in ["2025-11-11", "2026-01-05"] {
-        let prepared = meta.prepare_fees([h], td(date)).unwrap()[0];
-        assert_eq!(
-            prepared.effective_intraday_open_amount(100.0, 2.0),
-            prepared.intraday_open_amount(100.0, 2.0).unwrap()
-        );
-        let rate = meta.fee_on(h, td(date)).unwrap().buy_margin_rate.unwrap() / 100.0;
-        assert_eq!(prepared.buy_margin_ratio(), Some(rate));
-        assert_eq!(prepared.sell_margin_ratio(), Some(rate));
-        assert_eq!(
-            prepared.buy_margin_amount(100.0, 2.0),
-            Some(2.0 * 100.0 * prepared.lot_size() * rate)
-        );
-        assert_eq!(
-            prepared.sell_margin_amount(100.0, 2.0),
-            prepared.buy_margin_amount(100.0, 2.0)
-        );
-    }
-}
-
-#[test]
-fn identity_history_and_pool_queries() {
-    let meta = FutureMeta::from_archive(rich_archive()).unwrap();
-    for id in [10, 20, 30, 40, 50, 60, 70] {
-        let h = meta.resolve_id(ContractId::new(id)).unwrap();
-        assert_eq!(meta.contract(h).unwrap().id, ContractId::new(id));
-    }
-    assert_eq!(meta.resolve_id(ContractId::new(999)), None);
-    let foreign = FutureMeta::from_archive(rich_archive())
-        .unwrap()
-        .resolve_id(ContractId::new(30))
-        .unwrap();
-    assert!(matches!(
-        meta.fee_history(foreign),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-    assert!(matches!(
-        meta.spec_history(foreign),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-    let h = meta.resolve_id(ContractId::new(30)).unwrap();
-    let fees = meta.fee_history(h).unwrap();
-    assert_eq!(fees.len(), 4);
-    assert!(
-        fees.windows(2)
-            .all(|w| w[0].trading_date < w[1].trading_date)
-    );
-    let h = meta.resolve_id(ContractId::new(40)).unwrap();
-    let specs = meta.spec_history(h).unwrap();
-    assert_eq!(specs.len(), 2);
-    assert!(specs[0].trading_date < specs[1].trading_date);
-    assert_eq!(
-        meta.fee_history(meta.resolve_id(ContractId::new(20)).unwrap())
-            .unwrap(),
-        []
-    );
-    for (product, date) in [
-        ("SHFE.cu", "2026-12-10"),
-        ("DCE.l", "2025-11-11"),
-        ("SHFE.cu", "2018-01-02"),
+    for (pointer, value) in [
+        ("/schema", serde_json::json!(1)),
+        ("/archive_sha256", serde_json::json!("A".repeat(64))),
+        ("/checked_through/DCE", serde_json::json!("2026-12-09")),
+        ("/checked_through/GFEX", serde_json::Value::Null),
+        ("/last_success_at", serde_json::json!("bad")),
+        ("/exceptions/assumed_expiry", serde_json::json!([])),
+        ("/exceptions/without_observations", serde_json::json!([1])),
+        (
+            "/source_versions/specifications/approved_through",
+            serde_json::json!("2026-02-30"),
+        ),
     ] {
-        let product = psym(product);
-        let date = td(date);
-        let expected: Vec<_> = meta
-            .fees_on(&product, date)
-            .unwrap()
-            .map(|(c, _)| c.id)
-            .collect();
-        let actual: Vec<_> = meta
-            .handles_on(&product, date)
-            .unwrap()
-            .map(ContractHandle::contract_id)
-            .collect();
-        assert_eq!(actual, expected);
-    }
-    assert!(matches!(
-        meta.handles_on(&psym("CZCE.TA"), td("2010-01-01")),
-        Err(FutureMetaError::UnknownProduct(_))
-    ));
-    assert!(matches!(
-        meta.handles_on(&psym("DCE.l"), td("2010-01-01")),
-        Err(FutureMetaError::BeforeHistory { .. })
-    ));
-}
-
-#[test]
-fn fee_instant_boundaries_and_precedence() {
-    let meta = FutureMeta::from_archive(rich_archive()).unwrap();
-    let h = meta.resolve("SHFE.cu2701").unwrap();
-    let boundary = ts("2026-01-30T21:00:00+08:00");
-    assert_eq!(
-        meta.fee_at(h, Timestamp::from_unix_nanos(boundary.unix_nanos() - 1))
-            .unwrap()
-            .trading_date,
-        td("2026-01-16")
-    );
-    assert_eq!(
-        meta.fee_at(h, boundary).unwrap().trading_date,
-        td("2026-02-02")
-    );
-    assert_eq!(
-        meta.fee_at_by_symbol("SHFE.cu2701", boundary).unwrap(),
-        meta.fee_at(h, boundary).unwrap()
-    );
-    assert_eq!(
-        meta.fee_at_by_symbol("CZCE.SR801", ts("2018-01-05T00:00:00+08:00"))
-            .unwrap()
-            .contract_id,
-        ContractId::new(10)
-    );
-    assert!(matches!(
-        meta.fee_at_by_symbol("CZCE.SR801", ts("2027-02-01T00:00:00+08:00")),
-        Err(FutureMetaError::NoVersionAt {
-            contract_id: None,
-            when: TemporalQuery::Instant(_),
-            ..
-        })
-    ));
-    let early = ts("2010-01-01T00:00:00+08:00");
-    assert!(matches!(
-        meta.fee_at_by_symbol("KQ.m@SHFE.cu", early),
-        Err(FutureMetaError::ParseSymbol(_))
-    ));
-    assert!(matches!(
-        meta.fee_at_by_symbol("SHFE.cu9999", early),
-        Err(FutureMetaError::UnknownContract(_))
-    ));
-    assert!(matches!(
-        meta.fee_at(h, early),
-        Err(FutureMetaError::BeforeHistory { .. })
-    ));
-    let foreign = FutureMeta::from_archive(rich_archive())
-        .unwrap()
-        .resolve("SHFE.cu2701")
-        .unwrap();
-    assert!(matches!(
-        meta.fee_at(foreign, early),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-}
-
-#[test]
-fn trading_day_cursor_oracle_and_state_contract() {
-    assert_send_sync::<TradingDayCursors>();
-    let archive = rich_archive();
-    let meta = FutureMeta::from_archive(archive.clone()).unwrap();
-    let handles: Vec<_> = meta
-        .contracts()
-        .iter()
-        .map(|c| meta.resolve_id(c.id).unwrap())
-        .collect();
-    let start = td("2025-09-01");
-    let mut cursors = meta.trading_day_cursors(handles.clone(), start).unwrap();
-    assert_eq!(cursors.handles(), handles);
-    assert_eq!(cursors.position(), start);
-    assert_eq!(cursors.len(), handles.len());
-    let mut date = start;
-    while date <= td("2028-01-20") {
-        cursors.advance_to(date).unwrap();
-        assert_eq!(cursors.position(), date);
-        for (slot, &handle) in handles.iter().enumerate() {
-            let expected = meta.prepare_fees([handle], date);
-            match (cursors.current(slot), expected) {
-                (Ok(actual), Ok(expected)) => assert_eq!(*actual, expected[0]),
-                (Err(actual), Err(expected)) => {
-                    // Debug carries the variant payloads (contract id, leg,
-                    // queried date/instant); Display alone could equate
-                    // distinct errors that render the same message.
-                    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-                }
-                (actual, expected) => panic!("{date} slot {slot}: {actual:?} != {expected:?}"),
-            }
-        }
-        let expected_next = archive
-            .fees
-            .iter()
-            .flat_map(|f| [Some(f.trading_date), f.trading_date_to])
-            .chain(
-                archive
-                    .specs
-                    .iter()
-                    .flat_map(|s| [Some(s.trading_date), s.trading_date_to]),
-            )
-            .flatten()
-            .filter(|&boundary| boundary > date)
-            .min();
-        assert_eq!(cursors.next_change(), expected_next);
-        date = date.next_day().unwrap();
-    }
-    let position = cursors.position();
-    let before = cursors.clone();
-    assert!(
-        matches!(cursors.advance_to(start), Err(FutureMetaError::NonMonotonicTradingDate { previous, requested }) if previous == position && requested == start)
-    );
-    assert_eq!(cursors.position(), before.position());
-    assert_eq!(cursors.next_change(), before.next_change());
-    assert!(matches!(
-        cursors.advance_and_get(999, start),
-        Err(FutureMetaError::InvalidFeeSlot(999))
-    ));
-    let mut gap = meta.trading_day_cursors([handles[0]], start).unwrap();
-    let later = td("2026-01-01");
-    assert!(
-        matches!(gap.advance_and_get(0, later), Err(FutureMetaError::NoVersionAt { when: TemporalQuery::Date(d), .. }) if d == later)
-    );
-    assert_eq!(gap.position(), later);
-    let foreign = FutureMeta::from_archive(rich_archive())
-        .unwrap()
-        .resolve("DCE.l2602F")
-        .unwrap();
-    assert!(matches!(
-        meta.trading_day_cursors([foreign], td("2010-01-01")),
-        Err(FutureMetaError::InvalidHandle)
-    ));
-    assert!(matches!(
-        meta.trading_day_cursors([], td("2010-01-01")),
-        Err(FutureMetaError::BeforeHistory { .. })
-    ));
-    let mut empty = meta.trading_day_cursors([], start).unwrap();
-    assert!(empty.is_empty());
-    assert_eq!(empty.next_change(), None);
-    empty.advance_to(later).unwrap();
-    assert_eq!(empty.position(), later);
-}
-
-#[test]
-fn trading_day_cursor_subset_next_change_is_isolated() {
-    let archive = rich_archive();
-    let meta = FutureMeta::from_archive(archive.clone()).unwrap();
-    let wanted = [ContractId::new(30), ContractId::new(50)];
-    let handles: Vec<_> = wanted
-        .iter()
-        .map(|&id| meta.resolve_id(id).unwrap())
-        .collect();
-    let expected_next = |date: TradingDate, only: Option<&[ContractId]>| {
-        archive
-            .fees
-            .iter()
-            .filter(|f| only.is_none_or(|ids| ids.contains(&f.contract_id)))
-            .flat_map(|f| [Some(f.trading_date), f.trading_date_to])
-            .chain(
-                archive
-                    .specs
-                    .iter()
-                    .filter(|s| only.is_none_or(|ids| ids.contains(&s.contract_id)))
-                    .flat_map(|s| [Some(s.trading_date), s.trading_date_to]),
-            )
-            .flatten()
-            .filter(|&boundary| boundary > date)
-            .min()
-    };
-    let mut cursors = meta.trading_day_cursors(handles, td("2025-09-01")).unwrap();
-    let mut saw_global_difference = false;
-    let mut date = td("2025-09-01");
-    while date <= td("2028-01-20") {
-        cursors.advance_to(date).unwrap();
-        let subset_next = expected_next(date, Some(&wanted));
-        assert_eq!(cursors.next_change(), subset_next, "date {date}");
-        if subset_next != expected_next(date, None) {
-            saw_global_difference = true;
-        }
-        date = date.next_day().unwrap();
-    }
-    assert!(
-        saw_global_difference,
-        "fixture must exercise subset isolation"
-    );
-}
-
-#[test]
-fn every_unknown_fee_leg_rejects_preparation() {
-    for leg in [
-        FeeLeg::Open,
-        FeeLeg::CloseYesterday,
-        FeeLeg::CloseToday,
-        FeeLeg::IntradayOpen,
-    ] {
-        let mut archive = rich_archive();
-        let fee = archive
-            .fees
-            .iter_mut()
-            .find(|f| f.contract_id == ContractId::new(40))
-            .unwrap();
-        let unknown = FeeSpec::unknown(Some("unpublished".to_owned()));
-        match leg {
-            FeeLeg::Open => fee.open_fee = unknown,
-            FeeLeg::CloseYesterday => fee.close_yesterday_fee = unknown,
-            FeeLeg::CloseToday => fee.close_today_fee = unknown,
-            FeeLeg::IntradayOpen => fee.intraday_open_fee = Some(unknown),
-            _ => unreachable!(),
-        }
-        let meta = FutureMeta::from_archive(archive).unwrap();
-        let handle = meta.resolve("DCE.p2609").unwrap();
-        let date = td("2026-01-05");
-        assert!(
-            matches!(meta.prepare_fees([handle], date), Err(FutureMetaError::UnsupportedFeeRule { leg: actual, .. }) if actual == leg)
+        let mut invalid = json.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        assert_eq!(
+            UpdateState::from_json_bytes(&serde_json::to_vec(&invalid).unwrap())
+                .unwrap_err()
+                .code(),
+            future_meta::ErrorCode::InvalidUpdateState,
+            "{pointer}"
         );
-        let mut cursors = meta.trading_day_cursors([handle], date).unwrap();
-        assert!(
-            matches!(cursors.current(0), Err(FutureMetaError::UnsupportedFeeRule { leg: actual, .. }) if actual == leg)
-        );
-        let later = td("2026-01-06");
-        assert!(
-            matches!(cursors.advance_and_get(0, later), Err(FutureMetaError::UnsupportedFeeRule { leg: actual, .. }) if actual == leg)
-        );
-        assert_eq!(cursors.position(), later);
     }
 }

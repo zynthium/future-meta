@@ -1,10 +1,13 @@
+use future_meta::authoring::{
+    Contract, ContractBuilder, ContractFee, ContractFeeBuilder, ContractSpec, ContractSpecBuilder,
+    FeeArchiveBuilder,
+};
 use std::io::Write;
 
 use future_meta::{
-    Contract, ContractFee, ContractId, ContractSpec, ContractSymbol, Exchange, FeeArchive, FeeLeg,
-    FeeSpec, FutureMetaError, InvalidArchiveError, NonContractKind, ParseSymbolError,
-    ProductSymbol, SCHEMA_VERSION, TemporalQuery, Timestamp, TradingDate, TradingStatus, VERSION,
-    VersionKind,
+    ContractId, ContractSymbol, Exchange, FeeArchive, FeeLeg, FeeSpec, FutureMetaError,
+    InvalidArchiveError, NonContractKind, ParseSymbolError, ProductSymbol, SCHEMA_VERSION,
+    TemporalQuery, Timestamp, TradingDate, TradingStatus, VERSION, VersionKind,
 };
 
 fn td(s: &str) -> TradingDate {
@@ -50,8 +53,8 @@ fn minimal_valid_archive() -> FeeArchive {
             td("2026-01-05"),
             ts("2026-01-05T00:00:00+08:00"),
         )
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(10.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(10.0)
         .open_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_yesterday_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_today_fee(FeeSpec::zero())
@@ -136,8 +139,8 @@ fn fixed_wire_v5_sample_archive() -> FeeArchive {
             td("2018-01-02"),
             ts("2018-01-02T00:00:00+08:00"),
         )
-        .buy_margin_rate(7.0)
-        .sell_margin_rate(7.0)
+        .buy_margin_percent(7.0)
+        .sell_margin_percent(7.0)
         .open_fee(FeeSpec::cny_per_lot(3.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -150,8 +153,8 @@ fn fixed_wire_v5_sample_archive() -> FeeArchive {
             td("2025-10-29"),
             ts("2025-10-28T21:00:00+08:00"),
         )
-        .buy_margin_rate(8.0)
-        .sell_margin_rate(8.0)
+        .buy_margin_percent(8.0)
+        .sell_margin_percent(8.0)
         .open_fee(FeeSpec::cny_per_lot(2.0).unwrap())
         .close_yesterday_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_today_fee(FeeSpec::zero())
@@ -177,8 +180,8 @@ fn fixed_wire_v5_sample_archive() -> FeeArchive {
             td("2026-01-12"),
             ts("2026-01-09T21:00:00+08:00"),
         )
-        .buy_margin_rate(9.0)
-        .sell_margin_rate(9.0)
+        .buy_margin_percent(9.0)
+        .sell_margin_percent(9.0)
         .open_fee(FeeSpec::unknown(Some("pending exchange rule".to_owned())))
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -192,8 +195,8 @@ fn fixed_wire_v5_sample_archive() -> FeeArchive {
             td("2026-12-10"),
             ts("2026-12-09T21:00:00+08:00"),
         )
-        .buy_margin_rate(9.0)
-        .sell_margin_rate(10.0)
+        .buy_margin_percent(9.0)
+        .sell_margin_percent(10.0)
         .open_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
@@ -233,8 +236,8 @@ fn fixed_wire_v5_sample_v2_archive() -> FeeArchive {
             td("2026-12-11"),
             ts("2026-12-10T21:00:00+08:00"),
         )
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(11.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(11.0)
         .open_fee(FeeSpec::cny_per_lot(12.5).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::cny_per_lot(25.0).unwrap())
@@ -434,8 +437,8 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
             td("2018-01-02"),
             ts("2018-01-02T00:00:00+08:00"),
         )
-        .buy_margin_rate(7.0)
-        .sell_margin_rate(7.0)
+        .buy_margin_percent(7.0)
+        .sell_margin_percent(7.0)
         .open_fee(FeeSpec::cny_per_lot(3.0).unwrap())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -489,12 +492,12 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
 
     // #4 InvalidNumber (`lot_size <= 0`, `-0.0` margin, `> 100.0`)
     let mut neg_zero_margin = minimal_valid_archive();
-    neg_zero_margin.fees[0].buy_margin_rate = Some(-0.0);
+    neg_zero_margin.fees[0].buy_margin_percent = Some(-0.0);
     assert!(matches!(
         neg_zero_margin.validate(),
         Err(FutureMetaError::InvalidArchive(
             InvalidArchiveError::InvalidNumber {
-                field: "buy_margin_rate",
+                field: "buy_margin_percent",
                 ..
             }
         ))
@@ -700,8 +703,8 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
             td("2026-01-05"),
             ts("2026-01-05T00:00:00+08:00"),
         )
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(10.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(10.0)
         .open_fee(FeeSpec::zero())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -788,19 +791,32 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
 }
 
 #[test]
-fn fixed_wire_v5_sample_fixture_roundtrips_and_matches_bytes() {
-    let fixture_bytes: &[u8] = include_bytes!("fixtures/wire_v5_sample.fmeta.zst");
-    let expected = fixed_wire_v5_sample_archive();
-    let decoded = FeeArchive::decode(fixture_bytes).expect("fixture must decode cleanly");
-    assert_eq!(decoded, expected);
-    assert_eq!(decoded.generated_at.unix_nanos(), 1_796_899_843_459_459_000);
-    assert_eq!(decoded.encode().unwrap(), fixture_bytes);
-
-    let v2 = fixed_wire_v5_sample_v2_archive();
-    let v2_bytes: &[u8] = include_bytes!("fixtures/wire_v5_sample_v2.fmeta.zst");
-    let decoded_v2 = FeeArchive::decode(v2_bytes).expect("v2 fixture must decode cleanly");
-    assert_eq!(decoded_v2, v2);
-    assert_eq!(decoded_v2.encode().unwrap(), v2_bytes);
+fn fixed_wire_v5_sample_rejects_unset_margins_without_changing_format() {
+    for bytes in [
+        include_bytes!("fixtures/wire_v5_sample.fmeta.zst").as_slice(),
+        include_bytes!("fixtures/wire_v5_sample_v2.fmeta.zst").as_slice(),
+    ] {
+        assert!(matches!(
+            FeeArchive::decode(bytes),
+            Err(FutureMetaError::InvalidArchive(
+                InvalidArchiveError::InvalidNumber {
+                    field: "buy_margin_percent",
+                    ..
+                }
+            ))
+        ));
+    }
+    for mut archive in [
+        fixed_wire_v5_sample_archive(),
+        fixed_wire_v5_sample_v2_archive(),
+    ] {
+        for fee in &mut archive.fees {
+            fee.buy_margin_percent.get_or_insert(0.0);
+            fee.sell_margin_percent.get_or_insert(0.0);
+        }
+        let bytes = archive.encode().unwrap();
+        assert_eq!(FeeArchive::decode(&bytes).unwrap(), archive);
+    }
 }
 
 #[test]
@@ -1006,8 +1022,7 @@ fn reader_decoding_validates_and_preserves_error_sources() {
 
 #[test]
 fn contract_builder_defaults_and_optional_dates() {
-    let builder: future_meta::ContractBuilder =
-        Contract::builder(ContractId::new(1), csym("SHFE.cu2605"));
+    let builder: ContractBuilder = Contract::builder(ContractId::new(1), csym("SHFE.cu2605"));
     let empty = builder.clone().build();
     assert_eq!((empty.listing_date, empty.expiry_date), (None, None));
     let date = td("2026-01-05");
@@ -1035,7 +1050,7 @@ fn contract_builder_defaults_and_optional_dates() {
 fn spec_builder_defaults_require_validation_and_support_endpoints() {
     let archive = minimal_valid_archive();
     let original = &archive.specs[0];
-    let builder: future_meta::ContractSpecBuilder = ContractSpec::builder(
+    let builder: ContractSpecBuilder = ContractSpec::builder(
         original.contract_id,
         original.trading_date,
         original.effective_from,
@@ -1119,8 +1134,8 @@ fn builder_single_endpoint_fails_validation() {
 
     let fee = &archive.fees[0];
     let fee_date_only = ContractFee::builder(fee.contract_id, fee.trading_date, fee.effective_from)
-        .maybe_buy_margin_rate(fee.buy_margin_rate)
-        .maybe_sell_margin_rate(fee.sell_margin_rate)
+        .maybe_buy_margin_percent(fee.buy_margin_percent)
+        .maybe_sell_margin_percent(fee.sell_margin_percent)
         .open_fee(fee.open_fee.clone())
         .close_yesterday_fee(fee.close_yesterday_fee.clone())
         .close_today_fee(fee.close_today_fee.clone())
@@ -1143,7 +1158,7 @@ fn builder_single_endpoint_fails_validation() {
 
 #[test]
 fn fee_builder_preserves_unknown_defaults_and_optional_values() {
-    let builder: future_meta::ContractFeeBuilder = ContractFee::builder(
+    let builder: ContractFeeBuilder = ContractFee::builder(
         ContractId::new(1),
         td("2026-01-05"),
         ts("2026-01-05T00:00:00+08:00"),
@@ -1155,7 +1170,7 @@ fn fee_builder_preserves_unknown_defaults_and_optional_values() {
     assert_eq!(empty.close_today_fee, unknown);
     assert_eq!(empty.trading_status, TradingStatus::Unknown);
     assert_eq!(
-        (empty.buy_margin_rate, empty.sell_margin_rate),
+        (empty.buy_margin_percent, empty.sell_margin_percent),
         (None, None)
     );
     assert_eq!(empty.intraday_open_fee, None);
@@ -1163,8 +1178,8 @@ fn fee_builder_preserves_unknown_defaults_and_optional_values() {
     let end_date = td("2026-05-16");
     let end_at = ts("2026-05-15T21:00:00+08:00");
     let configured = builder
-        .buy_margin_rate(10.0)
-        .sell_margin_rate(12.0)
+        .buy_margin_percent(10.0)
+        .sell_margin_percent(12.0)
         .open_fee(FeeSpec::zero())
         .close_yesterday_fee(FeeSpec::zero())
         .close_today_fee(FeeSpec::zero())
@@ -1173,7 +1188,7 @@ fn fee_builder_preserves_unknown_defaults_and_optional_values() {
         .until(end_date, end_at);
     let fee = configured.clone().build();
     assert_eq!(
-        (fee.buy_margin_rate, fee.sell_margin_rate),
+        (fee.buy_margin_percent, fee.sell_margin_percent),
         (Some(10.0), Some(12.0))
     );
     assert_eq!(fee.intraday_open_fee, Some(FeeSpec::zero()));
@@ -1189,8 +1204,8 @@ fn fee_builder_preserves_unknown_defaults_and_optional_values() {
     assert_eq!(
         configured
             .clone()
-            .maybe_buy_margin_rate(Some(10.0))
-            .maybe_sell_margin_rate(Some(12.0))
+            .maybe_buy_margin_percent(Some(10.0))
+            .maybe_sell_margin_percent(Some(12.0))
             .maybe_intraday_open_fee(Some(FeeSpec::zero()))
             .trading_date_to(end_date)
             .effective_to(end_at)
@@ -1206,14 +1221,14 @@ fn fee_builder_preserves_unknown_defaults_and_optional_values() {
         configured.clone().build()
     );
     let cleared = configured
-        .maybe_buy_margin_rate(None)
-        .maybe_sell_margin_rate(None)
+        .maybe_buy_margin_percent(None)
+        .maybe_sell_margin_percent(None)
         .maybe_intraday_open_fee(None)
         .maybe_trading_date_to(None)
         .maybe_effective_to(None)
         .build();
     assert_eq!(
-        (cleared.buy_margin_rate, cleared.sell_margin_rate),
+        (cleared.buy_margin_percent, cleared.sell_margin_percent),
         (None, None)
     );
     assert_eq!(cleared.intraday_open_fee, None);
@@ -1226,7 +1241,7 @@ fn fee_builder_preserves_unknown_defaults_and_optional_values() {
 #[test]
 fn archive_builder_defaults_and_tables() {
     let archive = minimal_valid_archive();
-    let builder: future_meta::FeeArchiveBuilder = FeeArchive::builder(
+    let builder: FeeArchiveBuilder = FeeArchive::builder(
         archive.generated_at,
         archive.history_start,
         archive.last_fee_change_date,
@@ -1242,4 +1257,56 @@ fn archive_builder_defaults_and_tables() {
             .build(),
         archive
     );
+}
+
+#[test]
+fn semantic_modules_and_margin_units() {
+    use future_meta::authoring::*;
+    use future_meta::prelude::*;
+    let fee = ContractFee::builder(
+        ContractId::new(1),
+        TradingDate::parse("2026-01-05").unwrap(),
+        Timestamp::parse("2026-01-05T00:00:00+08:00").unwrap(),
+    )
+    .buy_margin_percent(8.0)
+    .sell_margin_percent(12.5)
+    .build();
+    assert_eq!(fee.buy_margin_ratio(), Some(0.08));
+    assert_eq!(fee.sell_margin_ratio(), Some(0.125));
+    let cleared = ContractFee::builder(fee.contract_id, fee.trading_date, fee.effective_from)
+        .buy_margin_percent(0.0)
+        .build();
+    assert_eq!(cleared.buy_margin_ratio(), Some(0.0));
+    assert_eq!(cleared.sell_margin_ratio(), None);
+    assert_eq!(ErrorCode::InvalidHandle.as_str(), "INVALID_HANDLE");
+}
+
+#[test]
+fn archive_margins_are_mandatory_finite_unsigned_percentages() {
+    for field in ["buy_margin_percent", "sell_margin_percent"] {
+        for value in [
+            None,
+            Some(-0.0),
+            Some(-1.0),
+            Some(100.01),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            let mut archive = minimal_valid_archive();
+            if field == "buy_margin_percent" {
+                archive.fees[0].buy_margin_percent = value;
+            } else {
+                archive.fees[0].sell_margin_percent = value;
+            }
+            assert!(
+                matches!(archive.validate(),Err(FutureMetaError::InvalidArchive(InvalidArchiveError::InvalidNumber{field:actual,..}))if actual==field)
+            );
+        }
+    }
+    for value in [0.0, 100.0] {
+        let mut archive = minimal_valid_archive();
+        archive.fees[0].buy_margin_percent = Some(value);
+        archive.fees[0].sell_margin_percent = Some(value);
+        archive.validate().unwrap();
+    }
 }

@@ -91,16 +91,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut products = Vec::new();
     let mut cursor_handle: Option<ContractHandle> = None;
 
-    for c in meta.contracts() {
+    for c in &meta.all_on(anchor_date)? {
         let Ok(h) = meta.resolve_on(c.symbol.as_str(), anchor_date) else {
             continue;
         };
-        if meta.fee_on(h, anchor_date).is_err() {
+        if meta.get_on(h, anchor_date).is_err() {
             continue;
         }
         if cursor_handle.is_none()
             && c.expiry_date.is_none()
-            && meta.prepare_fees([h], anchor_date).is_ok()
+            && meta
+                .get_on(h, anchor_date)
+                .and_then(|s| s.prepare())
+                .map(|_| ())
+                .is_ok()
         {
             cursor_handle = Some(h);
         }
@@ -120,7 +124,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => active_handles
             .iter()
             .copied()
-            .find(|&h| meta.prepare_fees([h], anchor_date).is_ok())
+            .find(|&h| {
+                meta.get_on(h, anchor_date)
+                    .and_then(|s| s.prepare())
+                    .map(|_| ())
+                    .is_ok()
+            })
             .ok_or("archive has no preparable active contract")?,
     };
 
@@ -166,7 +175,7 @@ fn run_prepared_and_cursor_benchmarks(
         data.config.load_iters,
     )?;
     print_measurement(
-        "FutureMeta::prepare_fees(all_active)",
+        "ContractState::prepare(all_active)",
         data.config.load_iters,
         prepare_all_dur,
     );
@@ -191,7 +200,7 @@ fn run_prepared_and_cursor_benchmarks(
         data.config.query_iters,
     )?;
     print_measurement(
-        "FeeCursors::advance_and_get(fast_path)",
+        "Cursors::advance_and_get(fast_path)",
         data.config.query_iters,
         fast_dur,
     );
@@ -203,12 +212,12 @@ fn run_query_benchmarks(data: &BenchmarkData<'_>) {
         let sym = &data.contract_symbols[i % data.contract_symbols.len()];
         let f = data
             .meta
-            .fee_on_by_symbol(sym, data.anchor_date)
+            .get_on(sym, data.anchor_date)
             .expect("active symbol has fee");
-        black_box(f.buy_margin_rate);
+        black_box(f.buy_margin_percent);
     });
     print_measurement(
-        "FutureMeta::fee_on_by_symbol",
+        "FutureMeta::get_on(symbol)",
         data.config.query_iters,
         fee_by_sym_dur,
     );
@@ -217,50 +226,41 @@ fn run_query_benchmarks(data: &BenchmarkData<'_>) {
         let h = data.contract_handles[i % data.contract_handles.len()];
         let f = data
             .meta
-            .fee_on(h, data.anchor_date)
+            .get_on(h, data.anchor_date)
             .expect("active handle has fee");
-        black_box(f.buy_margin_rate);
+        black_box(f.buy_margin_percent);
     });
     print_measurement(
-        "FutureMeta::fee_on",
+        "FutureMeta::get_on(handle)",
         data.config.query_iters,
         fee_on_handle_dur,
     );
 
-    let spec_on_dur = measure_loop(data.config.query_iters, |i| {
+    let state_at_dur = measure_loop(data.config.query_iters, |i| {
         let h = data.contract_handles[i % data.contract_handles.len()];
         let s = data
             .meta
-            .spec_on(h, data.anchor_date)
-            .expect("active handle has spec");
+            .get_at(h, data.anchor_instant)
+            .expect("active handle has state at instant");
         black_box(s.lot_size);
     });
-    print_measurement("FutureMeta::spec_on", data.config.query_iters, spec_on_dur);
-
-    let spec_at_dur = measure_loop(data.config.query_iters, |i| {
-        let h = data.contract_handles[i % data.contract_handles.len()];
-        let s = data
-            .meta
-            .spec_at(h, data.anchor_instant)
-            .expect("active handle has spec at instant");
-        black_box(s.lot_size);
-    });
-    print_measurement("FutureMeta::spec_at", data.config.query_iters, spec_at_dur);
+    print_measurement(
+        "FutureMeta::get_at(handle)",
+        data.config.query_iters,
+        state_at_dur,
+    );
 
     let prod_dur = measure_loop(data.config.query_iters, |i| {
         let p = &data.products[i % data.products.len()];
         let count = data
             .meta
-            .fees_on(p, data.anchor_date)
+            .product_on(p, data.anchor_date)
+            .map(IntoIterator::into_iter)
             .expect("known product")
             .count();
         black_box(count);
     });
-    print_measurement(
-        "FutureMeta::fees_on(iter)",
-        data.config.query_iters,
-        prod_dur,
-    );
+    print_measurement("FutureMeta::product_on", data.config.query_iters, prod_dur);
 }
 
 fn measure_loop(iterations: usize, mut f: impl FnMut(usize)) -> Duration {
@@ -298,7 +298,7 @@ fn measure_index_build(
         let start = Instant::now();
         let meta = FutureMeta::from_archive(cloned)?;
         elapsed += start.elapsed();
-        black_box(meta.contracts().len());
+        black_box(meta.diagnostics().contract_count);
     }
     Ok(elapsed)
 }
@@ -310,7 +310,7 @@ fn measure_encoded_load(
     let start = Instant::now();
     for _ in 0..iterations {
         let meta = FutureMeta::from_encoded_bytes(bytes)?;
-        black_box(meta.contracts().len());
+        black_box(meta.diagnostics().contract_count);
     }
     Ok(start.elapsed())
 }
@@ -323,7 +323,11 @@ fn measure_prepare_fees(
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
     for _ in 0..iterations {
-        let prepared = meta.prepare_fees(handles.iter().copied(), date)?;
+        let prepared = handles
+            .iter()
+            .copied()
+            .map(|h| meta.get_on(h, date).and_then(|s| s.prepare()))
+            .collect::<Result<Vec<_>, _>>()?;
         black_box(prepared.len());
     }
     Ok(start.elapsed())

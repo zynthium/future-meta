@@ -195,9 +195,9 @@ pub struct ContractFee {
     /// Contract ID owning this fee version.
     pub contract_id: ContractId,
     /// Long-side margin rate percentage (`0.0..=100.0`) when published.
-    pub buy_margin_rate: Option<f64>,
+    pub buy_margin_percent: Option<f64>,
     /// Short-side margin rate percentage (`0.0..=100.0`) when published.
-    pub sell_margin_rate: Option<f64>,
+    pub sell_margin_percent: Option<f64>,
     /// Opening fee specification.
     pub open_fee: FeeSpec,
     /// Closing yesterday position fee specification.
@@ -219,6 +219,18 @@ pub struct ContractFee {
 }
 
 impl ContractFee {
+    /// Buy margin as a decimal ratio, or `None` when unknown.
+    #[must_use]
+    pub fn buy_margin_ratio(&self) -> Option<f64> {
+        self.buy_margin_percent.map(|p| p / 100.0)
+    }
+
+    /// Sell margin as a decimal ratio, or `None` when unknown.
+    #[must_use]
+    pub fn sell_margin_ratio(&self) -> Option<f64> {
+        self.sell_margin_percent.map(|p| p / 100.0)
+    }
+
     /// Start building a [`ContractFee`] record without sorting or validation.
     /// Unset fees and trading status remain unknown; omitted fees never mean zero.
     #[must_use]
@@ -230,8 +242,8 @@ impl ContractFee {
         ContractFeeBuilder {
             value: Self {
                 contract_id,
-                buy_margin_rate: None,
-                sell_margin_rate: None,
+                buy_margin_percent: None,
+                sell_margin_percent: None,
                 open_fee: FeeSpec::Unknown { raw_text: None },
                 close_yesterday_fee: FeeSpec::Unknown { raw_text: None },
                 close_today_fee: FeeSpec::Unknown { raw_text: None },
@@ -479,12 +491,10 @@ impl FeeArchive {
 
             let contract = &self.contracts[target_cidx];
             for (field, margin) in [
-                ("buy_margin_rate", f.buy_margin_rate),
-                ("sell_margin_rate", f.sell_margin_rate),
+                ("buy_margin_percent", f.buy_margin_percent),
+                ("sell_margin_percent", f.sell_margin_percent),
             ] {
-                if let Some(v) = margin
-                    && (!v.is_finite() || v.is_sign_negative() || v > 100.0)
-                {
+                if margin.is_none_or(|v| !v.is_finite() || v.is_sign_negative() || v > 100.0) {
                     return Err(InvalidArchiveError::InvalidNumber {
                         contract: f.contract_id,
                         field,
@@ -1066,31 +1076,31 @@ pub struct ContractFeeBuilder {
 }
 
 impl ContractFeeBuilder {
-    /// Set the `buy_margin_rate` field.
+    /// Set the `buy_margin_percent` field.
     #[must_use]
-    pub const fn buy_margin_rate(mut self, rate_pct: f64) -> Self {
-        self.value.buy_margin_rate = Some(rate_pct);
+    pub const fn buy_margin_percent(mut self, rate_pct: f64) -> Self {
+        self.value.buy_margin_percent = Some(rate_pct);
         self
     }
 
-    /// Set or clear the `buy_margin_rate` field.
+    /// Set or clear the `buy_margin_percent` field.
     #[must_use]
-    pub const fn maybe_buy_margin_rate(mut self, rate_pct: Option<f64>) -> Self {
-        self.value.buy_margin_rate = rate_pct;
+    pub const fn maybe_buy_margin_percent(mut self, rate_pct: Option<f64>) -> Self {
+        self.value.buy_margin_percent = rate_pct;
         self
     }
 
-    /// Set the `sell_margin_rate` field.
+    /// Set the `sell_margin_percent` field.
     #[must_use]
-    pub const fn sell_margin_rate(mut self, rate_pct: f64) -> Self {
-        self.value.sell_margin_rate = Some(rate_pct);
+    pub const fn sell_margin_percent(mut self, rate_pct: f64) -> Self {
+        self.value.sell_margin_percent = Some(rate_pct);
         self
     }
 
-    /// Set or clear the `sell_margin_rate` field.
+    /// Set or clear the `sell_margin_percent` field.
     #[must_use]
-    pub const fn maybe_sell_margin_rate(mut self, rate_pct: Option<f64>) -> Self {
-        self.value.sell_margin_rate = rate_pct;
+    pub const fn maybe_sell_margin_percent(mut self, rate_pct: Option<f64>) -> Self {
+        self.value.sell_margin_percent = rate_pct;
         self
     }
 

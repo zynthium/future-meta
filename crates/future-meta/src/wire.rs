@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::SCHEMA_VERSION;
 use crate::error::FutureMetaError;
@@ -234,6 +235,38 @@ impl FeeArchive {
 }
 
 pub(crate) fn decode_reader<R: Read>(reader: R) -> Result<FeeArchive> {
+    decode_reader_with_sha256(reader).map(|(archive, _)| archive)
+}
+
+struct HashingReader<R> {
+    inner: R,
+    hash: Sha256,
+}
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+pub(crate) fn format_sha256_hex(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+pub(crate) fn decode_reader_with_sha256<R: Read>(reader: R) -> Result<(FeeArchive, [u8; 32])> {
+    let reader = HashingReader {
+        inner: reader,
+        hash: Sha256::new(),
+    };
     let mut decoder = zstd::stream::Decoder::new(reader)
         .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     let mut raw = Vec::with_capacity(256 * 1024);
@@ -248,7 +281,19 @@ pub(crate) fn decode_reader<R: Read>(reader: R) -> Result<FeeArchive> {
             "decompressed archive exceeds 64 MiB limit",
         ));
     }
-    decode_uncompressed_v5(&raw)
+    let mut buf_reader = decoder.finish();
+    let mut trailing = [0u8; 1];
+    if buf_reader
+        .read(&mut trailing)
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?
+        > 0
+    {
+        return Err(FutureMetaError::corrupt(
+            "trailing bytes after zstd archive stream",
+        ));
+    }
+    let reader = buf_reader.into_inner();
+    Ok((decode_uncompressed_v5(&raw)?, reader.hash.finalize().into()))
 }
 
 fn decode_uncompressed_v5(raw: &[u8]) -> Result<FeeArchive> {
@@ -396,8 +441,8 @@ fn pack_fee_histories(
                 f.intraday_open_fee.as_ref().map(WireFeeSpec::from),
             ))?;
             let margin_id = margins_dict.intern((
-                f.buy_margin_rate.map(f64::to_bits),
-                f.sell_margin_rate.map(f64::to_bits),
+                f.buy_margin_percent.map(f64::to_bits),
+                f.sell_margin_percent.map(f64::to_bits),
             ))?;
             changes.push(WireFeeChange {
                 day_delta,
@@ -597,12 +642,12 @@ fn unpack_fee_histories(
 
             let (open_fee, close_yesterday_fee, close_today_fee, intraday_open_fee) =
                 lookup(&decoded_fees_dict, ch.fee_id, "fees_dict")?;
-            let &(buy_margin_rate, sell_margin_rate) =
+            let &(buy_margin_percent, sell_margin_percent) =
                 lookup(margins_dict, ch.margin_id, "margins_dict")?;
             fees.push(ContractFee {
                 contract_id: contract.id,
-                buy_margin_rate,
-                sell_margin_rate,
+                buy_margin_percent,
+                sell_margin_percent,
                 open_fee: open_fee.clone(),
                 close_yesterday_fee: close_yesterday_fee.clone(),
                 close_today_fee: close_today_fee.clone(),
@@ -707,8 +752,8 @@ mod tests {
             fees: vec![
                 ContractFee {
                     contract_id: ContractId::new(1),
-                    buy_margin_rate: Some(8.0),
-                    sell_margin_rate: Some(8.0),
+                    buy_margin_percent: Some(8.0),
+                    sell_margin_percent: Some(8.0),
                     open_fee: FeeSpec::cny_per_lot(2.0).unwrap(),
                     close_yesterday_fee: FeeSpec::zero(),
                     close_today_fee: FeeSpec::zero(),
@@ -721,8 +766,8 @@ mod tests {
                 },
                 ContractFee {
                     contract_id: ContractId::new(1),
-                    buy_margin_rate: Some(9.0),
-                    sell_margin_rate: Some(9.0),
+                    buy_margin_percent: Some(9.0),
+                    sell_margin_percent: Some(9.0),
                     open_fee: FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
                     close_yesterday_fee: FeeSpec::unknown(Some("official text".to_owned())),
                     close_today_fee: FeeSpec::zero(),

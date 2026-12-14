@@ -9,6 +9,18 @@ use crate::model::{FeeLeg, FeeSpec};
 use crate::symbol::{ContractId, ContractSymbol, NonContractKind, ProductSymbol};
 use crate::time::{Timestamp, TradingDate};
 
+/// A concrete historical generation matching an ambiguous symbol.
+#[non_exhaustive]
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct ContractCandidate {
+    /// Permanent contract identity.
+    pub contract_id: ContractId,
+    /// First trading date.
+    pub listing_date: TradingDate,
+    /// Last trading date.
+    pub expiry_date: TradingDate,
+}
+
 /// Granularity of a temporal lookup that triggered an error.
 #[non_exhaustive]
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -159,6 +171,93 @@ pub enum InvalidArchiveError {
     },
 }
 
+/// Stable machine-readable category of a [`FutureMetaError`].
+#[non_exhaustive]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum ErrorCode {
+    /// The `PARSE_SYMBOL` error category.
+    ParseSymbol,
+    /// The `UNKNOWN_CONTRACT` error category.
+    UnknownContract,
+    /// The `AMBIGUOUS_CONTRACT` error category.
+    AmbiguousContract,
+    /// The `INVALID_HANDLE` error category.
+    InvalidHandle,
+    /// The `INVALID_FEE_SLOT` error category.
+    InvalidFeeSlot,
+    /// The `UNKNOWN_PRODUCT` error category.
+    UnknownProduct,
+    /// The `NO_VERSION_AT` error category.
+    NoVersionAt,
+    /// The `BEFORE_HISTORY` error category.
+    BeforeHistory,
+    /// The `NON_MONOTONIC_TIMESTAMP` error category.
+    NonMonotonicTimestamp,
+    /// The `NON_MONOTONIC_TRADING_DATE` error category.
+    NonMonotonicTradingDate,
+    /// The `UNSUPPORTED_FEE_RULE` error category.
+    UnsupportedFeeRule,
+    /// The `INVALID_ARCHIVE` error category.
+    InvalidArchive,
+    /// The `CORRUPT_ARCHIVE` error category.
+    CorruptArchive,
+    /// The `UNSUPPORTED_SCHEMA_VERSION` error category.
+    UnsupportedSchemaVersion,
+    /// The `INVALID_TIMESTAMP` error category.
+    InvalidTimestamp,
+    /// The `INVALID_TRADING_DATE` error category.
+    InvalidTradingDate,
+    /// The `INVALID_MANIFEST` error category.
+    InvalidManifest,
+    /// The `CHECKSUM_MISMATCH` error category.
+    ChecksumMismatch,
+    /// The `DOWNLOAD` error category.
+    Download,
+    /// The `IO` error category.
+    Io,
+    /// An unmapped cursor slot.
+    UnmappedSlot,
+    /// Invalid operational update state.
+    InvalidUpdateState,
+}
+
+impl ErrorCode {
+    /// Stable uppercase error identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ParseSymbol => "PARSE_SYMBOL",
+            Self::UnknownContract => "UNKNOWN_CONTRACT",
+            Self::AmbiguousContract => "AMBIGUOUS_CONTRACT",
+            Self::InvalidHandle => "INVALID_HANDLE",
+            Self::InvalidFeeSlot => "INVALID_FEE_SLOT",
+            Self::UnknownProduct => "UNKNOWN_PRODUCT",
+            Self::NoVersionAt => "NO_VERSION_AT",
+            Self::BeforeHistory => "BEFORE_HISTORY",
+            Self::NonMonotonicTimestamp => "NON_MONOTONIC_TIMESTAMP",
+            Self::NonMonotonicTradingDate => "NON_MONOTONIC_TRADING_DATE",
+            Self::UnsupportedFeeRule => "UNSUPPORTED_FEE_RULE",
+            Self::InvalidArchive => "INVALID_ARCHIVE",
+            Self::CorruptArchive => "CORRUPT_ARCHIVE",
+            Self::UnsupportedSchemaVersion => "UNSUPPORTED_SCHEMA_VERSION",
+            Self::InvalidTimestamp => "INVALID_TIMESTAMP",
+            Self::InvalidTradingDate => "INVALID_TRADING_DATE",
+            Self::InvalidManifest => "INVALID_MANIFEST",
+            Self::ChecksumMismatch => "CHECKSUM_MISMATCH",
+            Self::Download => "DOWNLOAD",
+            Self::Io => "IO",
+            Self::UnmappedSlot => "UNMAPPED_SLOT",
+            Self::InvalidUpdateState => "INVALID_UPDATE_STATE",
+        }
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Top-level error returned by `future-meta` operations.
 #[non_exhaustive]
 #[derive(Debug, Error)]
@@ -174,10 +273,35 @@ pub enum FutureMetaError {
     AmbiguousContract {
         /// Ambiguous symbol shared by multiple historical/future deliveries.
         symbol: ContractSymbol,
+        /// Historical generations in lifecycle order.
+        candidates: Box<[ContractCandidate]>,
     },
     /// Supplied contract handle is invalid or belongs to a different snapshot.
     #[error("invalid contract handle")]
-    InvalidHandle,
+    InvalidHandle {
+        /// Token issued by the original snapshot.
+        handle_token: u64,
+        /// Token of the target snapshot.
+        current_token: u64,
+        /// Permanent identity.
+        contract_id: ContractId,
+        /// Symbol if present in the target snapshot.
+        symbol: Option<Box<str>>,
+    },
+    /// Slot has no mapped contract.
+    #[error("unmapped cursor slot {slot}")]
+    UnmappedSlot {
+        /// Slot index.
+        slot: usize,
+        /// Original permanent identity if known.
+        contract_id: Option<ContractId>,
+        /// Original symbol if known.
+        symbol: Option<Box<str>>,
+    },
+    /// Invalid operational state.
+    #[cfg(any(feature = "download", feature = "update-state"))]
+    #[error("invalid update state: {0}")]
+    InvalidUpdateState(#[source] Box<dyn Error + Send + Sync>),
     /// Cursor slot index is out of bounds.
     #[error("invalid fee slot {0}")]
     InvalidFeeSlot(usize),
@@ -279,6 +403,44 @@ pub enum FutureMetaError {
 }
 
 impl FutureMetaError {
+    /// Stable machine-readable error category.
+    #[must_use]
+    pub const fn code(&self) -> ErrorCode {
+        match self {
+            Self::ParseSymbol(_) => ErrorCode::ParseSymbol,
+            Self::UnknownContract(_) => ErrorCode::UnknownContract,
+            Self::AmbiguousContract { .. } => ErrorCode::AmbiguousContract,
+            Self::InvalidHandle { .. } => ErrorCode::InvalidHandle,
+            Self::UnmappedSlot { .. } => ErrorCode::UnmappedSlot,
+            #[cfg(any(feature = "download", feature = "update-state"))]
+            Self::InvalidUpdateState(_) => ErrorCode::InvalidUpdateState,
+            Self::InvalidFeeSlot(_) => ErrorCode::InvalidFeeSlot,
+            Self::UnknownProduct(_) => ErrorCode::UnknownProduct,
+            Self::NoVersionAt { .. } => ErrorCode::NoVersionAt,
+            Self::BeforeHistory { .. } => ErrorCode::BeforeHistory,
+            Self::NonMonotonicTimestamp { .. } => ErrorCode::NonMonotonicTimestamp,
+            Self::NonMonotonicTradingDate { .. } => ErrorCode::NonMonotonicTradingDate,
+            Self::UnsupportedFeeRule { .. } => ErrorCode::UnsupportedFeeRule,
+            Self::InvalidArchive(_) => ErrorCode::InvalidArchive,
+            Self::CorruptArchive(_) => ErrorCode::CorruptArchive,
+            Self::UnsupportedSchemaVersion { .. } => ErrorCode::UnsupportedSchemaVersion,
+            Self::InvalidTimestamp(_) => ErrorCode::InvalidTimestamp,
+            Self::InvalidTradingDate(_) => ErrorCode::InvalidTradingDate,
+            #[cfg(feature = "download")]
+            Self::InvalidManifest(_) => ErrorCode::InvalidManifest,
+            #[cfg(feature = "download")]
+            Self::ChecksumMismatch { .. } => ErrorCode::ChecksumMismatch,
+            #[cfg(feature = "download")]
+            Self::Download(_) => ErrorCode::Download,
+            Self::Io(_) => ErrorCode::Io,
+        }
+    }
+
+    #[cfg(any(feature = "download", feature = "update-state"))]
+    pub(crate) fn invalid_update_state(msg: impl Into<String>) -> Self {
+        Self::InvalidUpdateState(msg.into().into())
+    }
+
     pub(crate) fn corrupt(msg: impl Into<String>) -> Self {
         Self::CorruptArchive(msg.into().into())
     }
@@ -326,5 +488,188 @@ impl fmt::Display for VersionKind {
             Self::Spec => "spec",
             Self::Fee => "fee",
         })
+    }
+}
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::*;
+
+    #[test]
+    fn stable_identifiers_and_display() {
+        let cases = [
+            (ErrorCode::ParseSymbol, "PARSE_SYMBOL"),
+            (ErrorCode::UnknownContract, "UNKNOWN_CONTRACT"),
+            (ErrorCode::AmbiguousContract, "AMBIGUOUS_CONTRACT"),
+            (ErrorCode::InvalidHandle, "INVALID_HANDLE"),
+            (ErrorCode::InvalidFeeSlot, "INVALID_FEE_SLOT"),
+            (ErrorCode::UnknownProduct, "UNKNOWN_PRODUCT"),
+            (ErrorCode::NoVersionAt, "NO_VERSION_AT"),
+            (ErrorCode::BeforeHistory, "BEFORE_HISTORY"),
+            (ErrorCode::NonMonotonicTimestamp, "NON_MONOTONIC_TIMESTAMP"),
+            (
+                ErrorCode::NonMonotonicTradingDate,
+                "NON_MONOTONIC_TRADING_DATE",
+            ),
+            (ErrorCode::UnsupportedFeeRule, "UNSUPPORTED_FEE_RULE"),
+            (ErrorCode::InvalidArchive, "INVALID_ARCHIVE"),
+            (ErrorCode::CorruptArchive, "CORRUPT_ARCHIVE"),
+            (
+                ErrorCode::UnsupportedSchemaVersion,
+                "UNSUPPORTED_SCHEMA_VERSION",
+            ),
+            (ErrorCode::InvalidTimestamp, "INVALID_TIMESTAMP"),
+            (ErrorCode::InvalidTradingDate, "INVALID_TRADING_DATE"),
+            (ErrorCode::InvalidManifest, "INVALID_MANIFEST"),
+            (ErrorCode::ChecksumMismatch, "CHECKSUM_MISMATCH"),
+            (ErrorCode::Download, "DOWNLOAD"),
+            (ErrorCode::Io, "IO"),
+            (ErrorCode::UnmappedSlot, "UNMAPPED_SLOT"),
+            (ErrorCode::InvalidUpdateState, "INVALID_UPDATE_STATE"),
+        ];
+        for (code, text) in cases {
+            assert_eq!(code.as_str(), text);
+            assert_eq!(code.to_string(), text);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn error_categories() {
+        let symbol = ContractSymbol::parse("SHFE.cu2701").unwrap();
+        let date = TradingDate::parse("2026-01-05").unwrap();
+        let at = Timestamp::parse("2026-01-05T00:00:00+08:00").unwrap();
+        let cases = [
+            (
+                FutureMetaError::ParseSymbol(ContractSymbol::parse("bad").unwrap_err()),
+                ErrorCode::ParseSymbol,
+            ),
+            (
+                FutureMetaError::UnknownContract(symbol.clone()),
+                ErrorCode::UnknownContract,
+            ),
+            (
+                FutureMetaError::AmbiguousContract {
+                    symbol: symbol.clone(),
+                    candidates: Box::new([]),
+                },
+                ErrorCode::AmbiguousContract,
+            ),
+            (
+                FutureMetaError::InvalidHandle {
+                    handle_token: 0,
+                    current_token: 1,
+                    contract_id: ContractId::new(1),
+                    symbol: None,
+                },
+                ErrorCode::InvalidHandle,
+            ),
+            (
+                FutureMetaError::InvalidFeeSlot(0),
+                ErrorCode::InvalidFeeSlot,
+            ),
+            (
+                FutureMetaError::UnknownProduct(ProductSymbol::parse("SHFE.cu").unwrap()),
+                ErrorCode::UnknownProduct,
+            ),
+            (
+                FutureMetaError::NoVersionAt {
+                    contract_id: None,
+                    symbol: symbol.clone(),
+                    when: TemporalQuery::Date(date),
+                },
+                ErrorCode::NoVersionAt,
+            ),
+            (
+                FutureMetaError::BeforeHistory {
+                    requested: TemporalQuery::Date(date),
+                    history_start: date,
+                    history_start_instant: at,
+                },
+                ErrorCode::BeforeHistory,
+            ),
+            (
+                FutureMetaError::NonMonotonicTimestamp {
+                    previous: at,
+                    requested: at,
+                },
+                ErrorCode::NonMonotonicTimestamp,
+            ),
+            (
+                FutureMetaError::NonMonotonicTradingDate {
+                    previous: date,
+                    requested: date,
+                },
+                ErrorCode::NonMonotonicTradingDate,
+            ),
+            (
+                FutureMetaError::UnsupportedFeeRule {
+                    contract_id: ContractId::new(1),
+                    symbol,
+                    leg: FeeLeg::Open,
+                    spec: FeeSpec::Unknown { raw_text: None },
+                },
+                ErrorCode::UnsupportedFeeRule,
+            ),
+            (
+                FutureMetaError::InvalidArchive(InvalidArchiveError::InvalidNumber {
+                    contract: ContractId::new(1),
+                    field: "buy_margin_percent",
+                }),
+                ErrorCode::InvalidArchive,
+            ),
+            (
+                FutureMetaError::UnmappedSlot {
+                    slot: 0,
+                    contract_id: None,
+                    symbol: None,
+                },
+                ErrorCode::UnmappedSlot,
+            ),
+            #[cfg(any(feature = "download", feature = "update-state"))]
+            (
+                FutureMetaError::invalid_update_state("bad"),
+                ErrorCode::InvalidUpdateState,
+            ),
+            (FutureMetaError::corrupt("bad"), ErrorCode::CorruptArchive),
+            (
+                FutureMetaError::UnsupportedSchemaVersion {
+                    found: 0,
+                    supported: 5,
+                },
+                ErrorCode::UnsupportedSchemaVersion,
+            ),
+            (
+                FutureMetaError::invalid_timestamp("bad"),
+                ErrorCode::InvalidTimestamp,
+            ),
+            (
+                FutureMetaError::invalid_trading_date("bad"),
+                ErrorCode::InvalidTradingDate,
+            ),
+            (
+                FutureMetaError::Io(std::io::Error::other("bad")),
+                ErrorCode::Io,
+            ),
+            #[cfg(feature = "download")]
+            (
+                FutureMetaError::invalid_manifest("bad"),
+                ErrorCode::InvalidManifest,
+            ),
+            #[cfg(feature = "download")]
+            (FutureMetaError::download("bad"), ErrorCode::Download),
+            #[cfg(feature = "download")]
+            (
+                FutureMetaError::ChecksumMismatch {
+                    path: String::new(),
+                    expected: String::new(),
+                    actual: String::new(),
+                },
+                ErrorCode::ChecksumMismatch,
+            ),
+        ];
+        for (error, code) in cases {
+            assert_eq!(error.code(), code);
+        }
     }
 }

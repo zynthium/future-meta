@@ -13,20 +13,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use future_meta::{
-    Client as RustClient, Contract as RustContract, ContractFee as RustContractFee,
-    ContractHandle as RustContractHandle, ContractSpec as RustContractSpec, ContractSymbol,
-    DownloadConfig as RustDownloadConfig, Exchange, FeeCursors as RustFeeCursors, FeeLeg,
+    Client as RustClient, ContractHandle as RustContractHandle, ContractState as RustContractState,
+    ContractSymbol, Cursors as RustCursors, DownloadConfig as RustDownloadConfig, Exchange, FeeLeg,
     FeeSpec as RustFeeSpec, FutureMeta as RustFutureMeta, FutureMetaError as RustError,
-    InvalidArchiveError, NonContractKind, ParseSymbolError, PreparedFee as RustPreparedFee,
-    ProductSymbol, SCHEMA_VERSION, Timestamp, TradingDate,
+    InvalidArchiveError, NonContractKind, ParseSymbolError,
+    PreparedContract as RustPreparedContract, SCHEMA_VERSION, Timestamp, TradingDate,
     TradingDayCursors as RustTradingDayCursors, TradingStatus,
 };
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyDict, PyInt, PyList, PySequence, PyString, PyTuple,
-};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyInt, PySequence, PyString, PyTuple};
 
 const NANOS_PER_SEC_I128: i128 = 1_000_000_000;
 const EXCHANGE_UTC_OFFSET_SECS: i64 = 8 * 3_600;
@@ -332,13 +329,17 @@ fn parse_instant_or_nanos_arg(
             "expected timestamp (RFC 3339 str, datetime.datetime, or Unix nanos int), not bool",
         ));
     }
-    if obj.is_instance_of::<PyInt>() {
-        return match obj.extract::<i64>() {
-            Ok(ns) => BoundaryOrDomainErr::Ok(Timestamp::from_unix_nanos(ns)),
-            Err(_) => BoundaryOrDomainErr::Py(PyValueError::new_err(
-                "Unix nanoseconds integer exceeds signed 64-bit i64 range",
-            )),
-        };
+    match integer_index(obj) {
+        Ok(index) => {
+            return match index.extract::<i64>() {
+                Ok(ns) => BoundaryOrDomainErr::Ok(Timestamp::from_unix_nanos(ns)),
+                Err(_) => BoundaryOrDomainErr::Py(PyValueError::new_err(
+                    "Unix nanoseconds integer exceeds signed 64-bit i64 range",
+                )),
+            };
+        }
+        Err(err) if err.is_instance_of::<PyTypeError>(py) => {}
+        Err(err) => return BoundaryOrDomainErr::Py(err),
     }
     if let Ok(s) = obj.cast::<PyString>() {
         let raw = match s.to_str() {
@@ -373,25 +374,27 @@ fn parse_instant_or_nanos_arg(
     }
 }
 
+fn integer_index<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if obj.is_instance_of::<PyInt>() {
+        return Ok(obj.clone());
+    }
+    obj.py().import("operator")?.getattr("index")?.call1((obj,))
+}
+
 fn parse_slot_arg(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
     if obj.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err("slot index must be an int, not bool"));
     }
-    if obj.is_instance_of::<PyInt>() {
-        return obj.extract::<usize>().map_err(|_| {
-            PyValueError::new_err("slot index must be a non-negative integer fitting usize")
-        });
-    }
-    Err(PyTypeError::new_err("slot index must be an int"))
+    integer_index(obj)?.extract::<usize>().map_err(|_| {
+        PyValueError::new_err("slot index must be a non-negative integer fitting usize")
+    })
 }
 
 fn parse_sequence_index(obj: &Bound<'_, PyAny>, len: usize) -> PyResult<usize> {
-    if obj.is_instance_of::<PyBool>() || !obj.is_instance_of::<PyInt>() {
-        return Err(PyTypeError::new_err(
-            "slot index must be an int, not bool or slice",
-        ));
+    if obj.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("slot index must be an int, not bool"));
     }
-    let index = obj
+    let index = integer_index(obj)?
         .extract::<i64>()
         .map_err(|_| PyIndexError::new_err("cursor index out of range"))?;
     let index = if index < 0 {
@@ -419,44 +422,27 @@ fn extract_path_arg(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<PathBuf>
     ))
 }
 
-fn extract_handles_arg(obj: &Bound<'_, PyAny>) -> PyResult<Vec<RustContractHandle>> {
-    if let Ok(list) = obj.cast::<PyList>() {
-        let mut out = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            let h = item.extract::<PyRef<'_, ContractHandle>>()?;
-            out.push(h.inner);
-        }
-        return Ok(out);
-    }
-    if let Ok(tuple) = obj.cast::<PyTuple>() {
-        let mut out = Vec::with_capacity(tuple.len());
-        for item in tuple.iter() {
-            let h = item.extract::<PyRef<'_, ContractHandle>>()?;
-            out.push(h.inner);
-        }
-        return Ok(out);
-    }
+fn extract_handles_arg(obj: &Bound<'_, PyAny>) -> PyResult<Vec<Option<RustContractHandle>>> {
     if obj.is_instance_of::<PyString>()
         || obj.is_instance_of::<PyBytes>()
         || obj.is_instance_of::<PyByteArray>()
     {
         return Err(PyTypeError::new_err(
-            "expected a sequence of ContractHandle, not str/bytes",
+            "expected a sequence of ContractHandle or None",
         ));
     }
-    let seq = obj
-        .cast::<PySequence>()
-        .map_err(|_| PyTypeError::new_err("expected a sequence of ContractHandle instances"))?;
-    let len = seq.len()?;
-    let mut out = Vec::with_capacity(len);
-    for idx in 0..len {
-        let item = seq.get_item(idx)?;
-        let h = item.extract::<PyRef<'_, ContractHandle>>()?;
-        out.push(h.inner);
-    }
-    Ok(out)
+    let seq = obj.cast::<PySequence>()?;
+    (0..seq.len()?)
+        .map(|i| {
+            let v = seq.get_item(i)?;
+            if v.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(v.extract::<PyRef<'_, ContractHandle>>()?.inner))
+            }
+        })
+        .collect()
 }
-
 #[derive(Copy, Clone)]
 enum TargetArg<'a> {
     Handle(RustContractHandle),
@@ -477,10 +463,7 @@ fn extract_target_arg<'a>(obj: &'a Bound<'a, PyAny>) -> PyResult<TargetArg<'a>> 
 
 fn pre_validate_target(meta: &RustFutureMeta, target: TargetArg<'_>) -> Result<(), RustError> {
     match target {
-        TargetArg::Handle(handle) => {
-            meta.contract(handle)?;
-            Ok(())
-        }
+        TargetArg::Handle(handle) => meta.validate_handle(handle),
         TargetArg::Symbol(symbol) => pre_validate_symbol_for_lookup(meta, symbol),
     }
 }
@@ -574,20 +557,21 @@ fn invalid_archive_fields(err: &InvalidArchiveError) -> (&'static str, Option<u3
 }
 
 fn map_error_fields(err: &RustError) -> ErrorFields {
+    let code = err.code().as_str();
     match err {
         RustError::ParseSymbol(ps) => match ps {
             ParseSymbolError::Empty => ErrorFields {
-                code: "PARSE_SYMBOL",
+                code,
                 subcode: Some("EMPTY"),
-                ..ErrorFields::simple("PARSE_SYMBOL")
+                ..ErrorFields::simple(code)
             },
             ParseSymbolError::UnknownExchange(_) => ErrorFields {
-                code: "PARSE_SYMBOL",
+                code,
                 subcode: Some("UNKNOWN_EXCHANGE"),
-                ..ErrorFields::simple("PARSE_SYMBOL")
+                ..ErrorFields::simple(code)
             },
             ParseSymbolError::NotConcreteContract { raw, kind } => ErrorFields {
-                code: "PARSE_SYMBOL",
+                code,
                 subcode: Some("NOT_CONCRETE_CONTRACT"),
                 non_contract_kind: Some(non_contract_kind_code(*kind)),
                 contract_id: None,
@@ -595,25 +579,23 @@ fn map_error_fields(err: &RustError) -> ErrorFields {
                 leg: None,
             },
             ParseSymbolError::Malformed { .. } => ErrorFields {
-                code: "PARSE_SYMBOL",
+                code,
                 subcode: Some("MALFORMED"),
-                ..ErrorFields::simple("PARSE_SYMBOL")
+                ..ErrorFields::simple(code)
             },
-            _ => ErrorFields::simple("PARSE_SYMBOL"),
+            _ => ErrorFields::simple(code),
         },
         RustError::UnknownContract(sym) => ErrorFields {
             symbol: Some(sym.as_str().to_owned()),
-            ..ErrorFields::simple("UNKNOWN_CONTRACT")
+            ..ErrorFields::simple(code)
         },
-        RustError::AmbiguousContract { symbol } => ErrorFields {
+        RustError::AmbiguousContract { symbol, .. } => ErrorFields {
             symbol: Some(symbol.as_str().to_owned()),
-            ..ErrorFields::simple("AMBIGUOUS_CONTRACT")
+            ..ErrorFields::simple(code)
         },
-        RustError::InvalidHandle => ErrorFields::simple("INVALID_HANDLE"),
-        RustError::InvalidFeeSlot(_) => ErrorFields::simple("INVALID_FEE_SLOT"),
         RustError::UnknownProduct(prod) => ErrorFields {
             symbol: Some(prod.to_string()),
-            ..ErrorFields::simple("UNKNOWN_PRODUCT")
+            ..ErrorFields::simple(code)
         },
         RustError::NoVersionAt {
             contract_id,
@@ -622,13 +604,8 @@ fn map_error_fields(err: &RustError) -> ErrorFields {
         } => ErrorFields {
             contract_id: contract_id.map(future_meta::ContractId::get),
             symbol: Some(symbol.as_str().to_owned()),
-            ..ErrorFields::simple("NO_VERSION_AT")
+            ..ErrorFields::simple(code)
         },
-        RustError::BeforeHistory { .. } => ErrorFields::simple("BEFORE_HISTORY"),
-        RustError::NonMonotonicTimestamp { .. } => ErrorFields::simple("NON_MONOTONIC_TIMESTAMP"),
-        RustError::NonMonotonicTradingDate { .. } => {
-            ErrorFields::simple("NON_MONOTONIC_TRADING_DATE")
-        }
         RustError::UnsupportedFeeRule {
             contract_id,
             symbol,
@@ -638,12 +615,12 @@ fn map_error_fields(err: &RustError) -> ErrorFields {
             contract_id: Some(contract_id.get()),
             symbol: Some(symbol.as_str().to_owned()),
             leg: Some(fee_leg_code(*leg)),
-            ..ErrorFields::simple("UNSUPPORTED_FEE_RULE")
+            ..ErrorFields::simple(code)
         },
         RustError::InvalidArchive(inner) => {
             let (subcode, contract_id) = invalid_archive_fields(inner);
             ErrorFields {
-                code: "INVALID_ARCHIVE",
+                code,
                 subcode: Some(subcode),
                 non_contract_kind: None,
                 contract_id,
@@ -651,17 +628,7 @@ fn map_error_fields(err: &RustError) -> ErrorFields {
                 leg: None,
             }
         }
-        RustError::CorruptArchive(_) => ErrorFields::simple("CORRUPT_ARCHIVE"),
-        RustError::UnsupportedSchemaVersion { .. } => {
-            ErrorFields::simple("UNSUPPORTED_SCHEMA_VERSION")
-        }
-        RustError::InvalidTimestamp(_) => ErrorFields::simple("INVALID_TIMESTAMP"),
-        RustError::InvalidTradingDate(_) => ErrorFields::simple("INVALID_TRADING_DATE"),
-        RustError::InvalidManifest(_) => ErrorFields::simple("INVALID_MANIFEST"),
-        RustError::ChecksumMismatch { .. } => ErrorFields::simple("CHECKSUM_MISMATCH"),
-        RustError::Download(_) => ErrorFields::simple("DOWNLOAD"),
-        RustError::Io(_) => ErrorFields::simple("IO"),
-        _ => ErrorFields::simple("UNKNOWN"),
+        _ => ErrorFields::simple(code),
     }
 }
 
@@ -689,6 +656,47 @@ fn to_py_err(py: Python<'_>, err: RustError) -> PyErr {
         return e;
     }
     if let Err(e) = kwargs.set_item("leg", fields.leg) {
+        return e;
+    }
+    let extra = (|| -> PyResult<()> {
+        match &err {
+            RustError::AmbiguousContract { candidates, .. } => {
+                let values = candidates
+                    .iter()
+                    .cloned()
+                    .map(|inner| Py::new(py, ContractCandidate { inner }))
+                    .collect::<PyResult<Vec<_>>>()?;
+                kwargs.set_item("candidates", PyTuple::new(py, values)?)?;
+            }
+            RustError::InvalidHandle {
+                handle_token,
+                current_token,
+                contract_id,
+                symbol,
+            } => {
+                kwargs.set_item("handle_token", handle_token)?;
+                kwargs.set_item("current_token", current_token)?;
+                kwargs.set_item("contract_id", contract_id.get())?;
+                kwargs.set_item("symbol", symbol.as_deref())?;
+            }
+            RustError::UnmappedSlot {
+                slot,
+                contract_id,
+                symbol,
+            } => {
+                kwargs.set_item("slot", slot)?;
+                kwargs.set_item("contract_id", contract_id.map(future_meta::ContractId::get))?;
+                kwargs.set_item("symbol", symbol.as_deref())?;
+            }
+            RustError::InvalidFeeSlot(slot) => kwargs.set_item("slot", slot)?,
+            RustError::InvalidArchive(InvalidArchiveError::NonCanonicalFeeSpec { leg, .. }) => {
+                kwargs.set_item("leg", fee_leg_code(*leg))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    })();
+    if let Err(e) = extra {
         return e;
     }
     match types.error_cls.bind(py).call((message,), Some(&kwargs)) {
@@ -739,174 +747,6 @@ impl FeeSpec {
     }
 }
 
-/// Lot size and minimum tick specification for a contract over a validity interval.
-#[pyclass(module = "future_meta", frozen, eq, from_py_object)]
-#[derive(Clone, PartialEq, Debug)]
-pub struct ContractSpec {
-    inner: RustContractSpec,
-}
-
-#[pymethods]
-impl ContractSpec {
-    #[getter]
-    pub const fn contract_id(&self) -> u32 {
-        self.inner.contract_id.get()
-    }
-
-    #[getter]
-    pub const fn lot_size(&self) -> f64 {
-        self.inner.lot_size
-    }
-
-    #[getter]
-    pub const fn tick_size(&self) -> f64 {
-        self.inner.tick_size
-    }
-
-    #[getter]
-    pub const fn tick_value(&self) -> f64 {
-        self.inner.tick_value()
-    }
-
-    #[getter]
-    pub fn trading_date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        trading_date_to_py(py, py_types(py)?, self.inner.trading_date)
-    }
-
-    #[getter]
-    pub fn trading_date_to(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let types = py_types(py)?;
-        self.inner
-            .trading_date_to
-            .map(|d| trading_date_to_py(py, types, d))
-            .transpose()
-    }
-
-    #[getter]
-    pub fn effective_from(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        timestamp_to_py(py, py_types(py)?, self.inner.effective_from)
-    }
-
-    #[getter]
-    pub fn effective_to(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let types = py_types(py)?;
-        self.inner
-            .effective_to
-            .map(|ts| timestamp_to_py(py, types, ts))
-            .transpose()
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "ContractSpec(contract_id={}, lot_size={}, tick_size={}, trading_date={})",
-            self.inner.contract_id.get(),
-            self.inner.lot_size,
-            self.inner.tick_size,
-            self.inner.trading_date,
-        )
-    }
-}
-
-/// Exchange margin rates, transaction fees, and trading status over a validity interval.
-#[pyclass(module = "future_meta", frozen, eq, from_py_object)]
-#[derive(Clone, PartialEq, Debug)]
-pub struct ContractFee {
-    inner: RustContractFee,
-}
-
-#[pymethods]
-impl ContractFee {
-    #[getter]
-    pub const fn contract_id(&self) -> u32 {
-        self.inner.contract_id.get()
-    }
-
-    #[getter]
-    pub const fn buy_margin_rate(&self) -> Option<f64> {
-        self.inner.buy_margin_rate
-    }
-
-    #[getter]
-    pub const fn sell_margin_rate(&self) -> Option<f64> {
-        self.inner.sell_margin_rate
-    }
-
-    #[getter]
-    pub fn open_fee(&self) -> FeeSpec {
-        FeeSpec {
-            inner: self.inner.open_fee.clone(),
-        }
-    }
-
-    #[getter]
-    pub fn close_yesterday_fee(&self) -> FeeSpec {
-        FeeSpec {
-            inner: self.inner.close_yesterday_fee.clone(),
-        }
-    }
-
-    #[getter]
-    pub fn close_today_fee(&self) -> FeeSpec {
-        FeeSpec {
-            inner: self.inner.close_today_fee.clone(),
-        }
-    }
-
-    #[getter]
-    pub fn intraday_open_fee(&self) -> Option<FeeSpec> {
-        self.inner.intraday_open_fee.as_ref().map(|spec| FeeSpec {
-            inner: spec.clone(),
-        })
-    }
-
-    #[getter]
-    pub fn trading_status(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(trading_status_to_py(
-            py,
-            py_types(py)?,
-            self.inner.trading_status,
-        ))
-    }
-
-    #[getter]
-    pub fn trading_date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        trading_date_to_py(py, py_types(py)?, self.inner.trading_date)
-    }
-
-    #[getter]
-    pub fn trading_date_to(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let types = py_types(py)?;
-        self.inner
-            .trading_date_to
-            .map(|d| trading_date_to_py(py, types, d))
-            .transpose()
-    }
-
-    #[getter]
-    pub fn effective_from(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        timestamp_to_py(py, py_types(py)?, self.inner.effective_from)
-    }
-
-    #[getter]
-    pub fn effective_to(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let types = py_types(py)?;
-        self.inner
-            .effective_to
-            .map(|ts| timestamp_to_py(py, types, ts))
-            .transpose()
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "ContractFee(contract_id={}, trading_status={:?}, trading_date={}, trading_date_to={:?})",
-            self.inner.contract_id.get(),
-            self.inner.trading_status,
-            self.inner.trading_date,
-            self.inner.trading_date_to.map(|d| d.to_string()),
-        )
-    }
-}
-
 /// Snapshot-scoped handle bound to a resolved contract identity.
 #[pyclass(module = "future_meta", frozen, eq, hash, from_py_object)]
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
@@ -929,91 +769,19 @@ impl ContractHandle {
     }
 }
 
-/// Concrete futures contract identity and lifecycle metadata.
-#[pyclass(module = "future_meta", frozen, eq, hash, from_py_object)]
-#[derive(Clone, Eq, PartialEq, Hash, Debug)]
-pub struct Contract {
-    inner: RustContract,
-}
-
-#[pymethods]
-impl Contract {
-    #[getter]
-    pub fn exchange(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(exchange_to_py(
-            py,
-            py_types(py)?,
-            self.inner.symbol.exchange(),
-        ))
-    }
-
-    #[getter]
-    pub fn local(&self) -> &str {
-        self.inner.symbol.local()
-    }
-
-    #[getter]
-    pub const fn id(&self) -> u32 {
-        self.inner.id.get()
-    }
-
-    #[getter]
-    pub fn symbol(&self) -> &str {
-        self.inner.symbol.as_str()
-    }
-
-    #[getter]
-    pub fn product(&self) -> String {
-        self.inner.symbol.product().to_string()
-    }
-
-    #[getter]
-    pub fn listing_date(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let types = py_types(py)?;
-        self.inner
-            .listing_date
-            .map(|d| trading_date_to_py(py, types, d))
-            .transpose()
-    }
-
-    #[getter]
-    pub fn expiry_date(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let types = py_types(py)?;
-        self.inner
-            .expiry_date
-            .map(|d| trading_date_to_py(py, types, d))
-            .transpose()
-    }
-
-    /// Boundary-only lifecycle check on a trading date (`YYYY-MM-DD` str or `datetime.date`).
-    pub fn is_active_on(&self, py: Python<'_>, date: &Bound<'_, PyAny>) -> PyResult<bool> {
-        match parse_day_arg(py, date) {
-            BoundaryOrDomainErr::Ok(td) => Ok(self.inner.is_active_on(td)),
-            BoundaryOrDomainErr::Domain(err) => Err(to_py_err(py, err)),
-            BoundaryOrDomainErr::Py(err) => Err(err),
-        }
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "Contract(id={}, symbol={:?}, listing_date={:?}, expiry_date={:?})",
-            self.inner.id.get(),
-            self.inner.symbol.as_str(),
-            self.inner.listing_date.map(|d| d.to_string()),
-            self.inner.expiry_date.map(|d| d.to_string()),
-        )
-    }
-}
-
 /// Pre-compiled numeric fee snapshot ready for tight tick loops.
 #[pyclass(module = "future_meta", frozen, eq, from_py_object)]
 #[derive(Copy, Clone, PartialEq, Debug)]
-pub struct PreparedFee {
-    inner: RustPreparedFee,
+pub struct PreparedContract {
+    inner: RustPreparedContract,
 }
 
 #[pymethods]
-impl PreparedFee {
+impl PreparedContract {
+    #[getter]
+    pub fn contract_id(&self) -> u32 {
+        self.inner.contract_id().get()
+    }
     #[getter]
     pub const fn lot_size(&self) -> f64 {
         self.inner.lot_size()
@@ -1039,20 +807,20 @@ impl PreparedFee {
     }
 
     #[getter]
-    pub const fn buy_margin_ratio(&self) -> Option<f64> {
+    pub const fn buy_margin_ratio(&self) -> f64 {
         self.inner.buy_margin_ratio()
     }
 
     #[getter]
-    pub const fn sell_margin_ratio(&self) -> Option<f64> {
+    pub const fn sell_margin_ratio(&self) -> f64 {
         self.inner.sell_margin_ratio()
     }
 
-    pub fn buy_margin_amount(&self, price: f64, lots: f64) -> Option<f64> {
+    pub fn buy_margin_amount(&self, price: f64, lots: f64) -> f64 {
         self.inner.buy_margin_amount(price, lots)
     }
 
-    pub fn sell_margin_amount(&self, price: f64, lots: f64) -> Option<f64> {
+    pub fn sell_margin_amount(&self, price: f64, lots: f64) -> f64 {
         self.inner.sell_margin_amount(price, lots)
     }
 
@@ -1078,7 +846,8 @@ impl PreparedFee {
 
     fn __repr__(&self) -> String {
         format!(
-            "PreparedFee(lot_size={}, tick_size={}, trading_status={:?}, buy_margin_ratio={:?}, sell_margin_ratio={:?})",
+            "PreparedContract(contract_id={}, lot_size={}, tick_size={}, trading_status={:?}, buy_margin_ratio={}, sell_margin_ratio={})",
+            self.inner.contract_id().get(),
             self.inner.lot_size(),
             self.inner.tick_size(),
             self.inner.trading_status(),
@@ -1088,15 +857,269 @@ impl PreparedFee {
     }
 }
 
+/// Owned flat contract state.
+#[pyclass(frozen, module = "future_meta", eq, from_py_object)]
+#[derive(Clone, PartialEq, Debug)]
+pub struct ContractState {
+    inner: RustContractState,
+}
+#[pymethods]
+impl ContractState {
+    #[getter]
+    pub fn contract_id(&self) -> u32 {
+        self.inner.contract_id.get()
+    }
+    #[getter]
+    pub fn handle(&self) -> ContractHandle {
+        ContractHandle {
+            inner: self.inner.handle,
+        }
+    }
+    #[getter]
+    pub fn symbol(&self) -> &str {
+        self.inner.symbol.as_str()
+    }
+    #[getter]
+    pub fn product(&self) -> String {
+        self.inner.product().to_string()
+    }
+    #[getter]
+    pub fn exchange(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(exchange_to_py(py, py_types(py)?, self.inner.exchange()))
+    }
+    #[getter]
+    pub fn trading_status(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(trading_status_to_py(
+            py,
+            py_types(py)?,
+            self.inner.trading_status,
+        ))
+    }
+    #[getter]
+    pub fn lot_size(&self) -> f64 {
+        self.inner.lot_size
+    }
+    #[getter]
+    pub fn tick_size(&self) -> f64 {
+        self.inner.tick_size
+    }
+    #[getter]
+    pub fn buy_margin_percent(&self) -> f64 {
+        self.inner.buy_margin_percent
+    }
+    #[getter]
+    pub fn sell_margin_percent(&self) -> f64 {
+        self.inner.sell_margin_percent
+    }
+    #[getter]
+    pub fn tick_value(&self) -> f64 {
+        self.inner.tick_value()
+    }
+    #[getter]
+    pub fn buy_margin_ratio(&self) -> f64 {
+        self.inner.buy_margin_ratio()
+    }
+    #[getter]
+    pub fn sell_margin_ratio(&self) -> f64 {
+        self.inner.sell_margin_ratio()
+    }
+    #[getter]
+    pub fn open_fee(&self) -> FeeSpec {
+        FeeSpec {
+            inner: self.inner.open_fee.clone(),
+        }
+    }
+    #[getter]
+    pub fn close_yesterday_fee(&self) -> FeeSpec {
+        FeeSpec {
+            inner: self.inner.close_yesterday_fee.clone(),
+        }
+    }
+    #[getter]
+    pub fn close_today_fee(&self) -> FeeSpec {
+        FeeSpec {
+            inner: self.inner.close_today_fee.clone(),
+        }
+    }
+    #[getter]
+    pub fn intraday_open_fee(&self) -> Option<FeeSpec> {
+        self.inner
+            .intraday_open_fee
+            .clone()
+            .map(|inner| FeeSpec { inner })
+    }
+    #[getter]
+    pub fn listing_date(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let types = py_types(py)?;
+        self.inner
+            .listing_date
+            .map(|v| trading_date_to_py(py, types, v))
+            .transpose()
+    }
+    #[getter]
+    pub fn expiry_date(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let types = py_types(py)?;
+        self.inner
+            .expiry_date
+            .map(|v| trading_date_to_py(py, types, v))
+            .transpose()
+    }
+    #[getter]
+    pub fn trading_date_from(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let types = py_types(py)?;
+        trading_date_to_py(py, types, self.inner.trading_date_from)
+    }
+    #[getter]
+    pub fn trading_date_to(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let types = py_types(py)?;
+        self.inner
+            .trading_date_to
+            .map(|v| trading_date_to_py(py, types, v))
+            .transpose()
+    }
+    #[getter]
+    pub fn effective_from(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let types = py_types(py)?;
+        timestamp_to_py(py, types, self.inner.effective_from)
+    }
+    #[getter]
+    pub fn effective_to(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let types = py_types(py)?;
+        self.inner
+            .effective_to
+            .map(|v| timestamp_to_py(py, types, v))
+            .transpose()
+    }
+    pub fn buy_margin_amount(&self, price: f64, lots: f64) -> f64 {
+        self.inner.buy_margin_amount(price, lots)
+    }
+    pub fn sell_margin_amount(&self, price: f64, lots: f64) -> f64 {
+        self.inner.sell_margin_amount(price, lots)
+    }
+    pub fn open_amount(&self, py: Python<'_>, price: f64, lots: f64) -> PyResult<f64> {
+        self.inner
+            .open_amount(price, lots)
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn close_yesterday_amount(&self, py: Python<'_>, price: f64, lots: f64) -> PyResult<f64> {
+        self.inner
+            .close_yesterday_amount(price, lots)
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn close_today_amount(&self, py: Python<'_>, price: f64, lots: f64) -> PyResult<f64> {
+        self.inner
+            .close_today_amount(price, lots)
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn intraday_open_amount(
+        &self,
+        py: Python<'_>,
+        price: f64,
+        lots: f64,
+    ) -> PyResult<Option<f64>> {
+        self.inner
+            .intraday_open_amount(price, lots)
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn effective_intraday_open_amount(
+        &self,
+        py: Python<'_>,
+        price: f64,
+        lots: f64,
+    ) -> PyResult<f64> {
+        self.inner
+            .effective_intraday_open_amount(price, lots)
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn prepare(&self, py: Python<'_>) -> PyResult<PreparedContract> {
+        self.inner
+            .prepare()
+            .map(|inner| PreparedContract { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
+    fn __repr__(&self) -> String {
+        format!("ContractState({:?})", self.inner)
+    }
+}
+fn prepared_results_to_py(
+    py: Python<'_>,
+    results: Vec<Result<RustPreparedContract, RustError>>,
+) -> PyResult<Py<PyTuple>> {
+    let items = results
+        .into_iter()
+        .map(|result| match result {
+            Ok(inner) => Ok(Py::new(py, PreparedContract { inner })?.into_any()),
+            Err(err) => Ok(to_py_err(py, err).into_value(py).into_any()),
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(PyTuple::new(py, items)?.unbind())
+}
+
 /// Owned, monotonic cursor table tracking both fee and spec transitions per slot.
 #[pyclass(module = "future_meta")]
 #[derive(Debug)]
-pub struct FeeCursors {
-    inner: RustFeeCursors,
+pub struct Cursors {
+    inner: RustCursors,
 }
 
 #[pymethods]
-impl FeeCursors {
+impl Cursors {
+    pub fn rebind_to(&self, py: Python<'_>, new_meta: &FutureMeta) -> PyResult<RebindOutcome> {
+        let result = self
+            .inner
+            .rebind_to(&new_meta.inner)
+            .map_err(|e| to_py_err(py, e))?;
+        Ok(RebindOutcome {
+            cursors: Py::new(
+                py,
+                Cursors {
+                    inner: result.cursors,
+                },
+            )?
+            .into_any(),
+            unmapped: result
+                .unmapped
+                .into_iter()
+                .map(|inner| UnmappedSlot { inner })
+                .collect(),
+        })
+    }
+    pub fn get_or_peek(
+        &mut self,
+        py: Python<'_>,
+        slot: &Bound<'_, PyAny>,
+        at: &Bound<'_, PyAny>,
+    ) -> PyResult<PreparedContract> {
+        let slot = parse_slot_arg(slot)?;
+        let at = match parse_instant_or_nanos_arg(py, at) {
+            BoundaryOrDomainErr::Ok(ts) => ts,
+            BoundaryOrDomainErr::Domain(err) => {
+                if slot >= self.inner.len() {
+                    return Err(to_py_err(py, RustError::InvalidFeeSlot(slot)));
+                }
+                return Err(to_py_err(py, err));
+            }
+            BoundaryOrDomainErr::Py(err) => return Err(err),
+        };
+        self.inner
+            .get_or_peek(slot, at)
+            .map(|inner| PreparedContract { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
+
+    pub fn current_all(&self, py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        prepared_results_to_py(py, self.inner.current_all())
+    }
+
+    pub fn advance_and_get_all(
+        &mut self,
+        py: Python<'_>,
+        at: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyTuple>> {
+        self.advance_to(py, at)?;
+        self.current_all(py)
+    }
+
     pub fn __len__(&self) -> usize {
         self.inner.len()
     }
@@ -1118,25 +1141,29 @@ impl FeeCursors {
             self.inner
                 .handles()
                 .iter()
-                .map(|&inner| ContractHandle { inner }),
+                .map(|&inner| inner.map(|inner| ContractHandle { inner })),
         )
     }
 
-    pub fn __getitem__(&self, py: Python<'_>, slot: &Bound<'_, PyAny>) -> PyResult<PreparedFee> {
+    pub fn __getitem__(
+        &self,
+        py: Python<'_>,
+        slot: &Bound<'_, PyAny>,
+    ) -> PyResult<PreparedContract> {
         let index = parse_sequence_index(slot, self.inner.len())?;
         self.inner
             .current(index)
             .copied()
-            .map(|inner| PreparedFee { inner })
+            .map(|inner| PreparedContract { inner })
             .map_err(|err| to_py_err(py, err))
     }
 
-    pub fn current(&self, py: Python<'_>, slot: &Bound<'_, PyAny>) -> PyResult<PreparedFee> {
+    pub fn current(&self, py: Python<'_>, slot: &Bound<'_, PyAny>) -> PyResult<PreparedContract> {
         let slot_idx = parse_slot_arg(slot)?;
         self.inner
             .current(slot_idx)
             .copied()
-            .map(|inner| PreparedFee { inner })
+            .map(|inner| PreparedContract { inner })
             .map_err(|err| to_py_err(py, err))
     }
 
@@ -1154,7 +1181,7 @@ impl FeeCursors {
         py: Python<'_>,
         slot: &Bound<'_, PyAny>,
         at: &Bound<'_, PyAny>,
-    ) -> PyResult<PreparedFee> {
+    ) -> PyResult<PreparedContract> {
         let slot_idx = parse_slot_arg(slot)?;
         let ts = match parse_instant_or_nanos_arg(py, at) {
             BoundaryOrDomainErr::Ok(ts) => ts,
@@ -1169,7 +1196,7 @@ impl FeeCursors {
         self.inner
             .advance_and_get(slot_idx, ts)
             .copied()
-            .map(|inner| PreparedFee { inner })
+            .map(|inner| PreparedContract { inner })
             .map_err(|err| to_py_err(py, err))
     }
 
@@ -1189,7 +1216,7 @@ impl FeeCursors {
 
     fn __repr__(&self) -> String {
         format!(
-            "FeeCursors(len={}, next_change_unix_nanos={:?})",
+            "Cursors(len={}, next_change_unix_nanos={:?})",
             self.inner.len(),
             self.inner.next_change().map(Timestamp::unix_nanos)
         )
@@ -1205,6 +1232,40 @@ pub struct TradingDayCursors {
 
 #[pymethods]
 impl TradingDayCursors {
+    pub fn rebind_to(&self, py: Python<'_>, new_meta: &FutureMeta) -> PyResult<RebindOutcome> {
+        let result = self
+            .inner
+            .rebind_to(&new_meta.inner)
+            .map_err(|e| to_py_err(py, e))?;
+        Ok(RebindOutcome {
+            cursors: Py::new(
+                py,
+                TradingDayCursors {
+                    inner: result.cursors,
+                },
+            )?
+            .into_any(),
+            unmapped: result
+                .unmapped
+                .into_iter()
+                .map(|inner| UnmappedSlot { inner })
+                .collect(),
+        })
+    }
+
+    pub fn current_all(&self, py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        prepared_results_to_py(py, self.inner.current_all())
+    }
+
+    pub fn advance_and_get_all(
+        &mut self,
+        py: Python<'_>,
+        date: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyTuple>> {
+        self.advance_to(py, date)?;
+        self.current_all(py)
+    }
+
     pub fn __len__(&self) -> usize {
         self.inner.len()
     }
@@ -1221,24 +1282,28 @@ impl TradingDayCursors {
             self.inner
                 .handles()
                 .iter()
-                .map(|&inner| ContractHandle { inner }),
+                .map(|&inner| inner.map(|inner| ContractHandle { inner })),
         )
     }
 
-    pub fn __getitem__(&self, py: Python<'_>, slot: &Bound<'_, PyAny>) -> PyResult<PreparedFee> {
+    pub fn __getitem__(
+        &self,
+        py: Python<'_>,
+        slot: &Bound<'_, PyAny>,
+    ) -> PyResult<PreparedContract> {
         let index = parse_sequence_index(slot, self.inner.len())?;
         self.inner
             .current(index)
             .copied()
-            .map(|inner| PreparedFee { inner })
+            .map(|inner| PreparedContract { inner })
             .map_err(|err| to_py_err(py, err))
     }
 
-    pub fn current(&self, py: Python<'_>, slot: &Bound<'_, PyAny>) -> PyResult<PreparedFee> {
+    pub fn current(&self, py: Python<'_>, slot: &Bound<'_, PyAny>) -> PyResult<PreparedContract> {
         self.inner
             .current(parse_slot_arg(slot)?)
             .copied()
-            .map(|inner| PreparedFee { inner })
+            .map(|inner| PreparedContract { inner })
             .map_err(|err| to_py_err(py, err))
     }
 
@@ -1258,7 +1323,7 @@ impl TradingDayCursors {
         py: Python<'_>,
         slot: &Bound<'_, PyAny>,
         date: &Bound<'_, PyAny>,
-    ) -> PyResult<PreparedFee> {
+    ) -> PyResult<PreparedContract> {
         let slot_idx = parse_slot_arg(slot)?;
         let date = match parse_day_arg(py, date) {
             BoundaryOrDomainErr::Ok(date) => date,
@@ -1273,7 +1338,7 @@ impl TradingDayCursors {
         self.inner
             .advance_and_get(slot_idx, date)
             .copied()
-            .map(|inner| PreparedFee { inner })
+            .map(|inner| PreparedContract { inner })
             .map_err(|err| to_py_err(py, err))
     }
 
@@ -1307,29 +1372,7 @@ pub struct FutureMeta {
 impl FutureMeta {
     #[staticmethod]
     pub fn from_encoded_bytes(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let bytes = if let Ok(bytes) = data.cast::<PyBytes>() {
-            bytes.as_bytes().to_vec()
-        } else {
-            let view = py_types(py)?.memoryview.bind(py).call1((data,))?;
-            let result = (|| -> PyResult<Vec<u8>> {
-                if view.getattr("ndim")?.extract::<usize>()? != 1
-                    || view.getattr("itemsize")?.extract::<usize>()? != 1
-                {
-                    return Err(PyTypeError::new_err(
-                        "expected a one-dimensional byte buffer",
-                    ));
-                }
-                Ok(view
-                    .call_method0("tobytes")?
-                    .cast::<PyBytes>()?
-                    .as_bytes()
-                    .to_vec())
-            })();
-            let released = view.call_method0("release");
-            let bytes = result?;
-            released?;
-            bytes
-        };
+        let bytes = extract_bytes(py, data)?;
         let inner = py
             .detach(move || RustFutureMeta::from_encoded_bytes(&bytes))
             .map_err(|err| to_py_err(py, err))?;
@@ -1370,6 +1413,70 @@ impl FutureMeta {
         self.inner.generated_at().unix_nanos()
     }
 
+    pub fn diagnostics(&self) -> SnapshotDiagnostics {
+        SnapshotDiagnostics {
+            inner: self.inner.diagnostics(),
+        }
+    }
+    pub fn handles(&self) -> Vec<ContractHandle> {
+        self.inner
+            .handles()
+            .into_iter()
+            .map(|inner| ContractHandle { inner })
+            .collect()
+    }
+    pub fn validate_handle(&self, py: Python<'_>, handle: ContractHandle) -> PyResult<()> {
+        self.inner
+            .validate_handle(handle.inner)
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn history(
+        &self,
+        py: Python<'_>,
+        target: &Bound<'_, PyAny>,
+    ) -> PyResult<Vec<ContractState>> {
+        let result = match extract_target_arg(target)? {
+            TargetArg::Handle(h) => self.inner.history(h),
+            TargetArg::Symbol(v) => self.inner.history(v),
+        };
+        result
+            .map(|v| v.into_iter().map(|inner| ContractState { inner }).collect())
+            .map_err(|e| to_py_err(py, e))
+    }
+    #[pyo3(signature=(date, *, product=None))]
+    pub fn all_on(
+        &self,
+        py: Python<'_>,
+        date: &Bound<'_, PyAny>,
+        product: Option<&str>,
+    ) -> PyResult<Vec<ContractState>> {
+        let date = day(py, date)?;
+        let result = if let Some(p) = product {
+            self.inner.product_on(p, date)
+        } else {
+            self.inner.all_on(date)
+        };
+        result
+            .map(|v| v.into_iter().map(|inner| ContractState { inner }).collect())
+            .map_err(|e| to_py_err(py, e))
+    }
+    #[pyo3(signature=(at, *, product=None))]
+    pub fn all_at(
+        &self,
+        py: Python<'_>,
+        at: &Bound<'_, PyAny>,
+        product: Option<&str>,
+    ) -> PyResult<Vec<ContractState>> {
+        let at = instant(py, at)?;
+        let result = if let Some(p) = product {
+            self.inner.product_at(p, at)
+        } else {
+            self.inner.all_at(at)
+        };
+        result
+            .map(|v| v.into_iter().map(|inner| ContractState { inner }).collect())
+            .map_err(|e| to_py_err(py, e))
+    }
     pub fn resolve(&self, py: Python<'_>, symbol: &str) -> PyResult<ContractHandle> {
         self.inner
             .resolve(symbol)
@@ -1378,10 +1485,10 @@ impl FutureMeta {
     }
 
     pub fn resolve_id(&self, contract_id: &Bound<'_, PyAny>) -> PyResult<Option<ContractHandle>> {
-        if contract_id.is_instance_of::<PyBool>() || !contract_id.is_instance_of::<PyInt>() {
+        if contract_id.is_instance_of::<PyBool>() {
             return Err(PyTypeError::new_err("contract_id must be an int, not bool"));
         }
-        let id = contract_id
+        let id = integer_index(contract_id)?
             .extract::<u32>()
             .map_err(|_| PyValueError::new_err("contract_id must be in 0..=u32::MAX"))?;
         Ok(self
@@ -1411,260 +1518,69 @@ impl FutureMeta {
             .map_err(|err| to_py_err(py, err))
     }
 
-    pub fn contract(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<Contract> {
-        match extract_target_arg(target)? {
-            TargetArg::Handle(handle) => self
-                .inner
-                .contract(handle)
-                .map(|c| Contract { inner: c.clone() })
-                .map_err(|err| to_py_err(py, err)),
-            TargetArg::Symbol(symbol) => {
-                let handle = self
-                    .inner
-                    .resolve(symbol)
-                    .map_err(|err| to_py_err(py, err))?;
-                self.inner
-                    .contract(handle)
-                    .map(|c| Contract { inner: c.clone() })
-                    .map_err(|err| to_py_err(py, err))
+    pub fn get_on(
+        &self,
+        py: Python<'_>,
+        target: &Bound<'_, PyAny>,
+        date: &Bound<'_, PyAny>,
+    ) -> PyResult<ContractState> {
+        let target = extract_target_arg(target)?;
+        let when = match parse_day_arg(py, date) {
+            BoundaryOrDomainErr::Ok(when) => when,
+            BoundaryOrDomainErr::Domain(err) => {
+                pre_validate_target(&self.inner, target).map_err(|e| to_py_err(py, e))?;
+                return Err(to_py_err(py, err));
             }
+            BoundaryOrDomainErr::Py(err) => return Err(err),
+        };
+        let state = match target {
+            TargetArg::Handle(handle) => self.inner.get_on(handle, when),
+            TargetArg::Symbol(symbol) => self.inner.get_on(symbol, when),
         }
+        .map_err(|err| to_py_err(py, err))?;
+        Ok(ContractState { inner: state })
     }
 
-    pub fn contracts(&self) -> Vec<Contract> {
+    pub fn get_at(
+        &self,
+        py: Python<'_>,
+        target: &Bound<'_, PyAny>,
+        at: &Bound<'_, PyAny>,
+    ) -> PyResult<ContractState> {
+        let target = extract_target_arg(target)?;
+        let when = match parse_instant_or_nanos_arg(py, at) {
+            BoundaryOrDomainErr::Ok(when) => when,
+            BoundaryOrDomainErr::Domain(err) => {
+                pre_validate_target(&self.inner, target).map_err(|e| to_py_err(py, e))?;
+                return Err(to_py_err(py, err));
+            }
+            BoundaryOrDomainErr::Py(err) => return Err(err),
+        };
+        let state = match target {
+            TargetArg::Handle(handle) => self.inner.get_at(handle, when),
+            TargetArg::Symbol(symbol) => self.inner.get_at(symbol, when),
+        }
+        .map_err(|err| to_py_err(py, err))?;
+        Ok(ContractState { inner: state })
+    }
+
+    pub fn remap_handle(&self, old: &ContractHandle) -> Option<ContractHandle> {
         self.inner
-            .contracts()
-            .iter()
-            .map(|c| Contract { inner: c.clone() })
-            .collect()
-    }
-
-    pub fn fee_on(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-        date: &Bound<'_, PyAny>,
-    ) -> PyResult<ContractFee> {
-        let target_arg = extract_target_arg(target)?;
-        let td = match parse_day_arg(py, date) {
-            BoundaryOrDomainErr::Ok(td) => td,
-            BoundaryOrDomainErr::Domain(err) => {
-                pre_validate_target(&self.inner, target_arg).map_err(|e| to_py_err(py, e))?;
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let fee = match target_arg {
-            TargetArg::Handle(handle) => self.inner.fee_on(handle, td),
-            TargetArg::Symbol(symbol) => self.inner.fee_on_by_symbol(symbol, td),
-        }
-        .map_err(|err| to_py_err(py, err))?;
-        Ok(ContractFee { inner: fee.clone() })
-    }
-
-    pub fn fee_at(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-        at: &Bound<'_, PyAny>,
-    ) -> PyResult<ContractFee> {
-        let target_arg = extract_target_arg(target)?;
-        let at = match parse_instant_or_nanos_arg(py, at) {
-            BoundaryOrDomainErr::Ok(at) => at,
-            BoundaryOrDomainErr::Domain(err) => {
-                pre_validate_target(&self.inner, target_arg).map_err(|e| to_py_err(py, e))?;
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let fee = match target_arg {
-            TargetArg::Handle(handle) => self.inner.fee_at(handle, at),
-            TargetArg::Symbol(symbol) => self.inner.fee_at_by_symbol(symbol, at),
-        }
-        .map_err(|err| to_py_err(py, err))?;
-        Ok(ContractFee { inner: fee.clone() })
-    }
-
-    pub fn fee_history(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-    ) -> PyResult<Vec<ContractFee>> {
-        let handle = match extract_target_arg(target)? {
-            TargetArg::Handle(handle) => handle,
-            TargetArg::Symbol(symbol) => self
-                .inner
-                .resolve(symbol)
-                .map_err(|err| to_py_err(py, err))?,
-        };
-        Ok(self
-            .inner
-            .fee_history(handle)
-            .map_err(|err| to_py_err(py, err))?
-            .iter()
-            .map(|inner| ContractFee {
-                inner: inner.clone(),
-            })
-            .collect())
-    }
-
-    pub fn spec_history(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-    ) -> PyResult<Vec<ContractSpec>> {
-        let handle = match extract_target_arg(target)? {
-            TargetArg::Handle(handle) => handle,
-            TargetArg::Symbol(symbol) => self
-                .inner
-                .resolve(symbol)
-                .map_err(|err| to_py_err(py, err))?,
-        };
-        Ok(self
-            .inner
-            .spec_history(handle)
-            .map_err(|err| to_py_err(py, err))?
-            .iter()
-            .map(|inner| ContractSpec {
-                inner: inner.clone(),
-            })
-            .collect())
-    }
-
-    pub fn spec_on(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-        date: &Bound<'_, PyAny>,
-    ) -> PyResult<ContractSpec> {
-        let target_arg = extract_target_arg(target)?;
-        let td = match parse_day_arg(py, date) {
-            BoundaryOrDomainErr::Ok(td) => td,
-            BoundaryOrDomainErr::Domain(err) => {
-                pre_validate_target(&self.inner, target_arg).map_err(|e| to_py_err(py, e))?;
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let spec = match target_arg {
-            TargetArg::Handle(handle) => self.inner.spec_on(handle, td),
-            TargetArg::Symbol(symbol) => self.inner.spec_on_by_symbol(symbol, td),
-        }
-        .map_err(|err| to_py_err(py, err))?;
-        Ok(ContractSpec {
-            inner: spec.clone(),
-        })
-    }
-
-    pub fn spec_at(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-        at: &Bound<'_, PyAny>,
-    ) -> PyResult<ContractSpec> {
-        let target_arg = extract_target_arg(target)?;
-        let at = match parse_instant_or_nanos_arg(py, at) {
-            BoundaryOrDomainErr::Ok(at) => at,
-            BoundaryOrDomainErr::Domain(err) => {
-                pre_validate_target(&self.inner, target_arg).map_err(|e| to_py_err(py, e))?;
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let spec = match target_arg {
-            TargetArg::Handle(handle) => self.inner.spec_at(handle, at),
-            TargetArg::Symbol(symbol) => self.inner.spec_at_by_symbol(symbol, at),
-        }
-        .map_err(|err| to_py_err(py, err))?;
-        Ok(ContractSpec {
-            inner: spec.clone(),
-        })
-    }
-
-    pub fn fees_on(
-        &self,
-        py: Python<'_>,
-        product: &str,
-        date: &Bound<'_, PyAny>,
-    ) -> PyResult<Vec<(Contract, ContractFee)>> {
-        let td = match parse_day_arg(py, date) {
-            BoundaryOrDomainErr::Ok(td) => td,
-            BoundaryOrDomainErr::Domain(err) => {
-                let prod = ProductSymbol::parse(product).map_err(|e| to_py_err(py, e.into()))?;
-                let _ = self
-                    .inner
-                    .fees_on(&prod, self.inner.history_start())
-                    .map_err(|e| to_py_err(py, e))?;
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let prod = ProductSymbol::parse(product).map_err(|e| to_py_err(py, e.into()))?;
-        let iter = self
-            .inner
-            .fees_on(&prod, td)
-            .map_err(|err| to_py_err(py, err))?;
-        Ok(iter
-            .map(|(c, f)| {
-                (
-                    Contract { inner: c.clone() },
-                    ContractFee { inner: f.clone() },
-                )
-            })
-            .collect())
-    }
-
-    pub fn handles_on(
-        &self,
-        py: Python<'_>,
-        product: &str,
-        date: &Bound<'_, PyAny>,
-    ) -> PyResult<Vec<ContractHandle>> {
-        let date = match parse_day_arg(py, date) {
-            BoundaryOrDomainErr::Ok(date) => date,
-            BoundaryOrDomainErr::Domain(err) => {
-                let product = ProductSymbol::parse(product).map_err(|e| to_py_err(py, e.into()))?;
-                let _ = self
-                    .inner
-                    .handles_on(&product, self.inner.history_start())
-                    .map_err(|e| to_py_err(py, e))?;
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let product = ProductSymbol::parse(product).map_err(|e| to_py_err(py, e.into()))?;
-        Ok(self
-            .inner
-            .handles_on(&product, date)
-            .map_err(|e| to_py_err(py, e))?
+            .remap_handle(old.inner)
             .map(|inner| ContractHandle { inner })
-            .collect())
     }
 
-    pub fn prepare_fees(
-        &self,
-        py: Python<'_>,
-        handles: &Bound<'_, PyAny>,
-        date: &Bound<'_, PyAny>,
-    ) -> PyResult<Vec<PreparedFee>> {
-        let handle_vec = extract_handles_arg(handles)?;
-        let td = match parse_day_arg(py, date) {
-            BoundaryOrDomainErr::Ok(td) => td,
-            BoundaryOrDomainErr::Domain(err) => {
-                for h in &handle_vec {
-                    self.inner.contract(*h).map_err(|e| to_py_err(py, e))?;
-                }
-                return Err(to_py_err(py, err));
-            }
-            BoundaryOrDomainErr::Py(err) => return Err(err),
-        };
-        let prepared = self
+    pub fn remap_handles(&self, olds: &Bound<'_, PyAny>) -> PyResult<Vec<Option<ContractHandle>>> {
+        Ok(self
             .inner
-            .prepare_fees(handle_vec, td)
-            .map_err(|err| to_py_err(py, err))?;
-        Ok(prepared
+            .remap_handles(
+                &extract_handles_arg(olds)?
+                    .into_iter()
+                    .map(|v| v.ok_or_else(|| PyTypeError::new_err("expected ContractHandle")))
+                    .collect::<PyResult<Vec<_>>>()?,
+            )
             .into_iter()
-            .map(|inner| PreparedFee { inner })
+            .map(|handle| handle.map(|inner| ContractHandle { inner }))
             .collect())
     }
 
@@ -1673,13 +1589,15 @@ impl FutureMeta {
         py: Python<'_>,
         handles: &Bound<'_, PyAny>,
         start: &Bound<'_, PyAny>,
-    ) -> PyResult<FeeCursors> {
+    ) -> PyResult<Cursors> {
         let handle_vec = extract_handles_arg(handles)?;
         let start_ts = match parse_instant_or_nanos_arg(py, start) {
             BoundaryOrDomainErr::Ok(ts) => ts,
             BoundaryOrDomainErr::Domain(err) => {
-                for h in &handle_vec {
-                    self.inner.contract(*h).map_err(|e| to_py_err(py, e))?;
+                for &h in handle_vec.iter().flatten() {
+                    self.inner
+                        .validate_handle(h)
+                        .map_err(|e| to_py_err(py, e))?;
                 }
                 return Err(to_py_err(py, err));
             }
@@ -1689,7 +1607,7 @@ impl FutureMeta {
             .inner
             .cursors(handle_vec, start_ts)
             .map_err(|err| to_py_err(py, err))?;
-        Ok(FeeCursors { inner })
+        Ok(Cursors { inner })
     }
 
     pub fn trading_day_cursors(
@@ -1702,8 +1620,10 @@ impl FutureMeta {
         let start = match parse_day_arg(py, start) {
             BoundaryOrDomainErr::Ok(start) => start,
             BoundaryOrDomainErr::Domain(err) => {
-                for &handle in &handles {
-                    self.inner.contract(handle).map_err(|e| to_py_err(py, e))?;
+                for &handle in handles.iter().flatten() {
+                    self.inner
+                        .validate_handle(handle)
+                        .map_err(|e| to_py_err(py, e))?;
                 }
                 return Err(to_py_err(py, err));
             }
@@ -1719,7 +1639,7 @@ impl FutureMeta {
     fn __repr__(&self) -> String {
         format!(
             "FutureMeta(contracts={}, history_start={}, last_fee_change_date={})",
-            self.inner.contracts().len(),
+            self.inner.diagnostics().contract_count,
             self.inner.history_start(),
             self.inner.last_fee_change_date(),
         )
@@ -1735,15 +1655,27 @@ pub struct DownloadConfig {
 
 #[pymethods]
 impl DownloadConfig {
+    #[getter]
+    pub fn update_state_url(&self) -> Option<&str> {
+        self.inner.update_state_url()
+    }
+    #[getter]
+    pub fn effective_update_state_url(&self) -> Option<String> {
+        self.inner.effective_update_state_url()
+    }
     #[new]
-    #[pyo3(signature = (*, manifest_url=None, cache_dir=None, timeout_seconds=None))]
+    #[pyo3(signature = (*, manifest_url=None, update_state_url=None, cache_dir=None, timeout_seconds=None))]
     pub fn new(
         py: Python<'_>,
         manifest_url: Option<String>,
+        update_state_url: Option<String>,
         cache_dir: Option<&Bound<'_, PyAny>>,
         timeout_seconds: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut inner = RustDownloadConfig::default();
+        if let Some(url) = update_state_url {
+            inner = inner.with_update_state_url(url);
+        }
         if let Some(url) = manifest_url {
             inner = inner.with_manifest_url(url);
         }
@@ -1791,8 +1723,9 @@ impl DownloadConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "DownloadConfig(manifest_url={:?}, cache_dir={:?}, timeout_seconds={})",
+            "DownloadConfig(manifest_url={:?}, update_state_url={:?}, cache_dir={:?}, timeout_seconds={})",
             self.inner.manifest_url(),
+            self.inner.update_state_url(),
             self.inner.cache_dir().display(),
             self.inner.timeout().as_secs_f64(),
         )
@@ -1808,6 +1741,12 @@ pub struct Client {
 
 #[pymethods]
 impl Client {
+    pub fn fetch_update_state(&self, py: Python<'_>) -> PyResult<UpdateState> {
+        let client = self.inner.clone();
+        py.detach(move || client.fetch_update_state())
+            .map(|inner| UpdateState { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
     #[staticmethod]
     #[pyo3(signature = (config=None))]
     pub fn load(py: Python<'_>, config: Option<DownloadConfig>) -> PyResult<Self> {
@@ -1833,6 +1772,13 @@ impl Client {
         }
     }
 
+    pub fn refresh_snapshot(&self, py: Python<'_>) -> PyResult<Option<FutureMeta>> {
+        let client = Arc::clone(&self.inner);
+        py.detach(move || client.refresh_snapshot())
+            .map(|snapshot| snapshot.map(|inner| FutureMeta { inner }))
+            .map_err(|err| to_py_err(py, err))
+    }
+
     pub fn refresh(&self, py: Python<'_>) -> PyResult<bool> {
         let client = Arc::clone(&self.inner);
         py.detach(move || client.refresh())
@@ -1843,7 +1789,7 @@ impl Client {
         let snap = self.inner.snapshot();
         format!(
             "Client(contracts={}, last_fee_change_date={})",
-            snap.contracts().len(),
+            snap.diagnostics().contract_count,
             snap.last_fee_change_date(),
         )
     }
@@ -1883,13 +1829,20 @@ fn native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SCHEMA_VERSION", SCHEMA_VERSION)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(_init_python_types, m)?)?;
+    m.add_class::<ContractCandidate>()?;
+    m.add_class::<SnapshotDiagnostics>()?;
+    m.add_class::<ArchiveSummary>()?;
+    m.add_class::<CoverageReport>()?;
+    m.add_class::<UpdateState>()?;
+    m.add_class::<RebindOutcome>()?;
+    m.add_class::<UnmappedSlot>()?;
+    m.add_function(wrap_pyfunction!(validate_archive_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(validate_archive_file, m)?)?;
     m.add_class::<FeeSpec>()?;
-    m.add_class::<ContractSpec>()?;
-    m.add_class::<ContractFee>()?;
     m.add_class::<ContractHandle>()?;
-    m.add_class::<Contract>()?;
-    m.add_class::<PreparedFee>()?;
-    m.add_class::<FeeCursors>()?;
+    m.add_class::<ContractState>()?;
+    m.add_class::<PreparedContract>()?;
+    m.add_class::<Cursors>()?;
     m.add_class::<TradingDayCursors>()?;
     m.add_class::<FutureMeta>()?;
     m.add_class::<DownloadConfig>()?;
@@ -1898,4 +1851,397 @@ fn native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_contract_symbol, m)?)?;
     m.add_function(wrap_pyfunction!(product_symbol, m)?)?;
     Ok(())
+}
+
+fn extract_bytes(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    let bytes = if let Ok(bytes) = data.cast::<PyBytes>() {
+        bytes.as_bytes().to_vec()
+    } else {
+        let view = py_types(py)?.memoryview.bind(py).call1((data,))?;
+        let result = (|| -> PyResult<Vec<u8>> {
+            if view.getattr("ndim")?.extract::<usize>()? != 1
+                || view.getattr("itemsize")?.extract::<usize>()? != 1
+            {
+                return Err(PyTypeError::new_err(
+                    "expected a one-dimensional byte buffer",
+                ));
+            }
+            Ok(view
+                .call_method0("tobytes")?
+                .cast::<PyBytes>()?
+                .as_bytes()
+                .to_vec())
+        })();
+        let released = view.call_method0("release");
+        let bytes = result?;
+        released?;
+        bytes
+    };
+    Ok(bytes)
+}
+
+fn day(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<TradingDate> {
+    match parse_day_arg(py, obj) {
+        BoundaryOrDomainErr::Ok(v) => Ok(v),
+        BoundaryOrDomainErr::Domain(e) => Err(to_py_err(py, e)),
+        BoundaryOrDomainErr::Py(e) => Err(e),
+    }
+}
+fn instant(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Timestamp> {
+    match parse_instant_or_nanos_arg(py, obj) {
+        BoundaryOrDomainErr::Ok(v) => Ok(v),
+        BoundaryOrDomainErr::Domain(e) => Err(to_py_err(py, e)),
+        BoundaryOrDomainErr::Py(e) => Err(e),
+    }
+}
+
+#[pyclass(module = "future_meta", frozen)]
+pub struct RebindOutcome {
+    #[pyo3(get)]
+    cursors: Py<PyAny>,
+    unmapped: Vec<UnmappedSlot>,
+}
+#[pymethods]
+impl RebindOutcome {
+    #[getter]
+    fn unmapped(&self, py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(py, self.unmapped.clone())?.unbind())
+    }
+    #[getter]
+    fn has_unmapped(&self) -> bool {
+        !self.unmapped.is_empty()
+    }
+    #[classmethod]
+    fn __class_getitem__(
+        cls: &Bound<'_, pyo3::types::PyType>,
+        item: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let generic_alias = cls.py().import("types")?.getattr("GenericAlias")?;
+        Ok(generic_alias.call1((cls, item))?.unbind())
+    }
+    fn __repr__(&self) -> String {
+        format!("RebindOutcome(unmapped={:?})", self.unmapped)
+    }
+}
+#[pyclass(module = "future_meta", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UnmappedSlot {
+    inner: future_meta::UnmappedSlot,
+}
+#[pymethods]
+impl UnmappedSlot {
+    #[getter]
+    fn slot(&self) -> usize {
+        self.inner.slot
+    }
+    #[getter]
+    fn contract_id(&self) -> Option<u32> {
+        self.inner.contract_id.map(future_meta::ContractId::get)
+    }
+    #[getter]
+    fn symbol(&self) -> Option<&str> {
+        self.inner.symbol.as_deref()
+    }
+    fn __repr__(&self) -> String {
+        format!("UnmappedSlot({:?})", self.inner)
+    }
+}
+
+#[pyclass(module = "future_meta.ops", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ContractCandidate {
+    inner: future_meta::ops::ContractCandidate,
+}
+#[pymethods]
+impl ContractCandidate {
+    fn __hash__(&self) -> u64 {
+        u64::from(self.inner.contract_id.get())
+    }
+    #[getter]
+    fn contract_id(&self) -> u32 {
+        self.inner.contract_id.get()
+    }
+    #[getter]
+    fn listing_date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.listing_date)
+    }
+    #[getter]
+    fn expiry_date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.expiry_date)
+    }
+    fn __repr__(&self) -> String {
+        format!("ContractCandidate({:?})", self.inner)
+    }
+}
+
+#[pyclass(module = "future_meta.ops", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SnapshotDiagnostics {
+    inner: future_meta::ops::SnapshotDiagnostics,
+}
+#[pymethods]
+impl SnapshotDiagnostics {
+    #[getter]
+    fn schema_version(&self) -> u32 {
+        self.inner.schema_version
+    }
+    #[getter]
+    fn archive_sha256(&self, py: Python<'_>) -> Option<Py<PyBytes>> {
+        self.inner
+            .archive_sha256
+            .map(|v| PyBytes::new(py, &v).unbind())
+    }
+    #[getter]
+    fn archive_sha256_hex(&self) -> Option<String> {
+        self.inner.archive_sha256_hex()
+    }
+    #[getter]
+    fn handle_token(&self) -> u64 {
+        self.inner.handle_token
+    }
+    #[getter]
+    fn contract_count(&self) -> usize {
+        self.inner.contract_count
+    }
+    #[getter]
+    fn generated_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        timestamp_to_py(py, py_types(py)?, self.inner.generated_at)
+    }
+    #[getter]
+    fn generated_at_unix_nanos(&self) -> i64 {
+        self.inner.generated_at.unix_nanos()
+    }
+    #[getter]
+    fn history_start(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.history_start)
+    }
+    #[getter]
+    fn history_start_instant(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        timestamp_to_py(py, py_types(py)?, self.inner.history_start_instant)
+    }
+    #[getter]
+    fn history_start_instant_unix_nanos(&self) -> i64 {
+        self.inner.history_start_instant.unix_nanos()
+    }
+    #[getter]
+    fn last_fee_change_date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.last_fee_change_date)
+    }
+    fn __repr__(&self) -> String {
+        format!("SnapshotDiagnostics({:?})", self.inner)
+    }
+}
+
+#[pyclass(module = "future_meta.ops", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ArchiveSummary {
+    inner: future_meta::ops::ArchiveSummary,
+}
+#[pymethods]
+impl ArchiveSummary {
+    #[getter]
+    fn schema_version(&self) -> u32 {
+        self.inner.schema_version
+    }
+    #[getter]
+    fn archive_sha256(&self, py: Python<'_>) -> Py<PyBytes> {
+        PyBytes::new(py, &self.inner.archive_sha256).unbind()
+    }
+    #[getter]
+    fn archive_sha256_hex(&self) -> String {
+        self.inner.archive_sha256_hex()
+    }
+    #[getter]
+    fn contract_count(&self) -> usize {
+        self.inner.contract_count
+    }
+    #[getter]
+    fn generated_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        timestamp_to_py(py, py_types(py)?, self.inner.generated_at)
+    }
+    #[getter]
+    fn generated_at_unix_nanos(&self) -> i64 {
+        self.inner.generated_at.unix_nanos()
+    }
+    #[getter]
+    fn history_start(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.history_start)
+    }
+    #[getter]
+    fn history_start_instant(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        timestamp_to_py(py, py_types(py)?, self.inner.history_start_instant)
+    }
+    #[getter]
+    fn history_start_instant_unix_nanos(&self) -> i64 {
+        self.inner.history_start_instant.unix_nanos()
+    }
+    #[getter]
+    fn last_fee_change_date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.last_fee_change_date)
+    }
+    fn __repr__(&self) -> String {
+        format!("ArchiveSummary({:?})", self.inner)
+    }
+}
+
+#[pyclass(module = "future_meta.ops", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CoverageReport {
+    inner: future_meta::ops::CoverageReport,
+}
+#[pymethods]
+impl CoverageReport {
+    #[getter]
+    fn date_status(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        use future_meta::ops::CoverageDateStatus as S;
+        let name = match self.inner.date_status {
+            S::BeforeHistory { .. } => "BEFORE_HISTORY",
+            S::Covered => "COVERED",
+            S::BeyondCheckedThrough { .. } => "BEYOND_CHECKED_THROUGH",
+            _ => unreachable!(),
+        };
+        Ok(py
+            .import("future_meta.ops")?
+            .getattr("CoverageDateStatus")?
+            .getattr(name)?
+            .unbind())
+    }
+    #[getter]
+    fn history_start(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if let future_meta::ops::CoverageDateStatus::BeforeHistory { history_start } =
+            self.inner.date_status
+        {
+            Ok(Some(trading_date_to_py(py, py_types(py)?, history_start)?))
+        } else {
+            Ok(None)
+        }
+    }
+    #[getter]
+    fn checked_through(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if let future_meta::ops::CoverageDateStatus::BeyondCheckedThrough { checked_through } =
+            self.inner.date_status
+        {
+            Ok(Some(trading_date_to_py(
+                py,
+                py_types(py)?,
+                checked_through,
+            )?))
+        } else {
+            Ok(None)
+        }
+    }
+    #[getter]
+    fn assumed_expiry(&self) -> bool {
+        self.inner.assumed_expiry
+    }
+    #[getter]
+    fn without_observations(&self) -> bool {
+        self.inner.without_observations
+    }
+    #[getter]
+    fn archive_matches(&self) -> Option<bool> {
+        self.inner.archive_matches
+    }
+    #[getter]
+    fn is_fully_verified(&self) -> bool {
+        self.inner.is_fully_verified()
+    }
+    fn __repr__(&self) -> String {
+        format!("CoverageReport({:?})", self.inner)
+    }
+}
+#[pyclass(module = "future_meta.ops", frozen)]
+pub struct UpdateState {
+    inner: future_meta::ops::UpdateState,
+}
+#[pymethods]
+impl UpdateState {
+    #[staticmethod]
+    fn from_file(py: Python<'_>, path: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let path = extract_path_arg(py, path)?;
+        py.detach(move || future_meta::ops::UpdateState::from_file(path))
+            .map(|inner| Self { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
+    #[staticmethod]
+    fn from_json_bytes(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let data = extract_bytes(py, data)?;
+        py.detach(move || future_meta::ops::UpdateState::from_json_bytes(&data))
+            .map(|inner| Self { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
+    #[getter]
+    fn schema(&self) -> u32 {
+        self.inner.schema()
+    }
+    #[getter]
+    fn archive_sha256(&self, py: Python<'_>) -> Py<PyBytes> {
+        PyBytes::new(py, &self.inner.archive_sha256()).unbind()
+    }
+    #[getter]
+    fn archive_sha256_hex(&self) -> String {
+        self.inner.archive_sha256_hex()
+    }
+    #[getter]
+    fn checked_through(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        trading_date_to_py(py, py_types(py)?, self.inner.checked_through())
+    }
+    #[getter]
+    fn last_success_at(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        self.inner
+            .last_success_at()
+            .map(|v| timestamp_to_py(py, py_types(py)?, v))
+            .transpose()
+    }
+    #[getter]
+    fn last_success_at_unix_nanos(&self) -> Option<i64> {
+        self.inner.last_success_at().map(Timestamp::unix_nanos)
+    }
+    #[getter]
+    fn specs_approved_through(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        self.inner
+            .specs_approved_through()
+            .map(|v| trading_date_to_py(py, py_types(py)?, v))
+            .transpose()
+    }
+    fn matches_snapshot(&self, meta: &FutureMeta) -> Option<bool> {
+        self.inner.matches_snapshot(&meta.inner)
+    }
+    fn is_date_covered(&self, py: Python<'_>, date: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.inner.is_date_covered(day(py, date)?))
+    }
+    fn check(
+        &self,
+        py: Python<'_>,
+        meta: &FutureMeta,
+        target: &Bound<'_, PyAny>,
+        date: &Bound<'_, PyAny>,
+    ) -> PyResult<CoverageReport> {
+        let target = extract_target_arg(target)?;
+        let d = day(py, date)?;
+        let result = match target {
+            TargetArg::Handle(h) => self.inner.check(&meta.inner, h, d),
+            TargetArg::Symbol(v) => self.inner.check(&meta.inner, v, d),
+        };
+        result
+            .map(|inner| CoverageReport { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
+    fn __repr__(&self) -> String {
+        format!("UpdateState({:?})", self.inner)
+    }
+}
+#[pyfunction]
+fn validate_archive_bytes(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<ArchiveSummary> {
+    let data = extract_bytes(py, data)?;
+    py.detach(move || future_meta::ops::validate_archive_bytes(&data))
+        .map(|inner| ArchiveSummary { inner })
+        .map_err(|e| to_py_err(py, e))
+}
+#[pyfunction]
+fn validate_archive_file(py: Python<'_>, path: &Bound<'_, PyAny>) -> PyResult<ArchiveSummary> {
+    let path = extract_path_arg(py, path)?;
+    py.detach(move || future_meta::ops::validate_archive_file(path))
+        .map(|inner| ArchiveSummary { inner })
+        .map_err(|e| to_py_err(py, e))
 }
