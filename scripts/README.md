@@ -109,7 +109,7 @@ xvfb-run -a python3 scripts/update_official.py \
 
 生产 workflow 使用 `runner_update.py` 的 prepare/primary/backup/finalize 阶段，`collection_transport.py` 在 GitHub Ubuntu/macOS 间共享请求预算。失败后只接续未取回文件，最终统一发布。临时原件和账本只供本轮交接，结束即删，不作下轮维护包。`runner_smoke.py` 以模拟传输验证交接，不访问交易所、不写生产状态；详见[部署说明](../docs/deployment.md#验证与故障诊断)。生产传输还需 `curl_cffi`；普通本地历史 CLI 的重试入口保持原行为。
 
-`update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only, stage_schema5_candidate, migrate_schema5}` 1-of-6 互斥；普通模式先按实际时间准入，再核对 GitHub 检查点、同一时段尝试和匹配执行代码的完整 CI；重复候选不安装 Chrome、不编译 Rust。`--health-only` 永不采集，按已结束时段报告漏更；`--verify-through YYYY-MM-DD` 核对一次运行明确要求的目标。临时迁移工具 `schema5_migration.py`（`stage-candidate` 与 `migrate-cutover`）绑定 `refs/heads/main`、`verified_ci` 与锁定基线，待切流及首次真实日更验证完成后按 §10.6 清理。
+`update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥；普通模式先按实际时间准入，再核对 GitHub 检查点、同一时段尝试和匹配执行代码的完整 CI；重复候选不安装 Chrome、不编译 Rust。`--health-only` 永不采集，按已结束时段报告漏更；`--verify-through YYYY-MM-DD` 核对一次运行明确要求的目标。
 
 `sync_update_calendar.py` 负责每年更新 `config/update-calendar.json`：`--check-needed` 可在不联网、零第三方依赖下判断下一年份是否缺失；同步阶段遵循同一官方访问窗口门禁，双源交叉校验中金所全年 12 份月度 `index_6782.xml` 与上期所官网同年休市公告，完全一致后才原子更新配置及来源摘要，绝不使用国务院放假通知或生命周期假设替代交易所公告（未发布在 12 月 26 日前正常退出，12 月 26 日起未发布返回非零告警）。
 

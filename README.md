@@ -239,8 +239,8 @@ flowchart LR
 | `crates/future-meta` | 纯安全 Rust 客户端核心库：公开模型、`TradingDate`/`Timestamp`、Wire Schema 5 编解码、多代消歧查询、拥有型 `FeeCursors` 及可选同步 `ureq` `download` 缓存 |
 | `crates/future-meta-py` | 基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`，释放 GIL 并复用核心 Rust `FeeCursors` |
 | `crates/future-meta-daemon` | 维护端 Schema 5 增量合并、六所批次完整性校验，以及本地 SQLite 重建、证据审阅与导出工具 |
-| `config/` | 经审阅的官方轻量规则配置（`official-rules.json`）、交易日历准入配置（`update-calendar.json`）及临时 Schema 5 迁移边界表（`migration-boundaries.json`） |
-| `scripts/` | 生产自动更新、跨 runner 故障转移采集、新品种按需接入、Schema 5 控制迁移与独立手动规则审阅工具 |
+| `config/` | 经审阅的官方轻量规则配置（`official-rules.json`）与交易日历准入配置（`update-calendar.json`） |
+| `scripts/` | 生产自动更新、跨 runner 故障转移采集、新品种按需接入与独立手动规则审阅工具 |
 
 ### 自动更新与时间语义
 
@@ -259,11 +259,11 @@ flowchart LR
 | --- | --- |
 | [客户端查询 API 说明](docs/client-api.md) | Rust 与 Python 0.10+（1.0 目标契约）完整 API、类型矩阵、错误码与 0.9→0.10 迁移指南 |
 | [Archive 格式说明](docs/archive-format.md) | Wire Schema 5 二进制帧规范、13 条不变量、共享字典与增量编码 |
-| [自动更新与部署说明](docs/deployment.md) | 定时调度与防重准入机制、`update-state.json`（`schema=2`）、跨 runner 接续、Schema 5 切流与排障 |
+| [自动更新与部署说明](docs/deployment.md) | 定时调度与防重准入机制、`update-state.json`（`schema=2`）、跨 runner 接续与排障 |
 | [版本与发布规则](docs/releasing.md) | 提交、CI 验证、SDK 版本升级判定与 crates.io / PyPI / GitHub Release 发布流程 |
 | [官方数据重建说明](docs/official-rebuild.md) | 本地从零重建 SQLite 维护库与历史参数导入说明 |
 | [官方历史证据流程](docs/official-evidence.md) | 本地历史公告/参数原件暂存、SHA-256 复核与证据配对规范 |
-| [维护脚本说明](scripts/README.md) | 采集、规则审阅与 Schema 5 迁移脚本命令行说明 |
+| [维护脚本说明](scripts/README.md) | 采集与规则审阅脚本命令行说明 |
 
 ---
 

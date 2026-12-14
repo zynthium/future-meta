@@ -5,7 +5,7 @@
 `future-meta` 是 Rust 2024（MSRV `1.89`）工作区，提供中国期货手续费、保证金和规格历史的本地按交易日与精确时刻查询。
 
 - `crates/future-meta`：纯安全 Rust（`#![forbid(unsafe_code)]`）公开模型、`TradingDate`/`Timestamp` 原语、Wire Schema 5 archive 编解码、多代消歧查询、拥有型 `FeeCursors` 及可选纯同步 `ureq 3`（`rustls` + `ring`）`download` 缓存；纯离线默认构建无第三方公开类型泄露。
-- `crates/future-meta-daemon`：基于 Schema 5 archive 的业务历史增量与到期修订；保留本地 SQLite 多代重建、证据审阅、导出及临时 `migrate_schema5` 迁移桥。
+- `crates/future-meta-daemon`：基于 Schema 5 archive 的业务历史增量与到期修订；保留本地 SQLite 多代重建、证据审阅与导出。
 - `crates/future-meta-py`：基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
 - 自动更新只使用上一版客户端 archive、轻量检查点和小规则配置，不使用线上 SQLite 或原件 bootstrap。
 - 客户端文件作为不可变 `data-*` Release 附件；固定索引为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`。
@@ -43,7 +43,7 @@
 
 - `crates/future-meta-daemon/src/archive_update.rs`：完整六所批次校验及 archive 版本合并。
 - `crates/future-meta-py/src/lib.rs`、`crates/future-meta-py/python/future_meta/__init__.pyi` 与 `pyproject.toml`：Python SDK（`future_meta`）FFI 绑定、PEP 561 类型桩与 `maturin` 构建配置。
-- `scripts/schema5_migration.py`、`scripts/update_admission.py` 与 `config/migration-boundaries.json`：临时受控两步 Schema 4→5 迁移与 1-of-6 模式准入（切流及真实日更验证完成后按 §10.6 独立清理）。
+- `scripts/update_admission.py`：离线日历目标计算与 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 模式准入校验。
 - `scripts/update_official.py`：时段复核、状态、采集、合并与发布。
 - `scripts/runner_update.py`：同一 workflow 的准备、主/备用 runner 接续与唯一发布。
 - `scripts/collection_transport.py`：跨 runner 共享请求预算、客户端选择及有界健康统计。

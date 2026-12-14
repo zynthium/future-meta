@@ -80,7 +80,7 @@ gh release view v0.10.0
 
 生产日更继续使用 `.github/workflows/update-fee-data.yml` 的既有时段、日历、串行采集和原子发布规则，见 [部署说明](deployment.md)。数据 Release 保持 `--latest=false`，与 SDK 版本独立。
 
-若新数据需要旧 SDK 不支持的 Wire Schema（如从 Schema 4 切换到 Schema 5），必须先完成候选演练与目标 Schema 5 SDK（如首切 `v0.10.0`）在 crates.io / PyPI / GitHub Release 三渠道正式发布（并在 `migrate_schema5` 切流模式下显式核验三渠道包可用），再切换 `data` 分支固定索引，不生成旧客户端兼容包。
+若新数据需要旧 SDK 不支持的 Wire Schema（如从 Schema 4 切换到 Schema 5），必须先完成候选演练与目标 Schema 5 SDK（如首切 `v0.10.0`）在 crates.io / PyPI / GitHub Release 三渠道正式发布，再切换 `data` 分支固定索引，不生成旧客户端兼容包。
 
 `republish_current=true` 会验证线上 archive，并在数据分支写内容不变的 commit 来测试发布权限。仅在数据分发链路、发布权限或线上索引流程发生实际变化且已有相应授权时，或用户明确要求线上发布验证时使用。
 

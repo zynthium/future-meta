@@ -40,7 +40,7 @@ let meta = future_meta::load(config)?;
 
 工作流 `.github/workflows/update-fee-data.yml` 使用内置 `GITHUB_TOKEN` 的 `contents: write`；checkout 不持久化凭据。生产 workflow 全程串行，旧任务不取消。
 
-1. 离线日历目标计算与准入校验（`update_admission.py`）：严格校验 `{normal, republish_current, offline_smoke, health_only, stage_schema5_candidate, migrate_schema5}` 1-of-6 互斥，且禁止在非 `normal` 模式传入 `force_retry`；先按 `config/update-calendar.json` 校验当前年份覆盖，并以北京时间 `18:30` 为切日线计算 `target_through`（`18:30` 前仅到前一个已完成交易日，`18:30` 起包含当日若为交易日）。准备阶段通过后才提交一次 `running`（`slot` 形如 `YYYY-MM-DD:aN`）；所有 runner 使用同一轮身份。
+1. 离线日历目标计算与准入校验（`update_admission.py`）：严格校验 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥，且禁止在非 `normal` 模式传入 `force_retry`；先按 `config/update-calendar.json` 校验当前年份覆盖，并以北京时间 `18:30` 为切日线计算 `target_through`（`18:30` 前仅到前一个已完成交易日，`18:30` 起包含当日若为交易日）。准备阶段通过后才提交一次 `running`（`slot` 形如 `YYYY-MM-DD:aN`）；所有 runner 使用同一轮身份。
 2. 普通 `data_branch.read` 只接受 Schema 5 `manifest` 与 `schema = 2` `update-state.json`（先于写 `last_attempt` 失败阻断）。若 `checked_through >= target_through`，直接返回 `already_checked`（零官网请求、即使传 `force_retry=true` 也跳过）；若同一/最近未完成尝试处于 `failed` / `running`，默认强制 30 分钟冷却（`cooldown_active`）且同目标自动重试最多 3 次（`retry_budget_exhausted`），仅手动排障可传入 `force_retry=true` 绕过；通过后才校验匹配执行代码的完整 `verified_ci`，随后安装 Chrome、准备 Rust 并启动更新。
 3. 下载并验证上一版 Schema 5 客户端 archive，以实际历史统计选择主、备用 GitHub 托管 runner（默认 Ubuntu 主、`macos-15-intel` 备）。备用只在主机传输失败或确定尚未开始采集的环境准备失败后启动；无法恢复预算的硬中断直接失败。
 4. 主机串行获取六所参数及日期匹配的 CBI，普通请求尝试 `requests` 和 `curl_cffi`；传输失败时把本轮原件缓存及已消费预算交接给备用机，剩余尝试由 Chrome 完成。
@@ -73,15 +73,6 @@ python3 scripts/audit_official_rules.py \
 ```
 
 报告固定写入 `data/rule-audits/<日期>-<时段>/rule-audit.json`；旧附件 SHA 不变不能证明没有新规则，须同时核对现行目录及 `approved_selection`。
-
-## 临时 Schema 4 -> Schema 5 两步迁移入口
-
-> 仅用于经批准的 Schema 5 切流窗口，完成切流与 §10.6 首次真实日更验证后将通过独立清理提交移除。
-
-`update-fee-data.yml` 提供受控两步迁移模式（**绕过周末早退**，强制校验 `GITHUB_REF == "refs/heads/main"` 与匹配当前执行代码的 `verified_ci`，并显式排除 `primary`/`backup`/`update`/`verify`/`cleanup-handoff` 日更 job）：
-
-1. **`stage_schema5_candidate=true`**：附 `expected_data_commit` 与 `expected_v4_sha256`，仅下载核对锁定 Schema 4 基线 → 调用 `future-meta-daemon migrate-schema5` 与 `verify-schema5-equivalence` → 上传不可变 `data-*` Release（`--latest=false`）并把隔离的 `candidate-manifest.json` 与报告存为 workflow artifact，**不修改 `data` 分支**。
-2. **`migrate_schema5=true`**：在目标 Schema 5 SDK（如首切 `v0.10.0`，通过可选输入 `sdk_version` 指定，默认 `0.10.0`）已确认发布至 GitHub Release、crates.io 和 PyPI 后触发，传入步骤 1 的 `candidate_release_tag`、`candidate_v5_sha256`、`expected_data_commit` 与 `expected_v4_sha256` → **下载既有候选附件验证精确 SHA（禁止重新转码）** → 复跑只读等价性校验与三渠道 SDK 发布校验 → 非强制原子切换 `data` 分支 `manifest.json`（Schema 5）与 `update-state.json`（保留 `last_attempt`、`last_success_at`、`checked_through`、`exceptions`、`source_versions`、`transport_health` 原值不变，原 v4 Release 记入 `previous_release`）并完成固定 raw 入口读回（不借用会写空提交的 `republish_current`，且不清理退役附件）。
 
 ## 验证与故障诊断
 
