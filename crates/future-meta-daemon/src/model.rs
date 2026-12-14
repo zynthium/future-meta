@@ -160,12 +160,16 @@ pub fn td_to_time_date(td: TradingDate) -> anyhow::Result<Date> {
 ///
 /// Fails on date overflow (`9999-12-31`).
 pub fn weekday_neighbor_next(day: TradingDate) -> anyhow::Result<TradingDate> {
-    let mut cur = day.next_day()?;
+    let mut cur = day
+        .next_day()
+        .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     while matches!(
         td_to_time_date(cur)?.weekday(),
         time::Weekday::Saturday | time::Weekday::Sunday
     ) {
-        cur = cur.next_day()?;
+        cur = cur
+            .next_day()
+            .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     }
     Ok(cur)
 }
@@ -176,12 +180,16 @@ pub fn weekday_neighbor_next(day: TradingDate) -> anyhow::Result<TradingDate> {
 ///
 /// Fails on date underflow (`0001-01-01`).
 pub fn weekday_neighbor_prev(day: TradingDate) -> anyhow::Result<TradingDate> {
-    let mut cur = day.prev_day()?;
+    let mut cur = day
+        .prev_day()
+        .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     while matches!(
         td_to_time_date(cur)?.weekday(),
         time::Weekday::Saturday | time::Weekday::Sunday
     ) {
-        cur = cur.prev_day()?;
+        cur = cur
+            .prev_day()
+            .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     }
     Ok(cur)
 }
@@ -196,7 +204,9 @@ pub fn weekdays_between(
     end_excl: TradingDate,
 ) -> anyhow::Result<Vec<TradingDate>> {
     let mut out = Vec::new();
-    let mut cur = start_excl.next_day()?;
+    let mut cur = start_excl
+        .next_day()
+        .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     while cur < end_excl {
         if !matches!(
             td_to_time_date(cur)?.weekday(),
@@ -204,7 +214,9 @@ pub fn weekdays_between(
         ) {
             out.push(cur);
         }
-        cur = cur.next_day()?;
+        cur = cur
+            .next_day()
+            .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     }
     Ok(out)
 }

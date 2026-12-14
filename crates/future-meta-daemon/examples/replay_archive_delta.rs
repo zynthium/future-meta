@@ -28,7 +28,7 @@ fn main() -> Result<()> {
         .iter()
         .filter_map(|c| {
             c.expiry_date.and_then(|e| {
-                let next = e.next_day().ok()?;
+                let next = e.next_day()?;
                 let cap = exchange_hms_timestamp(e, 21, 0, 0).ok()?;
                 Some((c.id, (next, cap)))
             })

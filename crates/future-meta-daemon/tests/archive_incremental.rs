@@ -35,55 +35,61 @@ fn baseline() -> FeeArchive {
     let fee = cny(1.0);
     let cap_date = td("2027-01-01");
     let cap_instant = ts("2026-12-31T21:00:00+08:00");
-    FeeArchive::new(
+    FeeArchive::builder(
         ts("2026-10-30T11:00:00Z"),
         td("2026-10-29"),
         td("2026-10-29"),
         ts("2026-10-29T00:00:00+08:00"),
+    )
+    .contracts(
         SYMBOLS
             .iter()
             .enumerate()
             .map(|(id, symbol)| {
-                Contract::new(
-                    ContractId::new(u32::try_from(id + 1).unwrap()),
-                    sym(symbol),
-                    Some(td("2026-01-01")),
-                    Some(td("2026-12-31")),
-                )
-            })
-            .collect(),
-        (1..=6)
-            .map(|id| {
-                ContractSpec::new(
-                    ContractId::new(id),
-                    10.0,
-                    1.0,
-                    td("2026-01-01"),
-                    Some(cap_date),
-                    ts("2026-01-01T00:00:00+08:00"),
-                    Some(cap_instant),
-                )
-            })
-            .collect(),
-        (1..=6)
-            .map(|id| {
-                ContractFee::new(
-                    ContractId::new(id),
-                    Some(10.0),
-                    Some(10.0),
-                    fee.clone(),
-                    fee.clone(),
-                    fee.clone(),
-                    None,
-                    TradingStatus::Unknown,
-                    td("2026-10-29"),
-                    Some(cap_date),
-                    ts("2026-10-29T00:00:00+08:00"),
-                    Some(cap_instant),
-                )
+                Contract::builder(ContractId::new(u32::try_from(id + 1).unwrap()), sym(symbol))
+                    .listing_date(td("2026-01-01"))
+                    .expiry_date(td("2026-12-31"))
+                    .build()
             })
             .collect(),
     )
+    .specs(
+        (1..=6)
+            .map(|id| {
+                ContractSpec::builder(
+                    ContractId::new(id),
+                    td("2026-01-01"),
+                    ts("2026-01-01T00:00:00+08:00"),
+                )
+                .lot_size(10.0)
+                .tick_size(1.0)
+                .trading_date_to(cap_date)
+                .effective_to(cap_instant)
+                .build()
+            })
+            .collect(),
+    )
+    .fees(
+        (1..=6)
+            .map(|id| {
+                ContractFee::builder(
+                    ContractId::new(id),
+                    td("2026-10-29"),
+                    ts("2026-10-29T00:00:00+08:00"),
+                )
+                .buy_margin_rate(10.0)
+                .sell_margin_rate(10.0)
+                .open_fee(fee.clone())
+                .close_yesterday_fee(fee.clone())
+                .close_today_fee(fee.clone())
+                .trading_status(TradingStatus::Unknown)
+                .trading_date_to(cap_date)
+                .effective_to(cap_instant)
+                .build()
+            })
+            .collect(),
+    )
+    .build()
 }
 
 fn batch(bytes: &[u8], days: &[&str]) -> Value {
@@ -166,12 +172,10 @@ fn single_contract_supplement(symbol: &str, listing: &str, expiry: &str) -> FeeA
     supplement.contracts.truncate(1);
     supplement.specs.truncate(1);
     supplement.fees.truncate(1);
-    supplement.contracts[0] = Contract::new(
-        ContractId::new(1),
-        sym(symbol),
-        Some(td(listing)),
-        Some(td(expiry)),
-    );
+    supplement.contracts[0] = Contract::builder(ContractId::new(1), sym(symbol))
+        .listing_date(td(listing))
+        .expiry_date(td(expiry))
+        .build();
     supplement
 }
 
@@ -249,12 +253,9 @@ fn extend_remaps_only_new_contract_ids_and_preserves_all_baseline_history() {
 
     // Missing listing in supplement fails extend; unordered fees fail Schema 5 encode.
     supplement = single_contract_supplement("DCE.l2611F", "2026-01-01", "2026-12-31");
-    supplement.contracts[0] = Contract::new(
-        ContractId::new(1),
-        sym("DCE.l2611F"),
-        None,
-        Some(td("2026-12-31")),
-    );
+    supplement.contracts[0] = Contract::builder(ContractId::new(1), sym("DCE.l2611F"))
+        .expiry_date(td("2026-12-31"))
+        .build();
     std::fs::write(&extra, supplement.encode().unwrap()).unwrap();
     let rejected = dir.path().join("missing-listing");
     assert!(!run_extend(&rejected).status.success());
@@ -520,35 +521,40 @@ fn new_product_launch_preserves_ids_and_every_daily_fee_transition() {
 #[test]
 fn unchanged_day_after_contract_expiry_keeps_archive_bytes_and_manifest_identical() {
     let mut archive = baseline();
-    archive.contracts.push(Contract::new(
-        ContractId::new(7),
-        sym("CFFEX.IF2612"),
-        Some(td("2026-01-01")),
-        Some(td("2026-12-31")),
-    ));
-    archive.specs.push(ContractSpec::new(
-        ContractId::new(7),
-        10.0,
-        1.0,
-        td("2026-01-01"),
-        Some(td("2027-01-01")),
-        ts("2026-01-01T00:00:00+08:00"),
-        Some(ts("2026-12-31T21:00:00+08:00")),
-    ));
-    archive.fees.push(ContractFee::new(
-        ContractId::new(7),
-        Some(10.0),
-        Some(10.0),
-        cny(1.0),
-        cny(1.0),
-        cny(1.0),
-        None,
-        TradingStatus::Unknown,
-        td("2026-10-29"),
-        Some(td("2027-01-01")),
-        ts("2026-10-29T00:00:00+08:00"),
-        Some(ts("2026-12-31T21:00:00+08:00")),
-    ));
+    archive.contracts.push(
+        Contract::builder(ContractId::new(7), sym("CFFEX.IF2612"))
+            .listing_date(td("2026-01-01"))
+            .expiry_date(td("2026-12-31"))
+            .build(),
+    );
+    archive.specs.push(
+        ContractSpec::builder(
+            ContractId::new(7),
+            td("2026-01-01"),
+            ts("2026-01-01T00:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2027-01-01"))
+        .effective_to(ts("2026-12-31T21:00:00+08:00"))
+        .build(),
+    );
+    archive.fees.push(
+        ContractFee::builder(
+            ContractId::new(7),
+            td("2026-10-29"),
+            ts("2026-10-29T00:00:00+08:00"),
+        )
+        .buy_margin_rate(10.0)
+        .sell_margin_rate(10.0)
+        .open_fee(cny(1.0))
+        .close_yesterday_fee(cny(1.0))
+        .close_today_fee(cny(1.0))
+        .trading_status(TradingStatus::Unknown)
+        .trading_date_to(td("2027-01-01"))
+        .effective_to(ts("2026-12-31T21:00:00+08:00"))
+        .build(),
+    );
     archive.contracts[0].expiry_date = Some(td("2026-10-29"));
     archive.specs[0].trading_date_to = Some(td("2026-10-30"));
     archive.specs[0].effective_to = Some(ts("2026-10-29T21:00:00+08:00"));
@@ -573,35 +579,40 @@ fn unchanged_day_after_contract_expiry_keeps_archive_bytes_and_manifest_identica
 #[test]
 fn multi_generation_same_symbol_czce_sr801_coexists_and_updates_independently() {
     let mut archive = baseline();
-    archive.contracts.push(Contract::new(
-        ContractId::new(7),
-        sym("CZCE.SR801"),
-        Some(td("2017-01-16")),
-        Some(td("2018-01-12")),
-    ));
-    archive.specs.push(ContractSpec::new(
-        ContractId::new(7),
-        10.0,
-        1.0,
-        td("2017-01-16"),
-        Some(td("2018-01-13")),
-        ts("2017-01-16T00:00:00+08:00"),
-        Some(ts("2018-01-12T21:00:00+08:00")),
-    ));
-    archive.fees.push(ContractFee::new(
-        ContractId::new(7),
-        Some(7.0),
-        Some(7.0),
-        cny(3.0),
-        cny(3.0),
-        FeeSpec::zero(),
-        None,
-        TradingStatus::Unknown,
-        td("2018-01-02"),
-        Some(td("2018-01-13")),
-        ts("2018-01-02T00:00:00+08:00"),
-        Some(ts("2018-01-12T21:00:00+08:00")),
-    ));
+    archive.contracts.push(
+        Contract::builder(ContractId::new(7), sym("CZCE.SR801"))
+            .listing_date(td("2017-01-16"))
+            .expiry_date(td("2018-01-12"))
+            .build(),
+    );
+    archive.specs.push(
+        ContractSpec::builder(
+            ContractId::new(7),
+            td("2017-01-16"),
+            ts("2017-01-16T00:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2018-01-13"))
+        .effective_to(ts("2018-01-12T21:00:00+08:00"))
+        .build(),
+    );
+    archive.fees.push(
+        ContractFee::builder(
+            ContractId::new(7),
+            td("2018-01-02"),
+            ts("2018-01-02T00:00:00+08:00"),
+        )
+        .buy_margin_rate(7.0)
+        .sell_margin_rate(7.0)
+        .open_fee(cny(3.0))
+        .close_yesterday_fee(cny(3.0))
+        .close_today_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Unknown)
+        .trading_date_to(td("2018-01-13"))
+        .effective_to(ts("2018-01-12T21:00:00+08:00"))
+        .build(),
+    );
     archive.history_start = td("2018-01-02");
     archive.history_start_instant = ts("2018-01-02T00:00:00+08:00");
     archive.canonicalize();
@@ -651,21 +662,24 @@ fn multi_generation_same_symbol_czce_sr801_coexists_and_updates_independently() 
 #[test]
 fn expiry_revisions_update_observed_and_without_observations_and_reject_invariant_violations() {
     let mut archive = baseline();
-    archive.contracts.push(Contract::new(
-        ContractId::new(7),
-        sym("CFFEX.IF2703"),
-        Some(td("2026-11-16")),
-        Some(td("2027-03-19")),
-    ));
-    archive.specs.push(ContractSpec::new(
-        ContractId::new(7),
-        300.0,
-        0.2,
-        td("2026-11-16"),
-        Some(td("2027-03-20")),
-        ts("2026-11-16T00:00:00+08:00"),
-        Some(ts("2027-03-19T21:00:00+08:00")),
-    ));
+    archive.contracts.push(
+        Contract::builder(ContractId::new(7), sym("CFFEX.IF2703"))
+            .listing_date(td("2026-11-16"))
+            .expiry_date(td("2027-03-19"))
+            .build(),
+    );
+    archive.specs.push(
+        ContractSpec::builder(
+            ContractId::new(7),
+            td("2026-11-16"),
+            ts("2026-11-16T00:00:00+08:00"),
+        )
+        .lot_size(300.0)
+        .tick_size(0.2)
+        .trading_date_to(td("2027-03-20"))
+        .effective_to(ts("2027-03-19T21:00:00+08:00"))
+        .build(),
+    );
     archive.canonicalize();
     let bytes = archive.encode().unwrap();
 
@@ -730,21 +744,24 @@ fn expiry_revisions_update_observed_and_without_observations_and_reject_invarian
 #[test]
 fn without_observations_pending_backfill_and_missing_observation_rejection() {
     let mut archive = baseline();
-    archive.contracts.push(Contract::new(
-        ContractId::new(7),
-        sym("CFFEX.IC2612"),
-        Some(td("2026-11-02")),
-        Some(td("2026-12-18")),
-    ));
-    archive.specs.push(ContractSpec::new(
-        ContractId::new(7),
-        200.0,
-        0.2,
-        td("2026-11-02"),
-        Some(td("2026-12-19")),
-        ts("2026-10-30T21:00:00+08:00"),
-        Some(ts("2026-12-18T21:00:00+08:00")),
-    ));
+    archive.contracts.push(
+        Contract::builder(ContractId::new(7), sym("CFFEX.IC2612"))
+            .listing_date(td("2026-11-02"))
+            .expiry_date(td("2026-12-18"))
+            .build(),
+    );
+    archive.specs.push(
+        ContractSpec::builder(
+            ContractId::new(7),
+            td("2026-11-02"),
+            ts("2026-10-30T21:00:00+08:00"),
+        )
+        .lot_size(200.0)
+        .tick_size(0.2)
+        .trading_date_to(td("2026-12-19"))
+        .effective_to(ts("2026-12-18T21:00:00+08:00"))
+        .build(),
+    );
     let bytes = archive.encode().unwrap();
 
     // 1. On 2026-10-30 (< listing_date 2026-11-02): must declare CFFEX.IC2612@2026-11-02

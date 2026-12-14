@@ -34,12 +34,39 @@ class FeeKind(str, _Enum):
         return self.value
 
 
+class ErrorCode(str, _Enum):
+    PARSE_SYMBOL = "PARSE_SYMBOL"
+    UNKNOWN_CONTRACT = "UNKNOWN_CONTRACT"
+    AMBIGUOUS_CONTRACT = "AMBIGUOUS_CONTRACT"
+    INVALID_HANDLE = "INVALID_HANDLE"
+    INVALID_FEE_SLOT = "INVALID_FEE_SLOT"
+    UNKNOWN_PRODUCT = "UNKNOWN_PRODUCT"
+    NO_VERSION_AT = "NO_VERSION_AT"
+    BEFORE_HISTORY = "BEFORE_HISTORY"
+    NON_MONOTONIC_TIMESTAMP = "NON_MONOTONIC_TIMESTAMP"
+    NON_MONOTONIC_TRADING_DATE = "NON_MONOTONIC_TRADING_DATE"
+    UNSUPPORTED_FEE_RULE = "UNSUPPORTED_FEE_RULE"
+    INVALID_ARCHIVE = "INVALID_ARCHIVE"
+    CORRUPT_ARCHIVE = "CORRUPT_ARCHIVE"
+    UNSUPPORTED_SCHEMA_VERSION = "UNSUPPORTED_SCHEMA_VERSION"
+    INVALID_TIMESTAMP = "INVALID_TIMESTAMP"
+    INVALID_TRADING_DATE = "INVALID_TRADING_DATE"
+    INVALID_MANIFEST = "INVALID_MANIFEST"
+    CHECKSUM_MISMATCH = "CHECKSUM_MISMATCH"
+    DOWNLOAD = "DOWNLOAD"
+    IO = "IO"
+    UNKNOWN = "UNKNOWN"
+
+    def __str__(self) -> str:
+        return self.value
+
+
 class FutureMetaError(Exception):
     def __init__(
         self,
         message: str,
         *,
-        code: str,
+        code: ErrorCode | str,
         subcode: str | None = None,
         non_contract_kind: str | None = None,
         contract_id: int | None = None,
@@ -47,15 +74,32 @@ class FutureMetaError(Exception):
         leg: str | None = None,
     ) -> None:
         super().__init__(message)
-        self._code = code
+        if isinstance(code, ErrorCode):
+            self._code = code
+        else:
+            # Unknown strings (e.g. a newer Rust error code than this Python
+            # enum knows) degrade to UNKNOWN instead of raising ValueError
+            # and masking the original domain error.
+            try:
+                self._code = ErrorCode(code)
+            except ValueError:
+                self._code = ErrorCode.UNKNOWN
         self._subcode = subcode
         self._non_contract_kind = non_contract_kind
         self._contract_id = contract_id
         self._symbol = symbol
         self._leg = leg
 
+    def __repr__(self) -> str:
+        fields = [f"code={self.code!r}"]
+        for name in ("subcode", "non_contract_kind", "contract_id", "symbol", "leg"):
+            value = getattr(self, name)
+            if value is not None:
+                fields.append(f"{name}={value!r}")
+        return f"FutureMetaError({str(self)!r}, {', '.join(fields)})"
+
     @property
-    def code(self) -> str:
+    def code(self) -> ErrorCode:
         return self._code
 
     @property
@@ -153,6 +197,7 @@ def _load_native():
 _native = _load_native()
 _native._init_python_types(Exchange, TradingStatus, FeeKind, FutureMetaError)
 
+__version__ = _native.__version__
 SCHEMA_VERSION = _native.SCHEMA_VERSION
 FeeSpec = _native.FeeSpec
 ContractSpec = _native.ContractSpec
@@ -161,6 +206,7 @@ ContractHandle = _native.ContractHandle
 Contract = _native.Contract
 PreparedFee = _native.PreparedFee
 FeeCursors = _native.FeeCursors
+TradingDayCursors = _native.TradingDayCursors
 FutureMeta = _native.FutureMeta
 DownloadConfig = _native.DownloadConfig
 Client = _native.Client
@@ -173,6 +219,7 @@ __all__ = [
     "Exchange",
     "TradingStatus",
     "FeeKind",
+    "ErrorCode",
     "FutureMetaError",
     "FeeSpec",
     "ContractSpec",
@@ -181,6 +228,7 @@ __all__ = [
     "Contract",
     "PreparedFee",
     "FeeCursors",
+    "TradingDayCursors",
     "FutureMeta",
     "DownloadConfig",
     "Client",

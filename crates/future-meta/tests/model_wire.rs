@@ -20,189 +20,188 @@ fn csym(s: &str) -> ContractSymbol {
 }
 
 fn minimal_valid_archive() -> FeeArchive {
-    let mut archive = FeeArchive::new(
+    let mut archive = FeeArchive::builder(
         ts("2026-12-10T10:50:43.459459+00:00"),
         td("2026-01-05"),
         td("2026-01-05"),
         ts("2026-01-05T00:00:00+08:00"),
-        vec![Contract::new(
+    )
+    .contracts(vec![
+        Contract::builder(ContractId::new(1), csym("SHFE.cu2605"))
+            .listing_date(td("2025-12-01"))
+            .expiry_date(td("2026-05-15"))
+            .build(),
+    ])
+    .specs(vec![
+        ContractSpec::builder(
             ContractId::new(1),
-            csym("SHFE.cu2605"),
-            Some(td("2025-12-01")),
-            Some(td("2026-05-15")),
-        )],
-        vec![ContractSpec::new(
-            ContractId::new(1),
-            5.0,
-            10.0,
             td("2025-12-01"),
-            Some(td("2026-05-16")),
             ts("2025-11-28T21:00:00+08:00"),
-            Some(ts("2026-05-15T21:00:00+08:00")),
-        )],
-        vec![ContractFee::new(
+        )
+        .lot_size(5.0)
+        .tick_size(10.0)
+        .trading_date_to(td("2026-05-16"))
+        .effective_to(ts("2026-05-15T21:00:00+08:00"))
+        .build(),
+    ])
+    .fees(vec![
+        ContractFee::builder(
             ContractId::new(1),
-            Some(10.0),
-            Some(10.0),
-            FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
-            FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
-            FeeSpec::zero(),
-            None,
-            TradingStatus::Trading,
             td("2026-01-05"),
-            Some(td("2026-05-16")),
             ts("2026-01-05T00:00:00+08:00"),
-            Some(ts("2026-05-15T21:00:00+08:00")),
-        )],
-    );
+        )
+        .buy_margin_rate(10.0)
+        .sell_margin_rate(10.0)
+        .open_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
+        .close_yesterday_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
+        .close_today_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Trading)
+        .trading_date_to(td("2026-05-16"))
+        .effective_to(ts("2026-05-15T21:00:00+08:00"))
+        .build(),
+    ])
+    .build();
     archive.canonicalize();
     archive
 }
 
 #[allow(clippy::too_many_lines)]
 fn fixed_wire_v5_sample_archive() -> FeeArchive {
-    let mut archive = FeeArchive::new(
+    let mut archive = FeeArchive::builder(
         ts("2026-12-10T10:50:43.459459+00:00"),
         td("2018-01-02"),
         td("2026-12-10"),
         ts("2018-01-02T00:00:00+08:00"),
-        vec![
-            Contract::new(
-                ContractId::new(10),
-                csym("CZCE.SR801"),
-                Some(td("2017-01-17")),
-                Some(td("2018-01-15")),
-            ),
-            Contract::new(
-                ContractId::new(20),
-                csym("CZCE.SR801"),
-                Some(td("2027-01-18")),
-                Some(td("2028-01-17")),
-            ),
-            Contract::new(
-                ContractId::new(30),
-                csym("DCE.l2611F"),
-                Some(td("2025-10-29")),
-                Some(td("2026-11-16")),
-            ),
-            Contract::new(
-                ContractId::new(35),
-                csym("SHFE.cu2701"),
-                Some(td("2026-01-16")),
-                None,
-            ),
-        ],
-        vec![
-            ContractSpec::new(
-                ContractId::new(10),
-                10.0,
-                1.0,
-                td("2017-01-17"),
-                Some(td("2018-01-16")),
-                ts("2017-01-17T00:00:00+08:00"),
-                Some(ts("2018-01-15T21:00:00+08:00")),
-            ),
-            ContractSpec::new(
-                ContractId::new(20),
-                10.0,
-                1.0,
-                td("2027-01-18"),
-                Some(td("2028-01-18")),
-                ts("2027-01-18T00:00:00+08:00"),
-                Some(ts("2028-01-17T21:00:00+08:00")),
-            ),
-            ContractSpec::new(
-                ContractId::new(30),
-                5.0,
-                5.0,
-                td("2025-10-29"),
-                Some(td("2026-11-17")),
-                ts("2025-10-28T21:00:00+08:00"),
-                Some(ts("2026-11-16T21:00:00+08:00")),
-            ),
-            ContractSpec::new(
-                ContractId::new(35),
-                5.0,
-                10.0,
-                td("2026-01-16"),
-                None,
-                ts("2026-01-15T21:00:00+08:00"),
-                None,
-            ),
-        ],
-        vec![
-            ContractFee::new(
-                ContractId::new(10),
-                Some(7.0),
-                Some(7.0),
-                FeeSpec::cny_per_lot(3.0).unwrap(),
-                FeeSpec::zero(),
-                FeeSpec::zero(),
-                None,
-                TradingStatus::Trading,
-                td("2018-01-02"),
-                Some(td("2018-01-16")),
-                ts("2018-01-02T00:00:00+08:00"),
-                Some(ts("2018-01-15T21:00:00+08:00")),
-            ),
-            ContractFee::new(
-                ContractId::new(30),
-                Some(8.0),
-                Some(8.0),
-                FeeSpec::cny_per_lot(2.0).unwrap(),
-                FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
-                FeeSpec::zero(),
-                Some(FeeSpec::cny_per_lot(1.0).unwrap()),
-                TradingStatus::Trading,
-                td("2025-10-29"),
-                Some(td("2026-01-05")),
-                ts("2025-10-28T21:00:00+08:00"),
-                Some(ts("2026-01-05T00:00:00+08:00")),
-            ),
-            ContractFee::new(
-                ContractId::new(30),
-                None,
-                None,
-                FeeSpec::zero(),
-                FeeSpec::zero(),
-                FeeSpec::zero(),
-                None,
-                TradingStatus::NotTrading,
-                td("2026-01-05"),
-                Some(td("2026-01-07")),
-                ts("2026-01-05T00:00:00+08:00"),
-                Some(ts("2026-01-06T21:00:00+08:00")),
-            ),
-            ContractFee::new(
-                ContractId::new(30),
-                Some(9.0),
-                Some(9.0),
-                FeeSpec::unknown(Some("pending exchange rule".to_owned())),
-                FeeSpec::zero(),
-                FeeSpec::zero(),
-                Some(FeeSpec::unknown(None)),
-                TradingStatus::Unknown,
-                td("2026-01-12"),
-                Some(td("2026-11-17")),
-                ts("2026-01-09T21:00:00+08:00"),
-                Some(ts("2026-11-16T21:00:00+08:00")),
-            ),
-            ContractFee::new(
-                ContractId::new(35),
-                Some(9.0),
-                Some(10.0),
-                FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
-                FeeSpec::zero(),
-                FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
-                Some(FeeSpec::zero()),
-                TradingStatus::Trading,
-                td("2026-12-10"),
-                None,
-                ts("2026-12-09T21:00:00+08:00"),
-                None,
-            ),
-        ],
-    );
+    )
+    .contracts(vec![
+        Contract::builder(ContractId::new(10), csym("CZCE.SR801"))
+            .listing_date(td("2017-01-17"))
+            .expiry_date(td("2018-01-15"))
+            .build(),
+        Contract::builder(ContractId::new(20), csym("CZCE.SR801"))
+            .listing_date(td("2027-01-18"))
+            .expiry_date(td("2028-01-17"))
+            .build(),
+        Contract::builder(ContractId::new(30), csym("DCE.l2611F"))
+            .listing_date(td("2025-10-29"))
+            .expiry_date(td("2026-11-16"))
+            .build(),
+        Contract::builder(ContractId::new(35), csym("SHFE.cu2701"))
+            .listing_date(td("2026-01-16"))
+            .build(),
+    ])
+    .specs(vec![
+        ContractSpec::builder(
+            ContractId::new(10),
+            td("2017-01-17"),
+            ts("2017-01-17T00:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2018-01-16"))
+        .effective_to(ts("2018-01-15T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
+            ContractId::new(20),
+            td("2027-01-18"),
+            ts("2027-01-18T00:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2028-01-18"))
+        .effective_to(ts("2028-01-17T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
+            ContractId::new(30),
+            td("2025-10-29"),
+            ts("2025-10-28T21:00:00+08:00"),
+        )
+        .lot_size(5.0)
+        .tick_size(5.0)
+        .trading_date_to(td("2026-11-17"))
+        .effective_to(ts("2026-11-16T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
+            ContractId::new(35),
+            td("2026-01-16"),
+            ts("2026-01-15T21:00:00+08:00"),
+        )
+        .lot_size(5.0)
+        .tick_size(10.0)
+        .build(),
+    ])
+    .fees(vec![
+        ContractFee::builder(
+            ContractId::new(10),
+            td("2018-01-02"),
+            ts("2018-01-02T00:00:00+08:00"),
+        )
+        .buy_margin_rate(7.0)
+        .sell_margin_rate(7.0)
+        .open_fee(FeeSpec::cny_per_lot(3.0).unwrap())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Trading)
+        .trading_date_to(td("2018-01-16"))
+        .effective_to(ts("2018-01-15T21:00:00+08:00"))
+        .build(),
+        ContractFee::builder(
+            ContractId::new(30),
+            td("2025-10-29"),
+            ts("2025-10-28T21:00:00+08:00"),
+        )
+        .buy_margin_rate(8.0)
+        .sell_margin_rate(8.0)
+        .open_fee(FeeSpec::cny_per_lot(2.0).unwrap())
+        .close_yesterday_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
+        .close_today_fee(FeeSpec::zero())
+        .intraday_open_fee(FeeSpec::cny_per_lot(1.0).unwrap())
+        .trading_status(TradingStatus::Trading)
+        .trading_date_to(td("2026-01-05"))
+        .effective_to(ts("2026-01-05T00:00:00+08:00"))
+        .build(),
+        ContractFee::builder(
+            ContractId::new(30),
+            td("2026-01-05"),
+            ts("2026-01-05T00:00:00+08:00"),
+        )
+        .open_fee(FeeSpec::zero())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::NotTrading)
+        .trading_date_to(td("2026-01-07"))
+        .effective_to(ts("2026-01-06T21:00:00+08:00"))
+        .build(),
+        ContractFee::builder(
+            ContractId::new(30),
+            td("2026-01-12"),
+            ts("2026-01-09T21:00:00+08:00"),
+        )
+        .buy_margin_rate(9.0)
+        .sell_margin_rate(9.0)
+        .open_fee(FeeSpec::unknown(Some("pending exchange rule".to_owned())))
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::zero())
+        .intraday_open_fee(FeeSpec::unknown(None))
+        .trading_status(TradingStatus::Unknown)
+        .trading_date_to(td("2026-11-17"))
+        .effective_to(ts("2026-11-16T21:00:00+08:00"))
+        .build(),
+        ContractFee::builder(
+            ContractId::new(35),
+            td("2026-12-10"),
+            ts("2026-12-09T21:00:00+08:00"),
+        )
+        .buy_margin_rate(9.0)
+        .sell_margin_rate(10.0)
+        .open_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap())
+        .intraday_open_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Trading)
+        .build(),
+    ])
+    .build();
     archive.canonicalize();
     archive
 }
@@ -215,32 +214,34 @@ fn fixed_wire_v5_sample_v2_archive() -> FeeArchive {
     // Contract 35 (SHFE.cu2701) switches spec lot_size 5.0 -> 10.0 and fee rule at 2026-12-10T21:00+08:00
     archive.specs[3].trading_date_to = Some(td("2026-12-11"));
     archive.specs[3].effective_to = Some(ts("2026-12-10T21:00:00+08:00"));
-    archive.specs.push(ContractSpec::new(
-        ContractId::new(35),
-        10.0,
-        10.0,
-        td("2026-12-11"),
-        None,
-        ts("2026-12-10T21:00:00+08:00"),
-        None,
-    ));
+    archive.specs.push(
+        ContractSpec::builder(
+            ContractId::new(35),
+            td("2026-12-11"),
+            ts("2026-12-10T21:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(10.0)
+        .build(),
+    );
 
     archive.fees[4].trading_date_to = Some(td("2026-12-11"));
     archive.fees[4].effective_to = Some(ts("2026-12-10T21:00:00+08:00"));
-    archive.fees.push(ContractFee::new(
-        ContractId::new(35),
-        Some(10.0),
-        Some(11.0),
-        FeeSpec::cny_per_lot(12.5).unwrap(),
-        FeeSpec::zero(),
-        FeeSpec::cny_per_lot(25.0).unwrap(),
-        Some(FeeSpec::cny_per_lot(10.0).unwrap()),
-        TradingStatus::Trading,
-        td("2026-12-11"),
-        None,
-        ts("2026-12-10T21:00:00+08:00"),
-        None,
-    ));
+    archive.fees.push(
+        ContractFee::builder(
+            ContractId::new(35),
+            td("2026-12-11"),
+            ts("2026-12-10T21:00:00+08:00"),
+        )
+        .buy_margin_rate(10.0)
+        .sell_margin_rate(11.0)
+        .open_fee(FeeSpec::cny_per_lot(12.5).unwrap())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::cny_per_lot(25.0).unwrap())
+        .intraday_open_fee(FeeSpec::cny_per_lot(10.0).unwrap())
+        .trading_status(TradingStatus::Trading)
+        .build(),
+    );
 
     archive.canonicalize();
     archive
@@ -260,33 +261,30 @@ fn crate_constants_and_time_primitives_match_spec() {
         TradingDate::from_ymd(9999, 12, 31).unwrap().to_string(),
         "9999-12-31"
     );
-    assert!(TradingDate::from_ymd(1, 1, 1).unwrap().prev_day().is_err());
+    assert!(TradingDate::from_ymd(1, 1, 1).unwrap().prev_day().is_none());
     assert!(
         TradingDate::from_ymd(9999, 12, 31)
             .unwrap()
             .next_day()
-            .is_err()
+            .is_none()
     );
-    assert!(matches!(
-        TradingDate::from_ymd(0, 1, 1),
-        Err(FutureMetaError::InvalidTradingDate(_))
-    ));
-    assert!(matches!(
-        TradingDate::from_ymd(10_000, 1, 1),
-        Err(FutureMetaError::InvalidTradingDate(_))
-    ));
-    assert!(matches!(
-        TradingDate::parse("2026-02-29"),
-        Err(FutureMetaError::InvalidTradingDate(_))
-    ));
-    assert!(matches!(
-        TradingDate::parse("20261210"),
-        Err(FutureMetaError::InvalidTradingDate(_))
-    ));
-    assert!(matches!(
-        TradingDate::parse(" 2026-12-10"),
-        Err(FutureMetaError::InvalidTradingDate(_))
-    ));
+    // Component accessors rely on the constructor-checked range invariant;
+    // pin both endpoints so a regression cannot silently return wrong parts.
+    let min_date = TradingDate::from_ymd(1, 1, 1).unwrap();
+    assert_eq!(
+        (min_date.year(), min_date.month(), min_date.day()),
+        (1, 1, 1)
+    );
+    let max_date = TradingDate::from_ymd(9999, 12, 31).unwrap();
+    assert_eq!(
+        (max_date.year(), max_date.month(), max_date.day()),
+        (9999, 12, 31)
+    );
+    assert!(TradingDate::from_ymd(0, 1, 1).is_err());
+    assert!(TradingDate::from_ymd(10_000, 1, 1).is_err());
+    assert!(TradingDate::parse("2026-02-29").is_err());
+    assert!(TradingDate::parse("20261210").is_err());
+    assert!(TradingDate::parse(" 2026-12-10").is_err());
 
     // Timestamp offsets, nanoseconds formatting, Euclidean secs/subsecs, extremes
     let z = ts("2026-10-30T02:00:00.500000000Z");
@@ -356,17 +354,14 @@ fn symbols_and_contract_helpers_follow_spec() {
     ));
 
     // Contract::is_active_on pure boundary behavior
-    let open_start = Contract::new(
-        ContractId::new(1),
-        csym("SHFE.cu2701"),
-        None,
-        Some(td("2027-01-15")),
-    );
+    let open_start = Contract::builder(ContractId::new(1), csym("SHFE.cu2701"))
+        .expiry_date(td("2027-01-15"))
+        .build();
     assert!(open_start.is_active_on(td("2020-01-01")));
     assert!(open_start.is_active_on(td("2027-01-15")));
     assert!(!open_start.is_active_on(td("2027-01-16")));
 
-    let both_open = Contract::new(ContractId::new(2), csym("SHFE.cu2702"), None, None);
+    let both_open = Contract::builder(ContractId::new(2), csym("SHFE.cu2702")).build();
     assert!(both_open.is_active_on(td("2020-01-01")));
 
     // FeeSpec canonical constructors
@@ -395,60 +390,61 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
     ));
 
     // #1 ConflictingIdentity (disjoint succeeds vs overlapping dates/instants fail)
-    let multi = FeeArchive::new(
+    let multi = FeeArchive::builder(
         ts("2027-06-01T00:00:00+08:00"),
         td("2018-01-02"),
         td("2018-01-02"),
         ts("2018-01-02T00:00:00+08:00"),
-        vec![
-            Contract::new(
-                ContractId::new(1),
-                csym("CZCE.SR801"),
-                Some(td("2017-01-17")),
-                Some(td("2018-01-15")),
-            ),
-            Contract::new(
-                ContractId::new(2),
-                csym("CZCE.SR801"),
-                Some(td("2027-01-18")),
-                Some(td("2028-01-17")),
-            ),
-        ],
-        vec![
-            ContractSpec::new(
-                ContractId::new(1),
-                10.0,
-                1.0,
-                td("2017-01-17"),
-                Some(td("2018-01-16")),
-                ts("2017-01-17T00:00:00+08:00"),
-                Some(ts("2018-01-15T21:00:00+08:00")),
-            ),
-            ContractSpec::new(
-                ContractId::new(2),
-                10.0,
-                1.0,
-                td("2027-01-18"),
-                Some(td("2028-01-18")),
-                ts("2027-01-18T00:00:00+08:00"),
-                Some(ts("2028-01-17T21:00:00+08:00")),
-            ),
-        ],
-        vec![ContractFee::new(
+    )
+    .contracts(vec![
+        Contract::builder(ContractId::new(1), csym("CZCE.SR801"))
+            .listing_date(td("2017-01-17"))
+            .expiry_date(td("2018-01-15"))
+            .build(),
+        Contract::builder(ContractId::new(2), csym("CZCE.SR801"))
+            .listing_date(td("2027-01-18"))
+            .expiry_date(td("2028-01-17"))
+            .build(),
+    ])
+    .specs(vec![
+        ContractSpec::builder(
             ContractId::new(1),
-            Some(7.0),
-            Some(7.0),
-            FeeSpec::cny_per_lot(3.0).unwrap(),
-            FeeSpec::zero(),
-            FeeSpec::zero(),
-            None,
-            TradingStatus::Trading,
+            td("2017-01-17"),
+            ts("2017-01-17T00:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2018-01-16"))
+        .effective_to(ts("2018-01-15T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
+            ContractId::new(2),
+            td("2027-01-18"),
+            ts("2027-01-18T00:00:00+08:00"),
+        )
+        .lot_size(10.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2028-01-18"))
+        .effective_to(ts("2028-01-17T21:00:00+08:00"))
+        .build(),
+    ])
+    .fees(vec![
+        ContractFee::builder(
+            ContractId::new(1),
             td("2018-01-02"),
-            Some(td("2018-01-16")),
             ts("2018-01-02T00:00:00+08:00"),
-            Some(ts("2018-01-15T21:00:00+08:00")),
-        )],
-    );
+        )
+        .buy_margin_rate(7.0)
+        .sell_margin_rate(7.0)
+        .open_fee(FeeSpec::cny_per_lot(3.0).unwrap())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Trading)
+        .trading_date_to(td("2018-01-16"))
+        .effective_to(ts("2018-01-15T21:00:00+08:00"))
+        .build(),
+    ])
+    .build();
     multi.validate().expect("disjoint generations valid");
 
     let mut conflict = multi.clone();
@@ -586,24 +582,26 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
     // #9 OverlappingVersions (including cross-axis reversal)
     let mut cross_rev = minimal_valid_archive();
     cross_rev.specs = vec![
-        ContractSpec::new(
+        ContractSpec::builder(
             ContractId::new(1),
-            5.0,
-            10.0,
             td("2026-01-10"),
-            Some(td("2026-01-12")),
             ts("2026-01-05T21:00:00+08:00"),
-            Some(ts("2026-01-08T21:00:00+08:00")),
-        ),
-        ContractSpec::new(
+        )
+        .lot_size(5.0)
+        .tick_size(10.0)
+        .trading_date_to(td("2026-01-12"))
+        .effective_to(ts("2026-01-08T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
             ContractId::new(1),
-            5.0,
-            20.0,
             td("2026-01-09"),
-            Some(td("2026-05-16")),
             ts("2026-01-08T21:00:00+08:00"),
-            Some(ts("2026-05-15T21:00:00+08:00")),
-        ),
+        )
+        .lot_size(5.0)
+        .tick_size(20.0)
+        .trading_date_to(td("2026-05-16"))
+        .effective_to(ts("2026-05-15T21:00:00+08:00"))
+        .build(),
     ];
     assert!(matches!(
         cross_rev.validate(),
@@ -618,24 +616,26 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
     // #10 MissingSpecCoverage (date gap & instant gap tested separately)
     let mut date_gap = minimal_valid_archive();
     date_gap.specs = vec![
-        ContractSpec::new(
+        ContractSpec::builder(
             ContractId::new(1),
-            5.0,
-            10.0,
             td("2025-12-01"),
-            Some(td("2026-02-01")),
             ts("2025-11-28T21:00:00+08:00"),
-            Some(ts("2026-01-30T21:00:00+08:00")),
-        ),
-        ContractSpec::new(
+        )
+        .lot_size(5.0)
+        .tick_size(10.0)
+        .trading_date_to(td("2026-02-01"))
+        .effective_to(ts("2026-01-30T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
             ContractId::new(1),
-            5.0,
-            20.0,
             td("2026-02-02"),
-            Some(td("2026-05-16")),
             ts("2026-01-30T21:00:00+08:00"),
-            Some(ts("2026-05-15T21:00:00+08:00")),
-        ),
+        )
+        .lot_size(5.0)
+        .tick_size(20.0)
+        .trading_date_to(td("2026-05-16"))
+        .effective_to(ts("2026-05-15T21:00:00+08:00"))
+        .build(),
     ];
     assert!(matches!(
         date_gap.validate(),
@@ -646,24 +646,26 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
 
     let mut inst_gap = minimal_valid_archive();
     inst_gap.specs = vec![
-        ContractSpec::new(
+        ContractSpec::builder(
             ContractId::new(1),
-            5.0,
-            10.0,
             td("2025-12-01"),
-            Some(td("2026-02-02")),
             ts("2025-11-28T21:00:00+08:00"),
-            Some(ts("2026-01-30T21:00:00+08:00")),
-        ),
-        ContractSpec::new(
+        )
+        .lot_size(5.0)
+        .tick_size(10.0)
+        .trading_date_to(td("2026-02-02"))
+        .effective_to(ts("2026-01-30T21:00:00+08:00"))
+        .build(),
+        ContractSpec::builder(
             ContractId::new(1),
-            5.0,
-            20.0,
             td("2026-02-02"),
-            Some(td("2026-05-16")),
             ts("2026-01-31T21:00:00+08:00"),
-            Some(ts("2026-05-15T21:00:00+08:00")),
-        ),
+        )
+        .lot_size(5.0)
+        .tick_size(20.0)
+        .trading_date_to(td("2026-05-16"))
+        .effective_to(ts("2026-05-15T21:00:00+08:00"))
+        .build(),
     ];
     assert!(matches!(
         inst_gap.validate(),
@@ -674,35 +676,40 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
 
     // #11 NonCanonicalOrder rejected before validate, fixed cleanly by canonicalize()
     let mut unsorted = minimal_valid_archive();
-    unsorted.contracts.push(Contract::new(
-        ContractId::new(0),
-        csym("SHFE.cu2604"),
-        Some(td("2025-11-01")),
-        Some(td("2026-04-15")),
-    ));
-    unsorted.specs.push(ContractSpec::new(
-        ContractId::new(0),
-        5.0,
-        10.0,
-        td("2025-11-01"),
-        Some(td("2026-04-16")),
-        ts("2025-10-31T21:00:00+08:00"),
-        Some(ts("2026-04-15T21:00:00+08:00")),
-    ));
-    unsorted.fees.push(ContractFee::new(
-        ContractId::new(0),
-        Some(10.0),
-        Some(10.0),
-        FeeSpec::zero(),
-        FeeSpec::zero(),
-        FeeSpec::zero(),
-        None,
-        TradingStatus::Trading,
-        td("2026-01-05"),
-        Some(td("2026-04-16")),
-        ts("2026-01-05T00:00:00+08:00"),
-        Some(ts("2026-04-15T21:00:00+08:00")),
-    ));
+    unsorted.contracts.push(
+        Contract::builder(ContractId::new(0), csym("SHFE.cu2604"))
+            .listing_date(td("2025-11-01"))
+            .expiry_date(td("2026-04-15"))
+            .build(),
+    );
+    unsorted.specs.push(
+        ContractSpec::builder(
+            ContractId::new(0),
+            td("2025-11-01"),
+            ts("2025-10-31T21:00:00+08:00"),
+        )
+        .lot_size(5.0)
+        .tick_size(10.0)
+        .trading_date_to(td("2026-04-16"))
+        .effective_to(ts("2026-04-15T21:00:00+08:00"))
+        .build(),
+    );
+    unsorted.fees.push(
+        ContractFee::builder(
+            ContractId::new(0),
+            td("2026-01-05"),
+            ts("2026-01-05T00:00:00+08:00"),
+        )
+        .buy_margin_rate(10.0)
+        .sell_margin_rate(10.0)
+        .open_fee(FeeSpec::zero())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Trading)
+        .trading_date_to(td("2026-04-16"))
+        .effective_to(ts("2026-04-15T21:00:00+08:00"))
+        .build(),
+    );
     assert!(matches!(
         unsorted.validate(),
         Err(FutureMetaError::InvalidArchive(
@@ -749,21 +756,24 @@ fn validates_all_thirteen_invariants_positive_and_negative() {
     ));
 
     let mut no_fee_on_listed = minimal_valid_archive();
-    no_fee_on_listed.contracts.push(Contract::new(
-        ContractId::new(2),
-        csym("CFFEX.IC2701"),
-        Some(td("2026-01-05")),
-        Some(td("2027-01-15")),
-    ));
-    no_fee_on_listed.specs.push(ContractSpec::new(
-        ContractId::new(2),
-        200.0,
-        0.2,
-        td("2026-01-05"),
-        Some(td("2027-01-16")),
-        ts("2026-01-05T00:00:00+08:00"),
-        Some(ts("2027-01-15T21:00:00+08:00")),
-    ));
+    no_fee_on_listed.contracts.push(
+        Contract::builder(ContractId::new(2), csym("CFFEX.IC2701"))
+            .listing_date(td("2026-01-05"))
+            .expiry_date(td("2027-01-15"))
+            .build(),
+    );
+    no_fee_on_listed.specs.push(
+        ContractSpec::builder(
+            ContractId::new(2),
+            td("2026-01-05"),
+            ts("2026-01-05T00:00:00+08:00"),
+        )
+        .lot_size(200.0)
+        .tick_size(0.2)
+        .trading_date_to(td("2027-01-16"))
+        .effective_to(ts("2027-01-15T21:00:00+08:00"))
+        .build(),
+    );
     assert!(matches!(
         no_fee_on_listed.validate(),
         Err(FutureMetaError::InvalidArchive(
@@ -917,4 +927,319 @@ fn download_feature_error_variants_compile() {
     assert_ne!(e1.to_string(), "");
     assert_ne!(e2.to_string(), "");
     assert_ne!(e3.to_string(), "");
+}
+
+#[test]
+fn standard_conversions_and_typed_parse_errors() {
+    use future_meta::{Exchange, ParseDateError, ParseTimestampError, ProductSymbol};
+    use std::collections::HashMap;
+    let symbol = ContractSymbol::try_from("SHFE.cu2701").unwrap();
+    assert_eq!(
+        ContractSymbol::try_from(String::from("SHFE.cu2701")).unwrap(),
+        symbol
+    );
+    let map = HashMap::from([(symbol, 42)]);
+    assert_eq!(map.get("SHFE.cu2701"), Some(&42));
+    assert!(ContractSymbol::try_from("invalid").is_err());
+    assert_eq!(
+        ProductSymbol::try_from("SHFE.cu").unwrap(),
+        ProductSymbol::try_from(String::from("SHFE.cu")).unwrap()
+    );
+    assert!(ProductSymbol::try_from(String::from("invalid")).is_err());
+    assert_eq!(u32::from(ContractId::from(42)), 42);
+    assert_eq!(
+        Exchange::ALL,
+        [
+            Exchange::SHFE,
+            Exchange::INE,
+            Exchange::DCE,
+            Exchange::CZCE,
+            Exchange::GFEX,
+            Exchange::CFFEX
+        ]
+    );
+    for exchange in Exchange::ALL {
+        assert_eq!(exchange.as_ref(), exchange.to_string());
+    }
+    let date_error: ParseDateError = "2026-02-29".parse::<TradingDate>().unwrap_err();
+    assert_eq!(date_error, date_error.clone());
+    assert!(matches!(
+        FutureMetaError::from(date_error),
+        FutureMetaError::InvalidTradingDate(_)
+    ));
+    let timestamp_error: ParseTimestampError = "invalid".parse::<Timestamp>().unwrap_err();
+    assert_eq!(timestamp_error, timestamp_error.clone());
+    assert!(matches!(
+        FutureMetaError::from(timestamp_error),
+        FutureMetaError::InvalidTimestamp(_)
+    ));
+    assert!(Timestamp::from_unix_secs(i64::MAX).is_err());
+    let day = td("2026-02-28");
+    assert_eq!(day.next_day(), Some(td("2026-03-01")));
+    assert_eq!(day.next_day().unwrap().prev_day(), Some(day));
+}
+
+#[test]
+fn reader_decoding_validates_and_preserves_error_sources() {
+    use future_meta::FutureMeta;
+    use std::error::Error;
+    use std::io::{self, Cursor, Read};
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("reader failed"))
+        }
+    }
+    let archive = minimal_valid_archive();
+    let bytes = archive.encode().unwrap();
+    assert_eq!(
+        FeeArchive::decode_reader(Cursor::new(&bytes)).unwrap(),
+        archive
+    );
+    let meta = FutureMeta::from_reader(Cursor::new(&bytes)).unwrap();
+    assert!(meta.resolve(archive.contracts[0].symbol.as_str()).is_ok());
+    let err = FeeArchive::decode_reader(Broken).unwrap_err();
+    assert!(matches!(err, FutureMetaError::CorruptArchive(_)));
+    assert!(err.source().unwrap().downcast_ref::<io::Error>().is_some());
+    assert!(FutureMeta::from_reader(Cursor::new(b"invalid")).is_err());
+}
+
+#[test]
+fn contract_builder_defaults_and_optional_dates() {
+    let builder: future_meta::ContractBuilder =
+        Contract::builder(ContractId::new(1), csym("SHFE.cu2605"));
+    let empty = builder.clone().build();
+    assert_eq!((empty.listing_date, empty.expiry_date), (None, None));
+    let date = td("2026-01-05");
+    let bounded = builder.listing_date(date).expiry_date(date);
+    assert_eq!(bounded.clone().build().listing_date, Some(date));
+    assert_eq!(bounded.clone().build().expiry_date, Some(date));
+    assert_eq!(
+        bounded
+            .clone()
+            .maybe_listing_date(Some(date))
+            .maybe_expiry_date(Some(date))
+            .build(),
+        bounded.clone().build()
+    );
+    assert_eq!(
+        bounded
+            .maybe_listing_date(None)
+            .maybe_expiry_date(None)
+            .build(),
+        empty
+    );
+}
+
+#[test]
+fn spec_builder_defaults_require_validation_and_support_endpoints() {
+    let archive = minimal_valid_archive();
+    let original = &archive.specs[0];
+    let builder: future_meta::ContractSpecBuilder = ContractSpec::builder(
+        original.contract_id,
+        original.trading_date,
+        original.effective_from,
+    );
+    let empty = builder.clone().build();
+    assert_eq!((empty.lot_size, empty.tick_size), (0.0, 0.0));
+    assert_eq!((empty.trading_date_to, empty.effective_to), (None, None));
+    for (spec, expected_field) in [
+        (empty, "lot_size"),
+        (builder.clone().lot_size(5.0).build(), "tick_size"),
+    ] {
+        let mut invalid = archive.clone();
+        invalid.specs[0] = spec;
+        assert!(
+            matches!(invalid.validate(), Err(FutureMetaError::InvalidArchive(
+            InvalidArchiveError::InvalidNumber { field, .. }
+        )) if field == expected_field)
+        );
+    }
+    let end_date = original.trading_date_to.unwrap();
+    let end_at = original.effective_to.unwrap();
+    let bounded = builder
+        .lot_size(original.lot_size)
+        .tick_size(original.tick_size)
+        .until(end_date, end_at);
+    assert_eq!(bounded.clone().build(), *original);
+    assert_eq!(
+        bounded
+            .clone()
+            .trading_date_to(end_date)
+            .effective_to(end_at)
+            .build(),
+        *original
+    );
+    assert_eq!(
+        bounded
+            .clone()
+            .maybe_trading_date_to(Some(end_date))
+            .maybe_effective_to(Some(end_at))
+            .build(),
+        *original
+    );
+    let cleared = bounded
+        .maybe_trading_date_to(None)
+        .maybe_effective_to(None)
+        .build();
+    assert_eq!(
+        (cleared.trading_date_to, cleared.effective_to),
+        (None, None)
+    );
+}
+
+#[test]
+fn builder_single_endpoint_fails_validation() {
+    let archive = minimal_valid_archive();
+    let spec = &archive.specs[0];
+    for built in [
+        ContractSpec::builder(spec.contract_id, spec.trading_date, spec.effective_from)
+            .lot_size(spec.lot_size)
+            .tick_size(spec.tick_size)
+            .trading_date_to(spec.trading_date_to.unwrap())
+            .build(),
+        ContractSpec::builder(spec.contract_id, spec.trading_date, spec.effective_from)
+            .lot_size(spec.lot_size)
+            .tick_size(spec.tick_size)
+            .effective_to(spec.effective_to.unwrap())
+            .build(),
+    ] {
+        let mut invalid = archive.clone();
+        invalid.specs[0] = built;
+        assert!(matches!(
+            invalid.validate(),
+            Err(FutureMetaError::InvalidArchive(
+                InvalidArchiveError::InvalidVersionRange {
+                    kind: VersionKind::Spec,
+                    ..
+                }
+            ))
+        ));
+    }
+
+    let fee = &archive.fees[0];
+    let fee_date_only = ContractFee::builder(fee.contract_id, fee.trading_date, fee.effective_from)
+        .maybe_buy_margin_rate(fee.buy_margin_rate)
+        .maybe_sell_margin_rate(fee.sell_margin_rate)
+        .open_fee(fee.open_fee.clone())
+        .close_yesterday_fee(fee.close_yesterday_fee.clone())
+        .close_today_fee(fee.close_today_fee.clone())
+        .maybe_intraday_open_fee(fee.intraday_open_fee.clone())
+        .trading_status(fee.trading_status)
+        .trading_date_to(fee.trading_date_to.unwrap())
+        .build();
+    let mut invalid = archive;
+    invalid.fees[0] = fee_date_only;
+    assert!(matches!(
+        invalid.validate(),
+        Err(FutureMetaError::InvalidArchive(
+            InvalidArchiveError::InvalidVersionRange {
+                kind: VersionKind::Fee,
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+fn fee_builder_preserves_unknown_defaults_and_optional_values() {
+    let builder: future_meta::ContractFeeBuilder = ContractFee::builder(
+        ContractId::new(1),
+        td("2026-01-05"),
+        ts("2026-01-05T00:00:00+08:00"),
+    );
+    let empty = builder.clone().build();
+    let unknown = FeeSpec::Unknown { raw_text: None };
+    assert_eq!(empty.open_fee, unknown);
+    assert_eq!(empty.close_yesterday_fee, unknown);
+    assert_eq!(empty.close_today_fee, unknown);
+    assert_eq!(empty.trading_status, TradingStatus::Unknown);
+    assert_eq!(
+        (empty.buy_margin_rate, empty.sell_margin_rate),
+        (None, None)
+    );
+    assert_eq!(empty.intraday_open_fee, None);
+    assert_eq!((empty.trading_date_to, empty.effective_to), (None, None));
+    let end_date = td("2026-05-16");
+    let end_at = ts("2026-05-15T21:00:00+08:00");
+    let configured = builder
+        .buy_margin_rate(10.0)
+        .sell_margin_rate(12.0)
+        .open_fee(FeeSpec::zero())
+        .close_yesterday_fee(FeeSpec::zero())
+        .close_today_fee(FeeSpec::zero())
+        .intraday_open_fee(FeeSpec::zero())
+        .trading_status(TradingStatus::Trading)
+        .until(end_date, end_at);
+    let fee = configured.clone().build();
+    assert_eq!(
+        (fee.buy_margin_rate, fee.sell_margin_rate),
+        (Some(10.0), Some(12.0))
+    );
+    assert_eq!(fee.intraday_open_fee, Some(FeeSpec::zero()));
+    assert_eq!(
+        (fee.open_fee, fee.close_yesterday_fee, fee.close_today_fee),
+        (FeeSpec::zero(), FeeSpec::zero(), FeeSpec::zero())
+    );
+    assert_eq!(fee.trading_status, TradingStatus::Trading);
+    assert_eq!(
+        (fee.trading_date_to, fee.effective_to),
+        (Some(end_date), Some(end_at))
+    );
+    assert_eq!(
+        configured
+            .clone()
+            .maybe_buy_margin_rate(Some(10.0))
+            .maybe_sell_margin_rate(Some(12.0))
+            .maybe_intraday_open_fee(Some(FeeSpec::zero()))
+            .trading_date_to(end_date)
+            .effective_to(end_at)
+            .build(),
+        configured.clone().build()
+    );
+    assert_eq!(
+        configured
+            .clone()
+            .maybe_trading_date_to(Some(end_date))
+            .maybe_effective_to(Some(end_at))
+            .build(),
+        configured.clone().build()
+    );
+    let cleared = configured
+        .maybe_buy_margin_rate(None)
+        .maybe_sell_margin_rate(None)
+        .maybe_intraday_open_fee(None)
+        .maybe_trading_date_to(None)
+        .maybe_effective_to(None)
+        .build();
+    assert_eq!(
+        (cleared.buy_margin_rate, cleared.sell_margin_rate),
+        (None, None)
+    );
+    assert_eq!(cleared.intraday_open_fee, None);
+    assert_eq!(
+        (cleared.trading_date_to, cleared.effective_to),
+        (None, None)
+    );
+}
+
+#[test]
+fn archive_builder_defaults_and_tables() {
+    let archive = minimal_valid_archive();
+    let builder: future_meta::FeeArchiveBuilder = FeeArchive::builder(
+        archive.generated_at,
+        archive.history_start,
+        archive.last_fee_change_date,
+        archive.history_start_instant,
+    );
+    let empty = builder.clone().build();
+    assert!(empty.contracts.is_empty() && empty.specs.is_empty() && empty.fees.is_empty());
+    assert_eq!(
+        builder
+            .contracts(archive.contracts.clone())
+            .specs(archive.specs.clone())
+            .fees(archive.fees.clone())
+            .build(),
+        archive
+    );
 }

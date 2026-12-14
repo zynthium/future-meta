@@ -55,12 +55,14 @@ mod wire;
 #[cfg(feature = "download")]
 pub use crate::download::{Client, DownloadConfig, load};
 pub use crate::error::{
-    FutureMetaError, InvalidArchiveError, ParseSymbolError, TemporalQuery, VersionKind,
+    FutureMetaError, InvalidArchiveError, ParseDateError, ParseSymbolError, ParseTimestampError,
+    TemporalQuery, VersionKind,
 };
 pub use crate::model::{
-    Contract, ContractFee, ContractSpec, FeeArchive, FeeLeg, FeeSpec, TradingStatus,
+    Contract, ContractBuilder, ContractFee, ContractFeeBuilder, ContractSpec, ContractSpecBuilder,
+    FeeArchive, FeeArchiveBuilder, FeeLeg, FeeSpec, TradingStatus,
 };
-pub use crate::query::{ContractHandle, FeeCursors, FutureMeta, PreparedFee};
+pub use crate::query::{ContractHandle, FeeCursors, FutureMeta, PreparedFee, TradingDayCursors};
 pub use crate::symbol::{ContractId, ContractSymbol, Exchange, NonContractKind, ProductSymbol};
 pub use crate::time::{Timestamp, TradingDate};
 

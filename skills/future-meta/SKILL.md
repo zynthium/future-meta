@@ -13,12 +13,12 @@ description: 指导 Rust 与 Python 客户端使用 future-meta 0.10+（Wire Sch
 
 | 场景 | Rust 0.10+ 推荐 | Python 0.10+ 推荐 |
 | --- | --- | --- |
-| 一次性加载并查某个合约 | `load` + `resolve_on` / `fee_on` / `spec_on` | `load()` + `resolve_on` / `fee_on` / `spec` |
+| 一次性加载并查某个合约 | `load` + `resolve_on` / `fee_on` / `spec_on` | `load()` + `resolve_on` / `fee_on` / `spec_on` / `spec_at` |
 | 查询历史多空保证金率 | `ContractFee.buy_margin_rate` / `sell_margin_rate` | 同左（百分点） |
 | 查询日内开仓费或算金额 | `ContractFee.intraday_open_fee` / `PreparedFee::intraday_open_amount` | `fee.intraday_open_fee` / `prepared.intraday_open_amount(price, lots)` |
 | 同名跨年代合约消歧（如 `CZCE.SR801`） | `resolve_on(symbol, trading_date)` / `*_by_symbol` | `resolve_on(symbol, trading_date)` |
-| 回测按交易日查合约规格 | `spec_on` / `spec_on_by_symbol` | `meta.spec(target, date_or_str)` |
-| 按精确时刻查合约规格 | `spec_at` / `spec_at_by_symbol` | `meta.spec(target, datetime_or_rfc3339)` |
+| 回测按交易日查合约规格 | `spec_on` / `spec_on_by_symbol` | `meta.spec_on(target, date_or_str)` |
+| 按精确时刻查合约规格 | `spec_at` / `spec_at_by_symbol` | `meta.spec_at(target, aware_dt_or_rfc3339_or_nanos)` |
 | 查某品种全部活跃合约费率 | `fees_on(&ProductSymbol, trading_date)` | `fees_on(product_str, trading_date)` |
 | 按行情源已切分交易日准备费用 | `prepare_fees(handles, trading_date)` | `prepare_fees(handles, trading_date)` |
 | 高频 tick / 跨日热路径 | `FutureMeta::cursors(handles, start)` -> `FeeCursors` | `meta.cursors(handles, start)` -> `FeeCursors` |
@@ -87,7 +87,7 @@ import datetime as dt
 import future_meta
 
 meta = future_meta.load()
-spec = meta.spec("DCE.p2605", "2026-04-09T10:00:00+08:00")
+spec = meta.spec_at("DCE.p2605", "2026-04-09T10:00:00+08:00")
 fee = meta.fee_on("SHFE.cu2701", dt.date(2026, 10, 30))
 print(spec.lot_size, spec.tick_size, spec.tick_value, fee.open_fee.kind, fee.open_fee.value)
 
@@ -167,17 +167,18 @@ for &(unix_nanos, slot, price, lots) in ticks {
 }
 ```
 
-Python 高频热循环优先传 `i64` Unix 纳秒并使用 `next_change_unix_nanos()`：
+Python 高频热循环优先传 `i64` Unix 纳秒并使用 `next_change_unix_nanos`；逐槽 `advance_and_get` 让单个槽位在边界处失效时只影响该槽，`list(cursors)` 仅在全部槽位全程有效时可用：
 
 ```python
 cu = meta.resolve_on("SHFE.cu2701", "2026-10-30")
 cursors = meta.cursors([cu], first_unix_nanos)
+prepared = cursors.advance_and_get(0, first_unix_nanos)
+nc = cursors.next_change_unix_nanos
 
 for unix_nanos, slot, price, lots in ticks:
-    nc = cursors.next_change_unix_nanos()
     if nc is not None and unix_nanos >= nc:
-        cursors.advance_to(unix_nanos)
-    prepared = cursors.current(slot)
+        prepared = cursors.advance_and_get(0, unix_nanos)
+        nc = cursors.next_change_unix_nanos
     cost += prepared.open_amount(price, lots)
 ```
 
@@ -185,10 +186,13 @@ for unix_nanos, slot, price, lots in ticks:
 
 - 无官方精确时刻的版本边界按纯交易日历决定：相邻交易工作日（含周五→周一）在 `T 21:00:00+08:00` 切换；跨工作日休市（如国庆、春节前后）在 `D 00:00:00+08:00` 切换；已知到期日 `E` 在 `E 21:00:00+08:00` 同步封口。
 - `Timestamp` 不提供隐式 `to_trading_date`，也不公开 `TradingDate::midnight_instant()`，避免把夜盘时刻误当成交易日日历日。
-- 夜盘集合竞价 `20:55–20:59` 落在 `21:00:00+08:00` 之前；若业务需要将集合竞价委托按归属交易日 `D` 计费，请显式使用 `fee_on(handle, d)` / `prepare_fees(handles, d)`。
-- Python 类型约定：`resolve_on`、`fee_on`、`fees_on`、`prepare_fees` 与 `Contract.is_active_on` 严禁传 `datetime.datetime`（会抛 `TypeError`），须传 `datetime.date` 或 `"YYYY-MM-DD"`；`cursors` / `advance_*` 只接受 RFC 3339 偏移字符串、`datetime.datetime` 或 `int`（禁 `bool`）。
+- 夜盘集合竞价 `20:55–20:59` 落在 `21:00:00+08:00` 之前；若业务需要将集合竞价委托按归属交易日 `D` 计费，请使用按交易日推进的 `trading_day_cursors(handles, d)` 或显式调用 `fee_on(handle, d)` / `prepare_fees(handles, d)`。
+- Python 类型与接口约定：
+  - 按交易日接口（`resolve_on`、`fee_on`、`spec_on`、`fees_on`、`handles_on`、`prepare_fees`、`trading_day_cursors`、`TradingDayCursors.advance_*`、`Contract.is_active_on`）严禁传 `datetime.datetime`（抛 `TypeError`），须传 `datetime.date` 或 `"YYYY-MM-DD"`；
+  - 按精确时刻接口（`fee_at`、`spec_at`、`cursors`、`FeeCursors.advance_*`）只接受带偏移的 RFC 3339 字符串、带时区的 `datetime.datetime`（naive `datetime` 抛 `ValueError`）或 64 位 Unix 纳秒 `int`（禁 `bool`）；
+  - `Contract` 可哈希并提供 `.exchange` / `.local`；游标只读状态（`position`、`position_unix_nanos`、`handles`、`next_change`、`next_change_unix_nanos`）与 `Client.config` 均为 `@property`，支持 `cursors[slot]`（含负索引与迭代）；`FutureMeta.from_encoded_bytes` 支持 `bytes`、`bytearray`、`memoryview`、`mmap` 等一维字节缓冲区；包版本见 `future_meta.__version__`。
 
 ## 错误处理
 
 - Rust 匹配 `FutureMetaError`、`InvalidArchiveError`、`ParseSymbolError`、`Exchange`、`FeeLeg`、`TradingStatus`、`FeeSpec` 等非穷举枚举时均须保留 `_` 通配分支。
-- Python 统一捕获 `future_meta.FutureMetaError` 并检查结构化 `.code`（全 19 项，如 `PARSE_SYMBOL`、`AMBIGUOUS_CONTRACT`、`UNKNOWN_CONTRACT`、`UNKNOWN_PRODUCT`、`NO_VERSION_AT`、`UNSUPPORTED_FEE_RULE`、`INVALID_ARCHIVE`、`INVALID_HANDLE`、`INVALID_FEE_SLOT`、`BEFORE_HISTORY`、`NON_MONOTONIC_TIMESTAMP`、`UNSUPPORTED_SCHEMA_VERSION` 等）、`.subcode`、`.non_contract_kind`、`.contract_id`、`.symbol` 与 `.leg`，不得解析错误消息字符串。
+- Python 统一捕获 `future_meta.FutureMetaError` 并检查结构化 `.code`（`ErrorCode` 字符串枚举，兼容 `== "CODE"` 与 `is ErrorCode.CODE`，覆盖 `PARSE_SYMBOL`、`AMBIGUOUS_CONTRACT`、`UNKNOWN_CONTRACT`、`UNKNOWN_PRODUCT`、`NO_VERSION_AT`、`UNSUPPORTED_FEE_RULE`、`INVALID_ARCHIVE`、`INVALID_HANDLE`、`INVALID_FEE_SLOT`、`BEFORE_HISTORY`、`NON_MONOTONIC_TIMESTAMP`、`NON_MONOTONIC_TRADING_DATE`、`UNSUPPORTED_SCHEMA_VERSION` 等全部 21 项）、`.subcode`、`.non_contract_kind`、`.contract_id`、`.symbol` 与 `.leg`，不得解析错误消息字符串。

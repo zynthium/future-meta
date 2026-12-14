@@ -105,7 +105,7 @@ impl FeeSpec {
 
 /// Concrete futures contract identity and lifecycle bounds.
 #[non_exhaustive]
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Contract {
     /// Permanent unique contract identity within the official history lineage.
     pub id: ContractId,
@@ -118,19 +118,16 @@ pub struct Contract {
 }
 
 impl Contract {
-    /// Construct a [`Contract`] record (validity is checked on [`FeeArchive::validate`]).
+    /// Start building a [`Contract`] record without sorting or validation.
     #[must_use]
-    pub fn new(
-        id: ContractId,
-        symbol: ContractSymbol,
-        listing_date: Option<TradingDate>,
-        expiry_date: Option<TradingDate>,
-    ) -> Self {
-        Self {
-            id,
-            symbol,
-            listing_date,
-            expiry_date,
+    pub fn builder(id: ContractId, symbol: ContractSymbol) -> ContractBuilder {
+        ContractBuilder {
+            value: Self {
+                id,
+                symbol,
+                listing_date: None,
+                expiry_date: None,
+            },
         }
     }
 
@@ -156,32 +153,31 @@ pub struct ContractSpec {
     pub trading_date: TradingDate,
     /// Exclusive ending exchange trading date (`None` = open-ended).
     pub trading_date_to: Option<TradingDate>,
-    /// Inclusive query switch instant (§4.3).
+    /// Inclusive query switch instant.
     pub effective_from: Timestamp,
     /// Exclusive ending instant (`None` iff `trading_date_to` is `None`).
     pub effective_to: Option<Timestamp>,
 }
 
 impl ContractSpec {
-    /// Construct a [`ContractSpec`] version record.
+    /// Start building a [`ContractSpec`] record without sorting or validation.
+    /// Unset lot and tick sizes default to `0.0`, which [`FeeArchive::validate`] rejects.
     #[must_use]
-    pub fn new(
+    pub fn builder(
         contract_id: ContractId,
-        lot_size: f64,
-        tick_size: f64,
         trading_date: TradingDate,
-        trading_date_to: Option<TradingDate>,
         effective_from: Timestamp,
-        effective_to: Option<Timestamp>,
-    ) -> Self {
-        Self {
-            contract_id,
-            lot_size,
-            tick_size,
-            trading_date,
-            trading_date_to,
-            effective_from,
-            effective_to,
+    ) -> ContractSpecBuilder {
+        ContractSpecBuilder {
+            value: Self {
+                contract_id,
+                lot_size: 0.0,
+                tick_size: 0.0,
+                trading_date,
+                trading_date_to: None,
+                effective_from,
+                effective_to: None,
+            },
         }
     }
 
@@ -216,48 +212,44 @@ pub struct ContractFee {
     pub trading_date: TradingDate,
     /// Exclusive ending exchange trading date (`None` = open-ended).
     pub trading_date_to: Option<TradingDate>,
-    /// Inclusive query switch instant (§4.3).
+    /// Inclusive query switch instant.
     pub effective_from: Timestamp,
     /// Exclusive ending instant (`None` iff `trading_date_to` is `None`).
     pub effective_to: Option<Timestamp>,
 }
 
 impl ContractFee {
-    /// Construct a [`ContractFee`] version record.
-    #[allow(clippy::too_many_arguments)]
+    /// Start building a [`ContractFee`] record without sorting or validation.
+    /// Unset fees and trading status remain unknown; omitted fees never mean zero.
     #[must_use]
-    pub fn new(
+    pub fn builder(
         contract_id: ContractId,
-        buy_margin_rate: Option<f64>,
-        sell_margin_rate: Option<f64>,
-        open_fee: FeeSpec,
-        close_yesterday_fee: FeeSpec,
-        close_today_fee: FeeSpec,
-        intraday_open_fee: Option<FeeSpec>,
-        trading_status: TradingStatus,
         trading_date: TradingDate,
-        trading_date_to: Option<TradingDate>,
         effective_from: Timestamp,
-        effective_to: Option<Timestamp>,
-    ) -> Self {
-        Self {
-            contract_id,
-            buy_margin_rate,
-            sell_margin_rate,
-            open_fee,
-            close_yesterday_fee,
-            close_today_fee,
-            intraday_open_fee,
-            trading_status,
-            trading_date,
-            trading_date_to,
-            effective_from,
-            effective_to,
+    ) -> ContractFeeBuilder {
+        ContractFeeBuilder {
+            value: Self {
+                contract_id,
+                buy_margin_rate: None,
+                sell_margin_rate: None,
+                open_fee: FeeSpec::Unknown { raw_text: None },
+                close_yesterday_fee: FeeSpec::Unknown { raw_text: None },
+                close_today_fee: FeeSpec::Unknown { raw_text: None },
+                intraday_open_fee: None,
+                trading_status: TradingStatus::Unknown,
+                trading_date,
+                trading_date_to: None,
+                effective_from,
+                effective_to: None,
+            },
         }
     }
 }
 
 /// Complete Schema 5 archive containing contracts, specification versions, and fee versions.
+///
+/// Derived [`Deserialize`] does not run [`Self::validate`]; validate deserialized archives
+/// before use, or use [`Self::decode`] / [`Self::decode_reader`].
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct FeeArchive {
@@ -267,7 +259,7 @@ pub struct FeeArchive {
     pub history_start: TradingDate,
     /// Latest fee version starting `trading_date` (NOT an exchange verification date).
     pub last_fee_change_date: TradingDate,
-    /// Global lower timestamp boundary derived per §4.3.
+    /// Global lower timestamp boundary derived from the earliest fee boundary.
     pub history_start_instant: Timestamp,
     /// Contracts table sorted by [`ContractId`].
     pub contracts: Vec<Contract>,
@@ -278,25 +270,24 @@ pub struct FeeArchive {
 }
 
 impl FeeArchive {
-    /// Construct a raw [`FeeArchive`] (does not implicitly sort or validate).
+    /// Start building a [`FeeArchive`] record without sorting or validation.
     #[must_use]
-    pub fn new(
+    pub fn builder(
         generated_at: Timestamp,
         history_start: TradingDate,
         last_fee_change_date: TradingDate,
         history_start_instant: Timestamp,
-        contracts: Vec<Contract>,
-        specs: Vec<ContractSpec>,
-        fees: Vec<ContractFee>,
-    ) -> Self {
-        Self {
-            generated_at,
-            history_start,
-            last_fee_change_date,
-            history_start_instant,
-            contracts,
-            specs,
-            fees,
+    ) -> FeeArchiveBuilder {
+        FeeArchiveBuilder {
+            value: Self {
+                generated_at,
+                history_start,
+                last_fee_change_date,
+                history_start_instant,
+                contracts: Vec::new(),
+                specs: Vec::new(),
+                fees: Vec::new(),
+            },
         }
     }
 
@@ -309,7 +300,7 @@ impl FeeArchive {
         self.fees.sort_by_key(|f| (f.contract_id, f.effective_from));
     }
 
-    /// Validate all 13 Schema 5 invariants (§3.4).
+    /// Validate all 13 Schema 5 invariants.
     ///
     /// # Errors
     ///
@@ -803,7 +794,7 @@ fn validate_version_range(
         .map_err(|_| InvalidArchiveError::InvalidVersionRange { contract, kind })?;
     let upper_date = td
         .next_day()
-        .map_err(|_| InvalidArchiveError::InvalidVersionRange { contract, kind })?;
+        .ok_or(InvalidArchiveError::InvalidVersionRange { contract, kind })?;
     let upper = Timestamp::from_exchange_ymd_hms(upper_date, 0, 0, 0)
         .map_err(|_| InvalidArchiveError::InvalidVersionRange { contract, kind })?;
     if eff_from < lower || eff_from >= upper {
@@ -829,7 +820,7 @@ fn validate_lifecycle_bounds(
     if let Some(exp) = contract.expiry_date {
         let cap_td = exp
             .next_day()
-            .map_err(|_| InvalidArchiveError::OutsideLifecycle {
+            .ok_or(InvalidArchiveError::OutsideLifecycle {
                 contract: contract.id,
                 kind,
             })?;
@@ -946,5 +937,279 @@ fn min_instant_start(specs: &[ContractSpec], fees: &[ContractFee]) -> Option<Tim
         (Some(s), None) => Some(s.effective_from),
         (None, Some(f)) => Some(f.effective_from),
         (None, None) => None,
+    }
+}
+
+impl std::fmt::Display for FeeLeg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Open => "open",
+            Self::CloseYesterday => "close yesterday",
+            Self::CloseToday => "close today",
+            Self::IntradayOpen => "intraday open",
+        })
+    }
+}
+
+/// Fluent builder for [`Contract`]; call [`FeeArchive::validate`] before using an archive.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ContractBuilder {
+    value: Contract,
+}
+
+impl ContractBuilder {
+    /// Set the `listing_date` field.
+    #[must_use]
+    pub const fn listing_date(mut self, date: TradingDate) -> Self {
+        self.value.listing_date = Some(date);
+        self
+    }
+
+    /// Set or clear the `listing_date` field.
+    #[must_use]
+    pub const fn maybe_listing_date(mut self, date: Option<TradingDate>) -> Self {
+        self.value.listing_date = date;
+        self
+    }
+
+    /// Set the `expiry_date` field.
+    #[must_use]
+    pub const fn expiry_date(mut self, date: TradingDate) -> Self {
+        self.value.expiry_date = Some(date);
+        self
+    }
+
+    /// Set or clear the `expiry_date` field.
+    #[must_use]
+    pub const fn maybe_expiry_date(mut self, date: Option<TradingDate>) -> Self {
+        self.value.expiry_date = date;
+        self
+    }
+
+    /// Finish the record without sorting or validation.
+    #[must_use]
+    pub fn build(self) -> Contract {
+        self.value
+    }
+}
+
+/// Fluent builder for [`ContractSpec`]; call [`FeeArchive::validate`] before using an archive.
+/// Lot and tick sizes default to invalid `0.0` values until explicitly supplied.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ContractSpecBuilder {
+    value: ContractSpec,
+}
+
+impl ContractSpecBuilder {
+    /// Set the `lot_size` field.
+    #[must_use]
+    pub const fn lot_size(mut self, lot_size: f64) -> Self {
+        self.value.lot_size = lot_size;
+        self
+    }
+
+    /// Set the `tick_size` field.
+    #[must_use]
+    pub const fn tick_size(mut self, tick_size: f64) -> Self {
+        self.value.tick_size = tick_size;
+        self
+    }
+
+    /// Set the `trading_date_to` field.
+    #[must_use]
+    pub const fn trading_date_to(mut self, date: TradingDate) -> Self {
+        self.value.trading_date_to = Some(date);
+        self
+    }
+
+    /// Set or clear the `trading_date_to` field.
+    #[must_use]
+    pub const fn maybe_trading_date_to(mut self, date: Option<TradingDate>) -> Self {
+        self.value.trading_date_to = date;
+        self
+    }
+
+    /// Set the `effective_to` field.
+    #[must_use]
+    pub const fn effective_to(mut self, at: Timestamp) -> Self {
+        self.value.effective_to = Some(at);
+        self
+    }
+
+    /// Set or clear the `effective_to` field.
+    #[must_use]
+    pub const fn maybe_effective_to(mut self, at: Option<Timestamp>) -> Self {
+        self.value.effective_to = at;
+        self
+    }
+
+    /// Set both exclusive interval endpoints.
+    #[must_use]
+    pub const fn until(mut self, trading_date_to: TradingDate, effective_to: Timestamp) -> Self {
+        self.value.trading_date_to = Some(trading_date_to);
+        self.value.effective_to = Some(effective_to);
+        self
+    }
+
+    /// Finish the record without sorting or validation.
+    #[must_use]
+    pub const fn build(self) -> ContractSpec {
+        self.value
+    }
+}
+
+/// Fluent builder for [`ContractFee`]; call [`FeeArchive::validate`] before using an archive.
+/// Omitted fee legs default to unknown, never zero.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ContractFeeBuilder {
+    value: ContractFee,
+}
+
+impl ContractFeeBuilder {
+    /// Set the `buy_margin_rate` field.
+    #[must_use]
+    pub const fn buy_margin_rate(mut self, rate_pct: f64) -> Self {
+        self.value.buy_margin_rate = Some(rate_pct);
+        self
+    }
+
+    /// Set or clear the `buy_margin_rate` field.
+    #[must_use]
+    pub const fn maybe_buy_margin_rate(mut self, rate_pct: Option<f64>) -> Self {
+        self.value.buy_margin_rate = rate_pct;
+        self
+    }
+
+    /// Set the `sell_margin_rate` field.
+    #[must_use]
+    pub const fn sell_margin_rate(mut self, rate_pct: f64) -> Self {
+        self.value.sell_margin_rate = Some(rate_pct);
+        self
+    }
+
+    /// Set or clear the `sell_margin_rate` field.
+    #[must_use]
+    pub const fn maybe_sell_margin_rate(mut self, rate_pct: Option<f64>) -> Self {
+        self.value.sell_margin_rate = rate_pct;
+        self
+    }
+
+    /// Set the `open_fee` field.
+    #[must_use]
+    pub fn open_fee(mut self, fee: FeeSpec) -> Self {
+        self.value.open_fee = fee;
+        self
+    }
+
+    /// Set the `close_yesterday_fee` field.
+    #[must_use]
+    pub fn close_yesterday_fee(mut self, fee: FeeSpec) -> Self {
+        self.value.close_yesterday_fee = fee;
+        self
+    }
+
+    /// Set the `close_today_fee` field.
+    #[must_use]
+    pub fn close_today_fee(mut self, fee: FeeSpec) -> Self {
+        self.value.close_today_fee = fee;
+        self
+    }
+
+    /// Set the `intraday_open_fee` field.
+    #[must_use]
+    pub fn intraday_open_fee(mut self, fee: FeeSpec) -> Self {
+        self.value.intraday_open_fee = Some(fee);
+        self
+    }
+
+    /// Set or clear the `intraday_open_fee` field.
+    #[must_use]
+    pub fn maybe_intraday_open_fee(mut self, fee: Option<FeeSpec>) -> Self {
+        self.value.intraday_open_fee = fee;
+        self
+    }
+
+    /// Set the `trading_status` field.
+    #[must_use]
+    pub const fn trading_status(mut self, status: TradingStatus) -> Self {
+        self.value.trading_status = status;
+        self
+    }
+
+    /// Set the `trading_date_to` field.
+    #[must_use]
+    pub const fn trading_date_to(mut self, date: TradingDate) -> Self {
+        self.value.trading_date_to = Some(date);
+        self
+    }
+
+    /// Set or clear the `trading_date_to` field.
+    #[must_use]
+    pub const fn maybe_trading_date_to(mut self, date: Option<TradingDate>) -> Self {
+        self.value.trading_date_to = date;
+        self
+    }
+
+    /// Set the `effective_to` field.
+    #[must_use]
+    pub const fn effective_to(mut self, at: Timestamp) -> Self {
+        self.value.effective_to = Some(at);
+        self
+    }
+
+    /// Set or clear the `effective_to` field.
+    #[must_use]
+    pub const fn maybe_effective_to(mut self, at: Option<Timestamp>) -> Self {
+        self.value.effective_to = at;
+        self
+    }
+
+    /// Set both exclusive interval endpoints.
+    #[must_use]
+    pub const fn until(mut self, trading_date_to: TradingDate, effective_to: Timestamp) -> Self {
+        self.value.trading_date_to = Some(trading_date_to);
+        self.value.effective_to = Some(effective_to);
+        self
+    }
+
+    /// Finish the record without sorting or validation.
+    #[must_use]
+    pub fn build(self) -> ContractFee {
+        self.value
+    }
+}
+
+/// Fluent builder for [`FeeArchive`]; call [`FeeArchive::validate`] before using an archive.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FeeArchiveBuilder {
+    value: FeeArchive,
+}
+
+impl FeeArchiveBuilder {
+    /// Set the `contracts` field.
+    #[must_use]
+    pub fn contracts(mut self, contracts: Vec<Contract>) -> Self {
+        self.value.contracts = contracts;
+        self
+    }
+
+    /// Set the `specs` field.
+    #[must_use]
+    pub fn specs(mut self, specs: Vec<ContractSpec>) -> Self {
+        self.value.specs = specs;
+        self
+    }
+
+    /// Set the `fees` field.
+    #[must_use]
+    pub fn fees(mut self, fees: Vec<ContractFee>) -> Self {
+        self.value.fees = fees;
+        self
+    }
+
+    /// Finish the record without sorting or validation.
+    #[must_use]
+    pub fn build(self) -> FeeArchive {
+        self.value
     }
 }

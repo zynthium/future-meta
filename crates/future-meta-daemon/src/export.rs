@@ -119,13 +119,20 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
             .transpose()?;
         let cap_opt = expiry_date
             .map(|e| {
-                let next = e.next_day()?;
+                let next = e
+                    .next_day()
+                    .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
                 let cap_inst = exchange_hms_timestamp(e, 21, 0, 0)?;
                 Ok::<_, anyhow::Error>((e, next, cap_inst))
             })
             .transpose()?;
         cap_by_cid.insert(cid, cap_opt);
-        contracts.push(Contract::new(cid, symbol, listing_date, expiry_date));
+        contracts.push(
+            Contract::builder(cid, symbol)
+                .maybe_listing_date(listing_date)
+                .maybe_expiry_date(expiry_date)
+                .build(),
+        );
     }
 
     let mut spec_stmt = conn.prepare(
@@ -161,9 +168,14 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
             let (td, eff_from) = sqlite_boundary_to_v5(&valid_from)?;
             let (td_to, eff_to) =
                 convert_interval_end(valid_to.as_deref(), idx + 1 == len, cap_opt)?;
-            specs.push(ContractSpec::new(
-                cid, lot_size, tick_size, td, td_to, eff_from, eff_to,
-            ));
+            specs.push(
+                ContractSpec::builder(cid, td, eff_from)
+                    .lot_size(lot_size)
+                    .tick_size(tick_size)
+                    .maybe_trading_date_to(td_to)
+                    .maybe_effective_to(eff_to)
+                    .build(),
+            );
         }
     }
 
@@ -219,23 +231,28 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
                 convert_interval_end(valid_to.as_deref(), idx + 1 == len, cap_opt)?;
             let buy_margin_rate = buy_margin.map(|v| if v == 0.0 { 0.0 } else { v });
             let sell_margin_rate = sell_margin.map(|v| if v == 0.0 { 0.0 } else { v });
-            fees.push(ContractFee::new(
-                cid,
-                buy_margin_rate,
-                sell_margin_rate,
-                canonicalize_fee_spec(&parse_fee_spec_json(&open_json)?)?,
-                canonicalize_fee_spec(&parse_fee_spec_json(&close_yest_json)?)?,
-                canonicalize_fee_spec(&parse_fee_spec_json(&close_today_json)?)?,
-                intraday_json
-                    .as_deref()
-                    .map(|raw| canonicalize_fee_spec(&parse_fee_spec_json(raw)?))
-                    .transpose()?,
-                parse_status_str(&status_text)?,
-                td,
-                td_to,
-                eff_from,
-                eff_to,
-            ));
+            fees.push(
+                ContractFee::builder(cid, td, eff_from)
+                    .maybe_buy_margin_rate(buy_margin_rate)
+                    .maybe_sell_margin_rate(sell_margin_rate)
+                    .open_fee(canonicalize_fee_spec(&parse_fee_spec_json(&open_json)?)?)
+                    .close_yesterday_fee(canonicalize_fee_spec(&parse_fee_spec_json(
+                        &close_yest_json,
+                    )?)?)
+                    .close_today_fee(canonicalize_fee_spec(&parse_fee_spec_json(
+                        &close_today_json,
+                    )?)?)
+                    .maybe_intraday_open_fee(
+                        intraday_json
+                            .as_deref()
+                            .map(|raw| canonicalize_fee_spec(&parse_fee_spec_json(raw)?))
+                            .transpose()?,
+                    )
+                    .trading_status(parse_status_str(&status_text)?)
+                    .maybe_trading_date_to(td_to)
+                    .maybe_effective_to(eff_to)
+                    .build(),
+            );
         }
     }
 
@@ -264,9 +281,11 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
         }
     }
 
-    let mut archive = FeeArchive::new(
-        gen_ts, min_fee_td, max_fee_td, hs_inst, contracts, specs, fees,
-    );
+    let mut archive = FeeArchive::builder(gen_ts, min_fee_td, max_fee_td, hs_inst)
+        .contracts(contracts)
+        .specs(specs)
+        .fees(fees)
+        .build();
     archive.canonicalize();
     archive.validate()?;
     FutureMeta::from_archive(archive.clone())?;

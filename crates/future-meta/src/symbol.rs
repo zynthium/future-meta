@@ -1,7 +1,7 @@
 //! Domain identifiers and strict `TqSdk` contract/product symbol validation.
 
+use std::borrow::Borrow;
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -27,6 +27,16 @@ pub enum Exchange {
 }
 
 impl Exchange {
+    /// All supported exchanges in canonical order.
+    pub const ALL: [Self; 6] = [
+        Self::SHFE,
+        Self::INE,
+        Self::DCE,
+        Self::CZCE,
+        Self::GFEX,
+        Self::CFFEX,
+    ];
+
     /// Canonical uppercase exchange code matching `TqSdk` prefixes.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -38,6 +48,12 @@ impl Exchange {
             Self::GFEX => "GFEX",
             Self::CFFEX => "CFFEX",
         }
+    }
+}
+
+impl AsRef<str> for Exchange {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 
@@ -65,7 +81,20 @@ impl FromStr for Exchange {
 
 /// Stable archive-wide identifier of a single real futures contract identity.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Serialize, Deserialize)]
+#[repr(transparent)]
 pub struct ContractId(u32);
+
+impl From<u32> for ContractId {
+    fn from(value: u32) -> Self {
+        Self(value)
+    }
+}
+
+impl From<ContractId> for u32 {
+    fn from(value: ContractId) -> Self {
+        value.0
+    }
+}
 
 impl ContractId {
     /// Wrap a raw `u32` contract ID.
@@ -102,6 +131,12 @@ pub enum NonContractKind {
 }
 
 /// Validated canonical concrete futures symbol (e.g. `SHFE.cu2701`, `CZCE.SR701`, `DCE.l2611F`).
+///
+/// String access is explicit via [`Self::as_str`] or [`AsRef`].
+/// ```compile_fail
+/// fn requires_deref<T: std::ops::Deref<Target = str>>() {}
+/// requires_deref::<future_meta::ContractSymbol>();
+/// ```
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct ContractSymbol(String);
 
@@ -201,10 +236,8 @@ impl ContractSymbol {
     }
 }
 
-impl Deref for ContractSymbol {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
+impl Borrow<str> for ContractSymbol {
+    fn borrow(&self) -> &str {
         &self.0
     }
 }
@@ -528,6 +561,43 @@ fn validate_dash_option(
         });
     }
     Ok(())
+}
+
+impl TryFrom<&str> for ContractSymbol {
+    type Error = ParseSymbolError;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+impl TryFrom<String> for ContractSymbol {
+    type Error = ParseSymbolError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl TryFrom<&str> for ProductSymbol {
+    type Error = ParseSymbolError;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+impl TryFrom<String> for ProductSymbol {
+    type Error = ParseSymbolError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl fmt::Display for NonContractKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MainContinuous => "main continuous",
+            Self::Index => "index",
+            Self::Option => "option",
+            Self::Spread => "spread",
+        })
+    }
 }
 
 #[cfg(test)]

@@ -141,16 +141,16 @@ meta = client.snapshot()
 day = dt.date(2026, 10, 30)
 cu = meta.resolve_on("SHFE.cu2701", day)
 contract = meta.contract(cu)
-spec = meta.spec("DCE.p2605", "2026-04-09T10:00:00+08:00")
+spec = meta.spec_at("DCE.p2605", "2026-04-09T10:00:00+08:00")
 fee = meta.fee_on(cu, day)
 print(contract.id, spec.lot_size, spec.tick_size, spec.tick_value, fee.open_fee.kind, fee.open_fee.value)
 
-# 3. 高频回测跨日拥有型游标（传时刻字符串、datetime 或 Unix 纳秒 int）
+# 3. 高频回测跨日拥有型游标（传偏移时刻字符串、带时区 datetime 或 Unix 纳秒 int）
 cursors = meta.cursors([cu], "2026-10-30T09:00:00+08:00")
 prepared = cursors.advance_and_get(0, "2026-10-30T10:00:00+08:00")
 print("open 2 lots @ 75000:", prepared.open_amount(75000.0, 2.0))
 
-# 4. 结构化错误分支（不依赖错误字符串）
+# 4. 结构化错误分支（ErrorCode 枚举与字符串兼容，不依赖错误消息文本）
 try:
     meta.resolve("KQ.m@SHFE.cu")
 except future_meta.FutureMetaError as exc:
@@ -160,6 +160,8 @@ except future_meta.FutureMetaError as exc:
 if client.refresh():
     meta = client.snapshot()
 ```
+
+> Python 接口要点：规格查询拆分为 `spec_on(target, date)` 与 `spec_at(target, at)`；所有精确时刻接口均要求带时区 `datetime`（naive `datetime` 抛 `ValueError`）、带偏移 RFC 3339 字符串或 64 位 Unix 纳秒 `int`；`Contract` 可哈希并提供 `.exchange` / `.local`；游标只读状态（`position`、`handles`、`next_change`、`next_change_unix_nanos` 等）与 `Client.config` 均为 `@property`，支持 `cursors[slot]` 索引与迭代；`FutureMeta.from_encoded_bytes` 支持 `bytes`、`bytearray`、`memoryview`、`mmap` 等一维字节缓冲区；包版本见 `future_meta.__version__`。详见 [客户端查询 API 说明](docs/client-api.md)。
 
 ---
 

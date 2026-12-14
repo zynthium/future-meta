@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 
-use crate::error::FutureMetaError;
+use crate::error::{FutureMetaError, ParseDateError, ParseTimestampError};
 
 const UNIX_EPOCH_JDN: i32 = 2_440_588;
 const MIN_EPOCH_DAYS: i32 = -719_162; // 0001-01-01
@@ -25,6 +25,7 @@ const fn exchange_offset() -> UtcOffset {
 
 /// Exchange trading date (`0001-01-01..=9999-12-31`), stored as Unix epoch days (`1970-01-01 = 0`).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+#[repr(transparent)]
 pub struct TradingDate(i32);
 
 impl TradingDate {
@@ -32,18 +33,17 @@ impl TradingDate {
     ///
     /// # Errors
     ///
-    /// Returns [`FutureMetaError::InvalidTradingDate`] when the year is outside `1..=9999` or the
+    /// Returns [`ParseDateError`] when the year is outside `1..=9999` or the
     /// date does not exist in the Gregorian calendar.
-    pub fn from_ymd(year: i32, month: u8, day: u8) -> Result<Self, FutureMetaError> {
+    pub fn from_ymd(year: i32, month: u8, day: u8) -> Result<Self, ParseDateError> {
         if !(1..=9999).contains(&year) {
-            return Err(FutureMetaError::invalid_trading_date(format!(
+            return Err(ParseDateError(format!(
                 "year out of 1..=9999 range: {year}"
             )));
         }
-        let m = Month::try_from(month)
-            .map_err(|err| FutureMetaError::invalid_trading_date(err.to_string()))?;
+        let m = Month::try_from(month).map_err(|err| ParseDateError(err.to_string()))?;
         let date = Date::from_calendar_date(year, m, day)
-            .map_err(|err| FutureMetaError::invalid_trading_date(err.to_string()))?;
+            .map_err(|err| ParseDateError(err.to_string()))?;
         Ok(Self(date.to_julian_day() - UNIX_EPOCH_JDN))
     }
 
@@ -73,9 +73,9 @@ impl TradingDate {
     ///
     /// # Errors
     ///
-    /// Returns [`FutureMetaError::InvalidTradingDate`] on non-canonical formatting or invalid
+    /// Returns [`ParseDateError`] on non-canonical formatting or invalid
     /// calendar dates.
-    pub fn parse(raw: &str) -> Result<Self, FutureMetaError> {
+    pub fn parse(raw: &str) -> Result<Self, ParseDateError> {
         let bytes = raw.as_bytes();
         if bytes.len() != 10
             || bytes[4] != b'-'
@@ -84,77 +84,80 @@ impl TradingDate {
             || !bytes[5..7].iter().all(u8::is_ascii_digit)
             || !bytes[8..10].iter().all(u8::is_ascii_digit)
         {
-            return Err(FutureMetaError::invalid_trading_date(format!(
+            return Err(ParseDateError(format!(
                 "expected strict YYYY-MM-DD date, got {raw:?}"
             )));
         }
         let year: i32 = raw[0..4]
             .parse()
-            .map_err(|err| FutureMetaError::invalid_trading_date(format!("{err}")))?;
+            .map_err(|err| ParseDateError(format!("{err}")))?;
         let month: u8 = raw[5..7]
             .parse()
-            .map_err(|err| FutureMetaError::invalid_trading_date(format!("{err}")))?;
+            .map_err(|err| ParseDateError(format!("{err}")))?;
         let day: u8 = raw[8..10]
             .parse()
-            .map_err(|err| FutureMetaError::invalid_trading_date(format!("{err}")))?;
+            .map_err(|err| ParseDateError(format!("{err}")))?;
         Self::from_ymd(year, month, day)
     }
 
     /// Four-digit Gregorian year (`1..=9999`).
+    ///
+    /// # Panics
+    /// Panics if the internal date invariant is violated; public constructors prevent this.
     #[must_use]
     pub const fn year(self) -> i32 {
         let Ok(date) = Date::from_julian_day(UNIX_EPOCH_JDN + self.0) else {
-            return 0;
+            panic!("invalid TradingDate invariant");
         };
         date.year()
     }
 
     /// Month of the year (`1..=12`).
+    ///
+    /// # Panics
+    /// Panics if the internal date invariant is violated; public constructors prevent this.
     #[must_use]
     pub const fn month(self) -> u8 {
         let Ok(date) = Date::from_julian_day(UNIX_EPOCH_JDN + self.0) else {
-            return 0;
+            panic!("invalid TradingDate invariant");
         };
         date.month() as u8
     }
 
     /// Day of the month (`1..=31`).
+    ///
+    /// # Panics
+    /// Panics if the internal date invariant is violated; public constructors prevent this.
     #[must_use]
     pub const fn day(self) -> u8 {
         let Ok(date) = Date::from_julian_day(UNIX_EPOCH_JDN + self.0) else {
-            return 0;
+            panic!("invalid TradingDate invariant");
         };
         date.day()
     }
 
     /// Adjacent next Gregorian calendar day (NOT the next exchange trading day).
     ///
-    /// # Errors
-    ///
-    /// Returns [`FutureMetaError::InvalidTradingDate`] if incrementing past `9999-12-31`.
+    /// Returns `None` if incrementing past `9999-12-31`.
     #[inline]
-    pub fn next_day(self) -> Result<Self, FutureMetaError> {
+    #[must_use]
+    pub fn next_day(self) -> Option<Self> {
         if self.0 >= MAX_EPOCH_DAYS {
-            return Err(FutureMetaError::invalid_trading_date(
-                "date exceeds 9999-12-31",
-            ));
+            return None;
         }
-        Ok(Self(self.0 + 1))
+        Some(Self(self.0 + 1))
     }
 
     /// Adjacent previous Gregorian calendar day (NOT the previous exchange trading day).
     ///
-    /// # Errors
-    ///
-    /// Returns [`FutureMetaError::InvalidTradingDate`] if decrementing before `0001-01-01`.
+    /// Returns `None` if decrementing before `0001-01-01`.
     #[inline]
-    pub fn prev_day(self) -> Result<Self, FutureMetaError> {
+    #[must_use]
+    pub fn prev_day(self) -> Option<Self> {
         if self.0 <= MIN_EPOCH_DAYS {
-            return Err(FutureMetaError::invalid_trading_date(
-                "date precedes 0001-01-01",
-            ));
+            return None;
         }
-        Ok(Self(self.0 - 1))
+        Some(Self(self.0 - 1))
     }
 
     #[inline]
@@ -183,7 +186,7 @@ impl fmt::Display for TradingDate {
 }
 
 impl FromStr for TradingDate {
-    type Err = FutureMetaError;
+    type Err = ParseDateError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
@@ -222,40 +225,37 @@ impl Timestamp {
     ///
     /// # Errors
     ///
-    /// Returns [`FutureMetaError::InvalidTimestamp`] when multiplying by `10^9` overflows `i64`.
-    pub fn from_unix_secs(secs: i64) -> Result<Self, FutureMetaError> {
-        secs.checked_mul(NANOS_PER_SEC).map(Self).ok_or_else(|| {
-            FutureMetaError::invalid_timestamp(format!("seconds overflow i64 nanos: {secs}"))
-        })
+    /// Returns [`ParseTimestampError`] when multiplying by `10^9` overflows `i64`.
+    pub fn from_unix_secs(secs: i64) -> Result<Self, ParseTimestampError> {
+        secs.checked_mul(NANOS_PER_SEC)
+            .map(Self)
+            .ok_or_else(|| ParseTimestampError(format!("seconds overflow i64 nanos: {secs}")))
     }
 
     /// Parse an RFC 3339 string with an explicit timezone offset and at most 9 fractional digits.
     ///
     /// # Errors
     ///
-    /// Returns [`FutureMetaError::InvalidTimestamp`] on surrounding whitespace, missing offset,
+    /// Returns [`ParseTimestampError`] on surrounding whitespace, missing offset,
     /// invalid syntax, more than 9 fractional digits, or out-of-range `i64` nanoseconds.
-    pub fn parse(raw: &str) -> Result<Self, FutureMetaError> {
+    pub fn parse(raw: &str) -> Result<Self, ParseTimestampError> {
         if raw.trim() != raw || raw.is_empty() {
-            return Err(FutureMetaError::invalid_timestamp(format!(
-                "invalid timestamp: {raw:?}"
-            )));
+            return Err(ParseTimestampError(format!("invalid timestamp: {raw:?}")));
         }
         if let Some(sep_idx) = raw.find(['.', ',']) {
             let after_sep = &raw[sep_idx + 1..];
             let frac_digits = after_sep.bytes().take_while(u8::is_ascii_digit).count();
             if frac_digits == 0 || frac_digits > 9 {
-                return Err(FutureMetaError::invalid_timestamp(format!(
+                return Err(ParseTimestampError(format!(
                     "expected 1..=9 fractional digits in {raw:?}"
                 )));
             }
         }
         let parsed = OffsetDateTime::parse(raw, &Rfc3339)
-            .map_err(|err| FutureMetaError::invalid_timestamp(err.to_string()))?;
+            .map_err(|err| ParseTimestampError(err.to_string()))?;
         let nanos_i128 = parsed.unix_timestamp_nanos();
-        let nanos = i64::try_from(nanos_i128).map_err(|_| {
-            FutureMetaError::invalid_timestamp(format!("timestamp out of i64 nanos range: {raw}"))
-        })?;
+        let nanos = i64::try_from(nanos_i128)
+            .map_err(|_| ParseTimestampError(format!("timestamp out of i64 nanos range: {raw}")))?;
         Ok(Self(nanos))
     }
 
@@ -340,7 +340,7 @@ impl fmt::Display for Timestamp {
 }
 
 impl FromStr for Timestamp {
-    type Err = FutureMetaError;
+    type Err = ParseTimestampError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)

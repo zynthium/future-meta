@@ -46,66 +46,61 @@ fn archive_bytes(open_fee_value: f64, last_change_date: &str, generated_at: &str
     let start_date = td(TD_STR);
     let end_date = td(last_change_date);
     let first_instant = ts("2026-06-03T21:00:00+08:00");
-    let mut fees = vec![ContractFee::new(
-        ContractId::new(1),
-        Some(12.0),
-        Some(12.0),
-        FeeSpec::cny_per_lot(open_fee_value).unwrap(),
-        FeeSpec::cny_per_lot(open_fee_value).unwrap(),
-        FeeSpec::zero(),
-        None,
-        TradingStatus::Trading,
-        start_date,
-        if end_date > start_date {
-            Some(end_date)
-        } else {
-            None
-        },
-        first_instant,
-        if end_date > start_date {
-            Some(ts("2026-06-04T21:00:00+08:00"))
-        } else {
-            None
-        },
-    )];
+    let mut fees = vec![
+        ContractFee::builder(ContractId::new(1), start_date, first_instant)
+            .buy_margin_rate(12.0)
+            .sell_margin_rate(12.0)
+            .open_fee(FeeSpec::cny_per_lot(open_fee_value).unwrap())
+            .close_yesterday_fee(FeeSpec::cny_per_lot(open_fee_value).unwrap())
+            .close_today_fee(FeeSpec::zero())
+            .trading_status(TradingStatus::Trading)
+            .maybe_trading_date_to(if end_date > start_date {
+                Some(end_date)
+            } else {
+                None
+            })
+            .maybe_effective_to(if end_date > start_date {
+                Some(ts("2026-06-04T21:00:00+08:00"))
+            } else {
+                None
+            })
+            .build(),
+    ];
     if end_date > start_date {
-        fees.push(ContractFee::new(
-            ContractId::new(1),
-            Some(14.0),
-            Some(14.0),
-            FeeSpec::cny_per_lot(open_fee_value + 1.0).unwrap(),
-            FeeSpec::cny_per_lot(open_fee_value + 1.0).unwrap(),
-            FeeSpec::zero(),
-            None,
-            TradingStatus::Trading,
-            end_date,
-            None,
-            ts("2026-06-04T21:00:00+08:00"),
-            None,
-        ));
+        fees.push(
+            ContractFee::builder(
+                ContractId::new(1),
+                end_date,
+                ts("2026-06-04T21:00:00+08:00"),
+            )
+            .buy_margin_rate(14.0)
+            .sell_margin_rate(14.0)
+            .open_fee(FeeSpec::cny_per_lot(open_fee_value + 1.0).unwrap())
+            .close_yesterday_fee(FeeSpec::cny_per_lot(open_fee_value + 1.0).unwrap())
+            .close_today_fee(FeeSpec::zero())
+            .trading_status(TradingStatus::Trading)
+            .build(),
+        );
     }
-    let mut archive = FeeArchive::new(
+    let mut archive = FeeArchive::builder(
         ts(generated_at),
         start_date,
         end_date,
         ts("2026-06-03T21:00:00+08:00"),
-        vec![Contract::new(
-            ContractId::new(1),
-            ContractSymbol::parse(SYMBOL).unwrap(),
-            Some(start_date),
-            None,
-        )],
-        vec![ContractSpec::new(
-            ContractId::new(1),
-            5.0,
-            10.0,
-            start_date,
-            None,
-            first_instant,
-            None,
-        )],
-        fees,
-    );
+    )
+    .contracts(vec![
+        Contract::builder(ContractId::new(1), ContractSymbol::parse(SYMBOL).unwrap())
+            .listing_date(start_date)
+            .build(),
+    ])
+    .specs(vec![
+        ContractSpec::builder(ContractId::new(1), start_date, first_instant)
+            .lot_size(5.0)
+            .tick_size(10.0)
+            .build(),
+    ])
+    .fees(fees)
+    .build();
     archive.canonicalize();
     archive.encode().unwrap()
 }
@@ -283,7 +278,9 @@ fn keep_alive_304_and_unchanged_sha_preserve_handles_without_touching_disk() {
     });
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
-    let client = Client::load(server.config(&cache)).unwrap();
+    let config = server.config(&cache);
+    let client = Client::load(config.clone()).unwrap();
+    assert_eq!(client.config(), &config);
     let handle = client.snapshot().resolve(SYMBOL).unwrap();
     assert!(cache.join(format!("{sha}.fmeta.zst")).is_file());
 
@@ -721,6 +718,15 @@ fn manifest_validation_error_mapping_and_utc_instant_equivalence() {
     // All invalid manifests (including mismatch with unchanged SHA!) -> InvalidManifest
     for idx in 0..10 {
         let err = client.refresh().unwrap_err();
+        if idx == 0 {
+            use std::error::Error;
+            assert!(
+                err.source()
+                    .unwrap()
+                    .downcast_ref::<serde_json::Error>()
+                    .is_some()
+            );
+        }
         assert!(
             matches!(err, FutureMetaError::InvalidManifest(_)),
             "case #{idx} expected InvalidManifest, got {err:?}"
@@ -730,6 +736,36 @@ fn manifest_validation_error_mapping_and_utc_instant_equivalence() {
     assert!(!client.refresh().unwrap());
     assert!(client.snapshot().contract(handle).is_ok());
     server.finish();
+}
+
+#[test]
+fn manifest_request_failure_preserves_operation_context() {
+    use std::error::Error as _;
+    // Bind then drop a listener so the port refuses connections.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = DownloadConfig::default()
+        .with_manifest_url(format!("http://{addr}/manifest"))
+        .with_cache_dir(tmp.path())
+        .with_timeout(Duration::from_secs(5));
+    let err = Client::load(cfg).unwrap_err();
+    assert!(matches!(err, FutureMetaError::Download(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("manifest request failed"),
+        "got: {err}"
+    );
+    // The operation context stays reachable through the typed source chain.
+    let mut source = err.source();
+    let mut found_context = false;
+    while let Some(current) = source {
+        if current.to_string().contains("manifest request failed") {
+            found_context = true;
+        }
+        source = current.source();
+    }
+    assert!(found_context);
 }
 
 fn read_http_request_headers(sock: &std::net::TcpStream) -> bool {
@@ -832,7 +868,9 @@ fn initial_304_and_timeouts_return_download_error() {
         );
         let _ = sock2.write_all(&payload[..10]);
         let _ = sock2.flush();
-        for _ in 0..160 {
+        // Stall until the client times out (see the 5s timeout below); the
+        // generous cap only bounds a leaked server thread if the client dies.
+        for _ in 0..1200 {
             if body_done_srv.load(Ordering::Relaxed) {
                 break;
             }
@@ -843,7 +881,10 @@ fn initial_304_and_timeouts_return_download_error() {
     let cfg_body = DownloadConfig::default()
         .with_manifest_url(format!("http://{body_addr}/manifest"))
         .with_cache_dir(tmp_body.path())
-        .with_timeout(Duration::from_millis(1000));
+        // Generous versus the 25ms stall poll: under parallel test load a
+        // 1s budget could expire on the manifest exchange before the
+        // archive request is even dispatched, racing `archive_hit`.
+        .with_timeout(Duration::from_millis(5000));
     assert!(matches!(
         Client::load(cfg_body),
         Err(FutureMetaError::Download(_))
@@ -1090,7 +1131,17 @@ fn cache_skips_gc_when_directory_lock_is_held() {
         .truncate(false)
         .open(cache.join(".cache.lock"))
         .unwrap();
-    lock_file.try_lock().unwrap();
+    // Acquire with a bounded retry: under parallel test load the lock may be
+    // momentarily held by a concurrent cache operation in this process.
+    let mut acquired = false;
+    for _ in 0..500 {
+        if lock_file.try_lock().is_ok() {
+            acquired = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(acquired, ".cache.lock should become available");
     assert!(client.refresh().unwrap());
     drop(lock_file);
 

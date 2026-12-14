@@ -1,4 +1,4 @@
-//! Private Wire v5 encoding and streaming zstd/bincode decoding (§2).
+//! Private Wire v5 encoding and streaming zstd/bincode decoding.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -153,7 +153,7 @@ impl<T: Serialize> Pool<T> {
 
     fn intern(&mut self, value: T) -> Result<u32> {
         let key = bincode::serde::encode_to_vec(&value, bincode::config::standard())
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         if let Some(&id) = self.indexes.get(&key) {
             return Ok(id);
         }
@@ -180,7 +180,7 @@ fn lookup<'a, T>(slice: &'a [T], id: u32, what: &str) -> Result<&'a T> {
 }
 
 impl FeeArchive {
-    /// Validate invariants and encode into zstd-compressed Wire v5 bytes (§2).
+    /// Validate invariants and encode into zstd-compressed Wire v5 bytes.
     ///
     /// # Errors
     ///
@@ -192,7 +192,7 @@ impl FeeArchive {
         let mut raw = Vec::new();
         let cfg = bincode_config();
         let header_prefix = bincode::serde::encode_to_vec(SCHEMA_VERSION, cfg)
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         let header_tail = bincode::serde::encode_to_vec(
             WireHeaderTail {
                 magic: WIRE_MAGIC,
@@ -200,9 +200,9 @@ impl FeeArchive {
             },
             cfg,
         )
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         let body_bytes = bincode::serde::encode_to_vec(&body, cfg)
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         raw.extend_from_slice(&header_prefix);
         raw.extend_from_slice(&header_tail);
         raw.extend_from_slice(&body_bytes);
@@ -212,30 +212,37 @@ impl FeeArchive {
             ));
         }
         zstd::stream::encode_all(raw.as_slice(), ZSTD_LEVEL)
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))
     }
 
-    /// Decode from zstd-compressed Wire v5 bytes and validate all 13 invariants (§2).
+    /// Decode from zstd-compressed Wire v5 bytes and validate all 13 invariants.
     ///
     /// # Errors
     ///
     /// Returns [`FutureMetaError::UnsupportedSchemaVersion`],
     /// [`FutureMetaError::CorruptArchive`], or [`FutureMetaError::InvalidArchive`].
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        decode_reader(bytes)
+        Self::decode_reader(bytes)
+    }
+    /// Decode a compressed Wire v5 stream under the 64 MiB decompression guard and validate it.
+    ///
+    /// # Errors
+    /// Returns the same framing, schema, and validation errors as [`Self::decode`].
+    pub fn decode_reader<R: Read>(reader: R) -> Result<Self> {
+        decode_reader(reader)
     }
 }
 
 pub(crate) fn decode_reader<R: Read>(reader: R) -> Result<FeeArchive> {
-    let mut decoder =
-        zstd::stream::Decoder::new(reader).map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+    let mut decoder = zstd::stream::Decoder::new(reader)
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     let mut raw = Vec::with_capacity(256 * 1024);
     let cap = (MAX_DECOMPRESSED_BYTES + 1) as u64;
     decoder
         .by_ref()
         .take(cap)
         .read_to_end(&mut raw)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     if raw.len() > MAX_DECOMPRESSED_BYTES {
         return Err(FutureMetaError::corrupt(
             "decompressed archive exceeds 64 MiB limit",
@@ -247,7 +254,7 @@ pub(crate) fn decode_reader<R: Read>(reader: R) -> Result<FeeArchive> {
 fn decode_uncompressed_v5(raw: &[u8]) -> Result<FeeArchive> {
     let cfg = bincode_config();
     let (schema_version, offset1): (u32, usize) = bincode::serde::decode_from_slice(raw, cfg)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     if (1..=4).contains(&schema_version) {
         return Err(FutureMetaError::UnsupportedSchemaVersion {
             found: schema_version,
@@ -256,7 +263,7 @@ fn decode_uncompressed_v5(raw: &[u8]) -> Result<FeeArchive> {
     }
     let rest = &raw[offset1..];
     let (tail, offset2): (WireHeaderTail, usize) = bincode::serde::decode_from_slice(rest, cfg)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     if tail.magic != WIRE_MAGIC {
         return Err(FutureMetaError::corrupt("invalid wire v5 magic header"));
     }
@@ -274,7 +281,7 @@ fn decode_uncompressed_v5(raw: &[u8]) -> Result<FeeArchive> {
     }
     let body_slice = &rest[offset2..];
     let (body, consumed): (WireBodyV5, usize) = bincode::serde::decode_from_slice(body_slice, cfg)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     if consumed != body_slice.len() {
         return Err(FutureMetaError::corrupt("wire v5 contains trailing bytes"));
     }
@@ -433,11 +440,11 @@ fn pack_fee_histories(
 fn unpack_body(body: WireBodyV5) -> Result<FeeArchive> {
     let generated_at = Timestamp::from_unix_nanos(body.generated_at_nanos);
     let history_start = TradingDate::from_epoch_days(body.history_start_days)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     let last_fee_change_date = TradingDate::from_epoch_days(body.last_fee_change_days)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
     let history_start_instant = Timestamp::from_unix_secs(body.history_start_instant_secs)
-        .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+        .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
 
     let mut contracts = Vec::with_capacity(body.contracts.len());
     for wc in body.contracts {
@@ -447,18 +454,18 @@ fn unpack_body(body: WireBodyV5) -> Result<FeeArchive> {
             .listing_date
             .map(TradingDate::from_epoch_days)
             .transpose()
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         let expiry_date = wc
             .expiry_date
             .map(TradingDate::from_epoch_days)
             .transpose()
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
-        contracts.push(Contract::new(
-            ContractId::new(wc.id),
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
+        contracts.push(Contract {
+            id: ContractId::new(wc.id),
             symbol,
             listing_date,
             expiry_date,
-        ));
+        });
     }
 
     let mut specs = Vec::with_capacity(body.specs.len());
@@ -466,28 +473,28 @@ fn unpack_body(body: WireBodyV5) -> Result<FeeArchive> {
         let contract = lookup(&contracts, ws.contract_idx, "spec contract")?;
         let &(lot_size, tick_size) = lookup(&body.specs_dict, ws.spec_id, "specs_dict")?;
         let trading_date = TradingDate::from_epoch_days(ws.trading_date)
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         let trading_date_to = ws
             .trading_date_to
             .map(TradingDate::from_epoch_days)
             .transpose()
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         let effective_from = Timestamp::from_unix_secs(ws.effective_from_sec)
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
         let effective_to = ws
             .effective_to_sec
             .map(Timestamp::from_unix_secs)
             .transpose()
-            .map_err(|e| FutureMetaError::corrupt(e.to_string()))?;
-        specs.push(ContractSpec::new(
-            contract.id,
+            .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?;
+        specs.push(ContractSpec {
+            contract_id: contract.id,
             lot_size,
             tick_size,
             trading_date,
             trading_date_to,
             effective_from,
             effective_to,
-        ));
+        });
     }
 
     let fees = unpack_fee_histories(
@@ -497,7 +504,7 @@ fn unpack_body(body: WireBodyV5) -> Result<FeeArchive> {
         body.fee_histories,
     )?;
 
-    Ok(FeeArchive::new(
+    Ok(FeeArchive {
         generated_at,
         history_start,
         last_fee_change_date,
@@ -505,7 +512,7 @@ fn unpack_body(body: WireBodyV5) -> Result<FeeArchive> {
         contracts,
         specs,
         fees,
-    ))
+    })
 }
 
 fn unpack_fee_histories(
@@ -560,14 +567,14 @@ fn unpack_fee_histories(
                 raw_day
                     .map(TradingDate::from_epoch_days)
                     .transpose()
-                    .map_err(|e| FutureMetaError::corrupt(e.to_string()))?
+                    .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?
             } else if i + 1 < days.len() {
                 Some(days[i + 1])
             } else {
                 h.day_end
                     .map(TradingDate::from_epoch_days)
                     .transpose()
-                    .map_err(|e| FutureMetaError::corrupt(e.to_string()))?
+                    .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?
             };
 
             let eff_to = if sec_ov.peek().is_some_and(|&&(at, _)| at as usize == i) {
@@ -578,34 +585,34 @@ fn unpack_fee_histories(
                 raw_sec
                     .map(Timestamp::from_unix_secs)
                     .transpose()
-                    .map_err(|e| FutureMetaError::corrupt(e.to_string()))?
+                    .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?
             } else if i + 1 < instants.len() {
                 Some(instants[i + 1])
             } else {
                 h.sec_end
                     .map(Timestamp::from_unix_secs)
                     .transpose()
-                    .map_err(|e| FutureMetaError::corrupt(e.to_string()))?
+                    .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?
             };
 
             let (open_fee, close_yesterday_fee, close_today_fee, intraday_open_fee) =
                 lookup(&decoded_fees_dict, ch.fee_id, "fees_dict")?;
             let &(buy_margin_rate, sell_margin_rate) =
                 lookup(margins_dict, ch.margin_id, "margins_dict")?;
-            fees.push(ContractFee::new(
-                contract.id,
+            fees.push(ContractFee {
+                contract_id: contract.id,
                 buy_margin_rate,
                 sell_margin_rate,
-                open_fee.clone(),
-                close_yesterday_fee.clone(),
-                close_today_fee.clone(),
-                intraday_open_fee.clone(),
-                TradingStatus::from(ch.trading_status),
-                days[i],
-                td_to,
-                instants[i],
-                eff_to,
-            ));
+                open_fee: open_fee.clone(),
+                close_yesterday_fee: close_yesterday_fee.clone(),
+                close_today_fee: close_today_fee.clone(),
+                intraday_open_fee: intraday_open_fee.clone(),
+                trading_status: TradingStatus::from(ch.trading_status),
+                trading_date: days[i],
+                trading_date_to: td_to,
+                effective_from: instants[i],
+                effective_to: eff_to,
+            });
         }
     }
     Ok(fees)
@@ -641,11 +648,11 @@ fn decode_change_starts(
         }
         days.push(
             TradingDate::from_epoch_days(cur_day)
-                .map_err(|e| FutureMetaError::corrupt(e.to_string()))?,
+                .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?,
         );
         instants.push(
             Timestamp::from_unix_secs(cur_sec)
-                .map_err(|e| FutureMetaError::corrupt(e.to_string()))?,
+                .map_err(|e| FutureMetaError::CorruptArchive(e.into()))?,
         );
     }
     Ok(())
@@ -677,57 +684,57 @@ mod tests {
     }
 
     fn sample_archive() -> FeeArchive {
-        let mut archive = FeeArchive::new(
-            ts("2026-12-10T18:50:43.459459+08:00"),
-            td("2026-01-05"),
-            td("2026-01-06"),
-            ts("2026-01-05T00:00:00+08:00"),
-            vec![Contract::new(
-                ContractId::new(1),
-                ContractSymbol::parse("DCE.l2611F").unwrap(),
-                Some(td("2025-12-01")),
-                Some(td("2026-11-16")),
-            )],
-            vec![ContractSpec::new(
-                ContractId::new(1),
-                5.0,
-                5.0,
-                td("2025-12-01"),
-                Some(td("2026-11-17")),
-                ts("2025-11-28T21:00:00+08:00"),
-                Some(ts("2026-11-16T21:00:00+08:00")),
-            )],
-            vec![
-                ContractFee::new(
-                    ContractId::new(1),
-                    Some(8.0),
-                    Some(8.0),
-                    FeeSpec::cny_per_lot(2.0).unwrap(),
-                    FeeSpec::zero(),
-                    FeeSpec::zero(),
-                    None,
-                    TradingStatus::Trading,
-                    td("2026-01-05"),
-                    Some(td("2026-01-06")),
-                    ts("2026-01-05T00:00:00+08:00"),
-                    Some(ts("2026-01-05T21:00:00+08:00")),
-                ),
-                ContractFee::new(
-                    ContractId::new(1),
-                    Some(9.0),
-                    Some(9.0),
-                    FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
-                    FeeSpec::unknown(Some("official text".to_owned())),
-                    FeeSpec::zero(),
-                    Some(FeeSpec::zero()),
-                    TradingStatus::NotTrading,
-                    td("2026-01-06"),
-                    Some(td("2026-11-17")),
-                    ts("2026-01-05T21:00:00+08:00"),
-                    Some(ts("2026-11-16T21:00:00+08:00")),
-                ),
+        let mut archive = FeeArchive {
+            generated_at: ts("2026-12-10T18:50:43.459459+08:00"),
+            history_start: td("2026-01-05"),
+            last_fee_change_date: td("2026-01-06"),
+            history_start_instant: ts("2026-01-05T00:00:00+08:00"),
+            contracts: vec![Contract {
+                id: ContractId::new(1),
+                symbol: ContractSymbol::parse("DCE.l2611F").unwrap(),
+                listing_date: Some(td("2025-12-01")),
+                expiry_date: Some(td("2026-11-16")),
+            }],
+            specs: vec![ContractSpec {
+                contract_id: ContractId::new(1),
+                lot_size: 5.0,
+                tick_size: 5.0,
+                trading_date: td("2025-12-01"),
+                trading_date_to: Some(td("2026-11-17")),
+                effective_from: ts("2025-11-28T21:00:00+08:00"),
+                effective_to: Some(ts("2026-11-16T21:00:00+08:00")),
+            }],
+            fees: vec![
+                ContractFee {
+                    contract_id: ContractId::new(1),
+                    buy_margin_rate: Some(8.0),
+                    sell_margin_rate: Some(8.0),
+                    open_fee: FeeSpec::cny_per_lot(2.0).unwrap(),
+                    close_yesterday_fee: FeeSpec::zero(),
+                    close_today_fee: FeeSpec::zero(),
+                    intraday_open_fee: None,
+                    trading_status: TradingStatus::Trading,
+                    trading_date: td("2026-01-05"),
+                    trading_date_to: Some(td("2026-01-06")),
+                    effective_from: ts("2026-01-05T00:00:00+08:00"),
+                    effective_to: Some(ts("2026-01-05T21:00:00+08:00")),
+                },
+                ContractFee {
+                    contract_id: ContractId::new(1),
+                    buy_margin_rate: Some(9.0),
+                    sell_margin_rate: Some(9.0),
+                    open_fee: FeeSpec::turnover_rate_per_ten_thousand(0.5).unwrap(),
+                    close_yesterday_fee: FeeSpec::unknown(Some("official text".to_owned())),
+                    close_today_fee: FeeSpec::zero(),
+                    intraday_open_fee: Some(FeeSpec::zero()),
+                    trading_status: TradingStatus::NotTrading,
+                    trading_date: td("2026-01-06"),
+                    trading_date_to: Some(td("2026-11-17")),
+                    effective_from: ts("2026-01-05T21:00:00+08:00"),
+                    effective_to: Some(ts("2026-11-16T21:00:00+08:00")),
+                },
             ],
-        );
+        };
         archive.canonicalize();
         archive
     }

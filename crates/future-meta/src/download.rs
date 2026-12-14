@@ -1,6 +1,8 @@
 //! Synchronous archive download, manifest verification, thread-safe refresh client, and
-//! content-addressed multi-process cache (§5).
+//! content-addressed multi-process cache.
 
+use std::error::Error;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -31,7 +33,40 @@ static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 type Result<T> = std::result::Result<T, FutureMetaError>;
 
-/// Download and content-addressed disk cache configuration (§5).
+/// Transport error carrying operation context while preserving the typed source chain.
+#[derive(Debug)]
+struct ContextError {
+    context: String,
+    source: Box<dyn Error + Send + Sync>,
+}
+
+impl fmt::Display for ContextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.context, self.source)
+    }
+}
+
+impl Error for ContextError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+fn download_with_context(
+    err: impl Error + Send + Sync + 'static,
+    context: impl Into<String>,
+) -> FutureMetaError {
+    FutureMetaError::Download(Box::new(ContextError {
+        context: context.into(),
+        source: Box::new(err),
+    }))
+}
+
+/// Download and content-addressed disk cache configuration.
+///
+/// The default reads `FUTURE_META_CACHE_DIR` on each construction. A non-empty value
+/// is used as the cache path; an unset or empty value uses `std::env::temp_dir()`
+/// joined with `future-meta-cache`. [`Self::with_cache_dir`] overrides either default.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DownloadConfig {
@@ -41,6 +76,7 @@ pub struct DownloadConfig {
 }
 
 impl Default for DownloadConfig {
+    /// Read `FUTURE_META_CACHE_DIR`, falling back to the system temporary cache directory.
     fn default() -> Self {
         let cache_dir = std::env::var_os("FUTURE_META_CACHE_DIR")
             .filter(|val| !val.is_empty())
@@ -98,7 +134,7 @@ impl DownloadConfig {
 }
 
 /// Synchronously fetch/verify the manifest and archive (reusing disk cache when valid) and return
-/// a ready-to-query [`FutureMeta`] snapshot (§5).
+/// a ready-to-query [`FutureMeta`] snapshot.
 ///
 /// # Errors
 ///
@@ -117,7 +153,7 @@ struct RefreshState {
 }
 
 /// Thread-safe synchronous client holding the active immutable [`FutureMeta`] snapshot and
-/// supporting conditional `ETag` / SHA-256 refreshes without blocking concurrent readers (§5).
+/// supporting conditional `ETag` / SHA-256 refreshes without blocking concurrent readers.
 ///
 /// Wrap in `Arc<Client>` when sharing across threads (`Client` is `Send + Sync` and deliberately
 /// does not implement `Clone`).
@@ -138,6 +174,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// Configuration used to load and refresh this client.
+    #[must_use]
+    pub const fn config(&self) -> &DownloadConfig {
+        &self.config
+    }
+
     /// Synchronously load the initial verified [`FutureMeta`] snapshot using remote manifest and
     /// content-addressed disk cache.
     ///
@@ -304,7 +346,7 @@ fn fetch_manifest(
     }
     let mut res = req
         .call()
-        .map_err(|err| FutureMetaError::download(format!("manifest request failed: {err}")))?;
+        .map_err(|err| download_with_context(err, "manifest request failed"))?;
     let status = res.status().as_u16();
     let etag = extract_etag(&res);
 
@@ -324,7 +366,7 @@ fn fetch_manifest(
     }
 
     let body = read_body_capped(&mut res, MAX_MANIFEST_BYTES)
-        .map_err(|err| FutureMetaError::download(format!("manifest body error: {err}")))?;
+        .map_err(|err| download_with_context(err, "manifest body error"))?;
     let manifest = parse_and_validate_manifest(&body)?;
     Ok(ManifestFetch::Updated { manifest, etag })
 }
@@ -341,7 +383,7 @@ fn drain_empty_body(res: &mut ureq::http::Response<ureq::Body>) -> Result<()> {
     let mut reader = res.body_mut().as_reader().take(65);
     let n = reader
         .read(&mut buf)
-        .map_err(|err| FutureMetaError::download(format!("failed draining 304 body: {err}")))?;
+        .map_err(|err| download_with_context(err, "failed draining 304 body"))?;
     if n > 0 {
         return Err(FutureMetaError::download(
             "unexpected non-empty body on 304 Not Modified",
@@ -353,26 +395,27 @@ fn drain_empty_body(res: &mut ureq::http::Response<ureq::Body>) -> Result<()> {
 fn read_body_capped(
     res: &mut ureq::http::Response<ureq::Body>,
     max_bytes: usize,
-) -> std::result::Result<Vec<u8>, String> {
+) -> io::Result<Vec<u8>> {
     let limit = max_bytes
         .checked_add(1)
-        .ok_or_else(|| "body limit overflow".to_owned())?;
-    let limit_u64 = u64::try_from(limit).map_err(|err| err.to_string())?;
+        .ok_or_else(|| io::Error::other("body limit overflow"))?;
+    let limit_u64 = u64::try_from(limit).map_err(io::Error::other)?;
     let mut bytes = Vec::new();
     res.body_mut()
         .as_reader()
         .take(limit_u64)
-        .read_to_end(&mut bytes)
-        .map_err(|err| err.to_string())?;
+        .read_to_end(&mut bytes)?;
     if bytes.len() > max_bytes {
-        return Err(format!("response exceeded {max_bytes} byte limit"));
+        return Err(io::Error::other(format!(
+            "response exceeded {max_bytes} byte limit"
+        )));
     }
     Ok(bytes)
 }
 
 fn parse_and_validate_manifest(bytes: &[u8]) -> Result<ValidManifest> {
     let val: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|err| FutureMetaError::invalid_manifest(format!("invalid JSON: {err}")))?;
+        .map_err(|err| FutureMetaError::InvalidManifest(err.into()))?;
     let obj = val
         .as_object()
         .ok_or_else(|| FutureMetaError::invalid_manifest("manifest root must be a JSON object"))?;
@@ -391,15 +434,14 @@ fn parse_and_validate_manifest(bytes: &[u8]) -> Result<ValidManifest> {
         });
     }
 
-    let raw: RawManifest = serde_json::from_value(val)
-        .map_err(|err| FutureMetaError::invalid_manifest(format!("invalid v5 fields: {err}")))?;
+    let raw: RawManifest =
+        serde_json::from_value(val).map_err(|err| FutureMetaError::InvalidManifest(err.into()))?;
 
     if raw.data_version.trim().is_empty() {
         return Err(FutureMetaError::invalid_manifest("empty `data_version`"));
     }
-    let generated_at = Timestamp::parse(&raw.generated_at).map_err(|err| {
-        FutureMetaError::invalid_manifest(format!("invalid `generated_at`: {err}"))
-    })?;
+    let generated_at = Timestamp::parse(&raw.generated_at)
+        .map_err(|err| FutureMetaError::InvalidManifest(err.into()))?;
     let history_start = parse_manifest_trading_date("history_start", &raw.history_start)?;
     let history_end = parse_manifest_trading_date("history_end", &raw.history_end)?;
 
@@ -441,8 +483,7 @@ fn parse_manifest_trading_date(field: &str, raw: &str) -> Result<TradingDate> {
             "`{field}` must use YYYY-MM-DDT00:00:00+08:00 format, got {raw:?}"
         ))
     })?;
-    TradingDate::parse(date_part)
-        .map_err(|err| FutureMetaError::invalid_manifest(format!("invalid `{field}`: {err}")))
+    TradingDate::parse(date_part).map_err(|err| FutureMetaError::InvalidManifest(err.into()))
 }
 
 fn validate_safe_artifact_name(artifact: &str) -> Result<()> {
@@ -471,8 +512,8 @@ fn validate_mirror_url(url: &str) -> Result<()> {
         )));
     }
     let parsed: Uri = url
-        .parse()
-        .map_err(|err| FutureMetaError::invalid_manifest(format!("invalid mirror URL: {err}")))?;
+        .parse::<Uri>()
+        .map_err(|err| FutureMetaError::InvalidManifest(err.into()))?;
     let scheme_ok = matches!(parsed.scheme_str(), Some("http" | "https"));
     let host_ok = parsed.authority().is_some_and(|a| !a.host().is_empty());
     if !scheme_ok || !host_ok {
@@ -559,7 +600,7 @@ fn download_verified_mirror_bytes(
     let mut res = agent
         .get(mirror_url)
         .call()
-        .map_err(|err| FutureMetaError::download(format!("mirror `{mirror_url}` failed: {err}")))?;
+        .map_err(|err| download_with_context(err, format!("mirror `{mirror_url}` failed")))?;
     let status = res.status().as_u16();
     if status != 200 {
         return Err(FutureMetaError::download(format!(
@@ -570,15 +611,15 @@ fn download_verified_mirror_bytes(
         .size
         .checked_add(1)
         .ok_or_else(|| FutureMetaError::invalid_manifest("manifest size + 1 overflow"))?;
-    let limit_u64 = u64::try_from(limit)
-        .map_err(|err| FutureMetaError::invalid_manifest(format!("size limit overflow: {err}")))?;
+    let limit_u64 =
+        u64::try_from(limit).map_err(|err| FutureMetaError::InvalidManifest(err.into()))?;
     let mut bytes = Vec::with_capacity(manifest.size);
     res.body_mut()
         .as_reader()
         .take(limit_u64)
         .read_to_end(&mut bytes)
         .map_err(|err| {
-            FutureMetaError::download(format!("mirror `{mirror_url}` body read failed: {err}"))
+            download_with_context(err, format!("mirror `{mirror_url}` body read failed"))
         })?;
     if bytes.len() != manifest.size {
         return Err(FutureMetaError::ChecksumMismatch {

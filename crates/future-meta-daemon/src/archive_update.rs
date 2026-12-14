@@ -307,7 +307,9 @@ fn validate_supplement(archive: &FeeArchive, through: TradingDate) -> Result<()>
             listing <= through && listing <= expiry,
             "supplemental lifecycle outside checkpoint"
         );
-        let cap_td = expiry.next_day()?;
+        let cap_td = expiry
+            .next_day()
+            .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
         let cap_inst = exchange_hms_timestamp(expiry, 21, 0, 0)?;
 
         let specs = specs_by_id
@@ -354,7 +356,7 @@ fn validate_supplement(archive: &FeeArchive, through: TradingDate) -> Result<()>
             };
             validate(
                 &row,
-                &contract.symbol.exchange().to_string(),
+                contract.symbol.exchange().as_ref(),
                 &fee.trading_date.to_string(),
             )?;
             fee_count += 1;
@@ -607,9 +609,17 @@ fn apply_expiry_revision(
         );
     }
     let old_cap = old_expiry_opt
-        .map(|e| Ok::<_, anyhow::Error>((e.next_day()?, exchange_hms_timestamp(e, 21, 0, 0)?)))
+        .map(|e| {
+            Ok::<_, anyhow::Error>((
+                e.next_day()
+                    .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?,
+                exchange_hms_timestamp(e, 21, 0, 0)?,
+            ))
+        })
         .transpose()?;
-    let new_cap_td = new_expiry.next_day()?;
+    let new_cap_td = new_expiry
+        .next_day()
+        .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
     let new_cap_inst = exchange_hms_timestamp(new_expiry, 21, 0, 0)?;
 
     // Check disjointness with any sibling generation if extending later
@@ -842,7 +852,9 @@ fn apply_snapshot(
     let mut changed = false;
     for (parameter, sym, listing, expiry) in parsed_rows {
         let row = &parameter.row;
-        let cap_td = expiry.next_day()?;
+        let cap_td = expiry
+            .next_day()
+            .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
         let cap_inst = exchange_hms_timestamp(expiry, 21, 0, 0)?;
 
         let index = if let Some(index) = find_contract_by_identity(archive, &sym, listing) {
@@ -857,12 +869,12 @@ fn apply_snapshot(
                 .unwrap_or(0)
                 .checked_add(1)
                 .context("contract id overflow")?;
-            archive.contracts.push(Contract::new(
-                ContractId::new(next_raw),
-                sym.clone(),
-                Some(listing),
-                Some(expiry),
-            ));
+            archive.contracts.push(
+                Contract::builder(ContractId::new(next_raw), sym.clone())
+                    .listing_date(listing)
+                    .expiry_date(expiry)
+                    .build(),
+            );
             changed = true;
             archive.contracts.len() - 1
         };
@@ -913,15 +925,14 @@ fn apply_snapshot(
                 );
                 (Some(cap_td), Some(cap_inst))
             };
-            archive.specs.push(ContractSpec::new(
-                id,
-                row.lot_size,
-                row.tick_size,
-                spec_td,
-                td_to,
-                spec_eff_from,
-                eff_to,
-            ));
+            archive.specs.push(
+                ContractSpec::builder(id, spec_td, spec_eff_from)
+                    .lot_size(row.lot_size)
+                    .tick_size(row.tick_size)
+                    .maybe_trading_date_to(td_to)
+                    .maybe_effective_to(eff_to)
+                    .build(),
+            );
             changed = true;
         }
 
@@ -948,23 +959,24 @@ fn apply_snapshot(
                 );
                 (Some(cap_td), Some(cap_inst))
             };
-            archive.fees.push(ContractFee::new(
-                id,
-                canonicalize_margin(row.buy_margin_rate),
-                canonicalize_margin(row.sell_margin_rate),
-                canonicalize_fee_spec(&row.open_fee)?,
-                canonicalize_fee_spec(&row.close_yesterday_fee)?,
-                canonicalize_fee_spec(&row.close_today_fee)?,
-                row.intraday_open_fee
-                    .as_ref()
-                    .map(canonicalize_fee_spec)
-                    .transpose()?,
-                row.trading_status,
-                obs_td,
-                fee_td_to,
-                fee_eff_from,
-                fee_eff_to,
-            ));
+            archive.fees.push(
+                ContractFee::builder(id, obs_td, fee_eff_from)
+                    .maybe_buy_margin_rate(canonicalize_margin(row.buy_margin_rate))
+                    .maybe_sell_margin_rate(canonicalize_margin(row.sell_margin_rate))
+                    .open_fee(canonicalize_fee_spec(&row.open_fee)?)
+                    .close_yesterday_fee(canonicalize_fee_spec(&row.close_yesterday_fee)?)
+                    .close_today_fee(canonicalize_fee_spec(&row.close_today_fee)?)
+                    .maybe_intraday_open_fee(
+                        row.intraday_open_fee
+                            .as_ref()
+                            .map(canonicalize_fee_spec)
+                            .transpose()?,
+                    )
+                    .trading_status(row.trading_status)
+                    .maybe_trading_date_to(fee_td_to)
+                    .maybe_effective_to(fee_eff_to)
+                    .build(),
+            );
             changed = true;
         }
     }
