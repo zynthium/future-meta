@@ -496,6 +496,7 @@ fn validate_canonical_url(value: &str, allowed_domain: &str) -> Result<()> {
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
+        || url.port().is_some()
     {
         bail!(
             "evidence URL must be an absolute HTTPS URL without credentials, except for CFFEX/DCE/GFEX HTTP originals"
@@ -549,4 +550,27 @@ fn exchange_offset() -> UtcOffset {
 fn parse_timestamp(field: &str, value: &str) -> Result<OffsetDateTime> {
     OffsetDateTime::parse(value, &Rfc3339)
         .map_err(|err| anyhow!("invalid {field} timestamp {value}: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_official_canonical_url;
+
+    #[test]
+    fn canonical_url_rejects_explicit_non_default_port() {
+        assert!(
+            validate_official_canonical_url("SHFE", "https://www.shfe.com.cn:8443/doc").is_err()
+        );
+        assert!(validate_official_canonical_url("DCE", "https://www.dce.com.cn:8443/doc").is_err());
+        assert!(
+            validate_official_canonical_url("GFEX", "http://www.gfex.com.cn:8080/doc").is_err()
+        );
+    }
+
+    #[test]
+    fn canonical_url_accepts_default_port() {
+        assert!(validate_official_canonical_url("SHFE", "https://www.shfe.com.cn/doc").is_ok());
+        assert!(validate_official_canonical_url("SHFE", "https://www.shfe.com.cn:443/doc").is_ok());
+        assert!(validate_official_canonical_url("CFFEX", "http://www.cffex.com.cn:80/doc").is_ok());
+    }
 }

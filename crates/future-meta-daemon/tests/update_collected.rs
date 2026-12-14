@@ -546,6 +546,19 @@ fn metadata_accepts_all_collector_official_domains_without_weakening_fee_sources
     conn.execute("update fee_version_evidence set canonical_url='https://www.shfe.cn/doc' where contract_id=6",[]).unwrap();
     drop(conn);
     assert!(update_collected(&seed, &delta, &out).is_err());
+    let t = tempfile::tempdir().unwrap();
+    let seed = t.path().join("seed");
+    let delta = t.path().join("delta");
+    let out = t.path().join("out");
+    fixture(&seed, &["2026-10-26"], false, false);
+    fixture(&delta, &["2026-10-27"], false, false);
+    let conn = db::connect(&delta).unwrap();
+    conn.execute("update fee_version_evidence set canonical_url='https://www.shfe.com.cn:8443/doc' where contract_id=6",[]).unwrap();
+    drop(conn);
+    assert!(
+        update_collected(&seed, &delta, &out).is_err(),
+        "fee evidence URL with a non-default port must be rejected"
+    );
 }
 
 fn remove_observation(path: &Path, contract: i64, day: &str) {

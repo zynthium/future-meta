@@ -76,9 +76,16 @@ retained as `FeeSpec::Zero`. Only `ok` manifest rows are evidence. An
 `official_empty` or `pending` row remains a coverage gap and cannot support a
 completeness claim.
 
+> **Historical record — commands removed.** The `import-*`, `repair-review-history`
+> and `stage-official` commands in the following sections were retired in the
+> Phase 8 cleanup and no longer exist in `future-meta-daemon`; the command blocks
+> are preserved only to record how this evidence was materialized and must not be
+> run. Current local tools require `--features sqlite-tools` (see
+> [官方数据重建说明](official-rebuild.md)).
+
 ## Materialize paired history
 
-Use `import-official-history` only against a review copy. It reads one or more
+Historically, `import-official-history` was used only against a review copy. It reads one or more
 reviewed JSON inputs, a staged evidence database, or both. An optional exchange
 filter limits a run to one exchange.
 
