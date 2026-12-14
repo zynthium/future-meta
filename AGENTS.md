@@ -51,7 +51,6 @@
 - `scripts/incremental_inputs.py`：日期、规格、生命周期及官方采集适配。
 - `scripts/new_product_discovery.py`、`new_product_rules.py`、`new_product_admission.py`：未知品种按需官方目录发现、证据解析、私有候选规则与跨轮复用。
 - `scripts/official_documents.py`：HTML、DOCX、PDF、DOC 官方原件解析；原始字节 SHA 不因转换改变。
-- `scripts/spec_discovery.py`：历史行情门户候选工具，不参与生产日更新品种接入。
 - `scripts/audit_official_rules.py`：独立手动规则审阅，调用 `catalog_guard.py` 检查现行入口；不由日更触发，不发布，不推进日更检查点。不能用旧附件仍可访问证明没有新规则。
 - `scripts/official_access.py`：HTTP 重定向及浏览器逐请求截止控制。
 - `scripts/data_branch.py`：同一 commit 读取索引/状态，Git API 非强制提交。

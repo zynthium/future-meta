@@ -69,10 +69,10 @@ let meta = future_meta::load(config)?;
 python3 scripts/audit_official_rules.py
 # 可复用上一份成功报告的条件请求校验及目录选择绑定：
 python3 scripts/audit_official_rules.py \
-  --previous data/rule-audits/2026-11-02-evening/rule-audit.json
+  --previous data/rule-audits/2026-11-02T184500/rule-audit.json
 ```
 
-报告固定写入 `data/rule-audits/<日期>-<时段>/rule-audit.json`；旧附件 SHA 不变不能证明没有新规则，须同时核对现行目录及 `approved_selection`。
+报告固定写入 `data/rule-audits/<时间戳>/rule-audit.json`；并发运行由原子 `.running` 锁保护，顺序重跑保留先前报告并创建新的时间戳目录；旧附件 SHA 不变不能证明没有新规则，须同时核对现行目录及 `approved_selection`。
 
 ## 验证与故障诊断
 
@@ -99,4 +99,4 @@ curl --fail --location https://raw.githubusercontent.com/zynthium/future-meta/da
 curl --fail --location https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json
 ```
 
-本地维护工具（`migrate_archive_state.py` 以及需显式启用 `--features sqlite-tools` 的本地 SQLite 命令 `rebuild-collected`、`update-collected`、`verify-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）仅供本地离线诊断与重建使用，不得重新接入线上日更 fallback；生产日更仅编译默认纯 archive 核心。
+本地维护工具（需显式启用 `--features sqlite-tools` 的本地 SQLite 命令 `rebuild-collected`、`update-collected`、`verify-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）仅供本地离线诊断与重建使用，不得重新接入线上日更 fallback；生产日更仅编译默认纯 archive 核心。

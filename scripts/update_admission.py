@@ -107,18 +107,6 @@ def assess(repository, now=None, health_only=False, force_retry=False):
         "checked_through": checked,
         "data_commit": commit,
     }
-    if not gate["should_update"]:
-        expected = schedule.latest_completed_slot(now)
-        result.update(expected)
-        if checked < expected["target_through"]:
-            return {
-                **result,
-                "ok": False,
-                "reason": "missed_update",
-                "last_attempt": state.get("last_attempt"),
-            }
-        return {**result, "reason": "checkpoint_verified"}
-
     target = gate.get("target_through") or schedule.collection_target(now)
     result["target_through"] = target
     if checked >= target:

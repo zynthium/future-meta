@@ -103,19 +103,19 @@ xvfb-run -a python3 scripts/update_official.py \
   --repo zynthium/future-meta --work-dir /tmp/official-daily
 ```
 
-该命令会真实写数据分支和发布数据，必须已有更新/发布授权；工作目录必须不存在。普通运行始终执行离线日历和实际时段门禁，不提供绕过窗口的在线参数。Linux 需要 `requests`、Playwright Chrome 和 `xvfb-run`。
+该命令会真实写数据分支和发布数据，必须已有更新/发布授权；工作目录必须不存在。普通运行按北京时间 `18:30` 切日线执行有界补采准入（`18:30` 前目标截断到前一个已完成交易日，`18:30` 起推进到当日若为交易日），先校验离线日历覆盖；`checked_through` 已追平目标时以 `already_checked` 零官网请求短路。同一未完成目标失败后进入冷却并受自动重试上限约束，仅供排障针对冷却拦截的 `--force-retry` 参数可绕过冷却与自动重试上限（不绕过已追平短路）。是否开始采集不设固定窄时段门禁。Linux 需要 `requests`、Playwright Chrome 和 `xvfb-run`。
 
 `data_branch.py` 原子校验并提交 Schema 5 `manifest` 与 `schema = 2` 状态（校验 `exceptions` 键为 `EXCHANGE.local@YYYY-MM-DD` 格式，拒绝仍带 `fee_effective_from` 的索引），记录尝试、成功和六所检查点。`publish_data.py` 上传并核验不可变附件、公开读回及安全清理。无变化保持原 archive 和 manifest。
 
 生产 workflow 使用 `runner_update.py` 的 prepare/primary/backup/finalize 阶段，`collection_transport.py` 在 GitHub Ubuntu/macOS 间共享请求预算。失败后只接续未取回文件，最终统一发布。临时原件和账本只供本轮交接，结束即删，不作下轮维护包。`runner_smoke.py` 以模拟传输验证交接，不访问交易所、不写生产状态；详见[部署说明](../docs/deployment.md#验证与故障诊断)。生产传输还需 `curl_cffi`；普通本地历史 CLI 的重试入口保持原行为。
 
-`update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥；普通模式先按实际时间准入，再核对 GitHub 检查点、同一时段尝试和匹配执行代码的完整 CI；重复候选不安装 Chrome、不编译 Rust。`--health-only` 永不采集，按已结束时段报告漏更；`--verify-through YYYY-MM-DD` 核对一次运行明确要求的目标。
+`update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥；普通模式按北京时间 `18:30` 切日线计算 `target_through` 并校验准入日历覆盖当前年份，`checked_through >= target_through` 时以 `already_checked` 零官网请求短路（不安装 Chrome、不编译 Rust、不核对完整 CI），未追平时再核对同目标的失败冷却与自动重试上限（`cooldown_active` / `retry_budget_exhausted`）及匹配执行代码的完整 CI。`--health-only` 永不采集，按北京时间 `20:10` 截止判断最近应结交易日是否漏更；`--verify-through YYYY-MM-DD` 只核对一次运行明确要求的目标日期。
 
-`sync_update_calendar.py` 负责每年更新 `config/update-calendar.json`：`--check-needed` 可在不联网、零第三方依赖下判断下一年份是否缺失；同步阶段遵循同一官方访问窗口门禁，双源交叉校验中金所全年 12 份月度 `index_6782.xml` 与上期所官网同年休市公告，完全一致后才原子更新配置及来源摘要，绝不使用国务院放假通知或生命周期假设替代交易所公告（未发布在 12 月 26 日前正常退出，12 月 26 日起未发布返回非零告警）。
+`sync_update_calendar.py` 负责每年更新 `config/update-calendar.json`：`--check-needed` 可在不联网、零第三方依赖下判断下一年份是否缺失；同步阶段遵循每轮 30 分钟 `FUTURE_META_ACCESS_DEADLINE` 硬截止约束，双源交叉校验中金所全年 12 份月度 `index_6782.xml` 与上期所官网同年休市公告，完全一致后才原子更新配置及来源摘要，绝不使用国务院放假通知或生命周期假设替代交易所公告（未发布在 12 月 26 日前正常退出，12 月 26 日起未发布返回非零告警）。
 
-`audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<日期>-<时段>/` 写出单独带时间的 `rule-audit.json`，不发布、不推进日更检查点。同一时段原子占用一次，运行中或失败后重复触发均跳过。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍受官方日历和访问窗口限制。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
+`audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<时间戳>/rule-audit.json` 写出报告，不发布、不推进日更检查点。并发运行由原子 `.running` 锁保护，活动运行占用时以 `audit_already_running` 跳过；顺序重跑保留先前报告并创建新的时间戳目录。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍校验已批准准入日历覆盖当前年份并受每轮 30 分钟 `FUTURE_META_ACCESS_DEADLINE` 硬截止约束。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
 
-`migrate_archive_state.py` 是一次性本地状态工具：读取有完整 SHA 清单的封存，从已批准业务 archive、审计状态和官方清单提取小状态（`schema = 2`、`symbol@listing_date` 例外键）与规则。它不联网、不发布。原始证据仅在本地保存；CI 临时原件不长期上传。
+原始证据仅在本地保存；CI 临时原件不长期上传。
 
 ## 日更新品种自动接入
 

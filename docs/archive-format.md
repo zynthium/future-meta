@@ -63,11 +63,11 @@ Schema 5 的私有传输规范实现在 `crates/future-meta/src/wire.rs`（`FeeA
 维护库迁移与 Schema 5 导出命令如下（使用隔离副本或测试输出目录）：
 
 ```bash
-cargo run --release -p future-meta-daemon -- export \
+cargo run --release -p future-meta-daemon --features sqlite-tools -- export \
   --db data/rebuilt.sqlite --out data/exported-v5
 
 cargo run --release -p future-meta-daemon -- inspect-archive \
   --archive data/exported-v5/latest.fmeta.zst --out data/exported-v5/inspect.json
 ```
 
-历史一次性 Schema 4 → 5 迁移命令 `migrate-schema5` 与等价门禁 `verify-schema5-equivalence` 仅保留在 `future-meta-daemon` 内部临时桥模块，待真实线上切流与日更验收（[设计文档 §10.6](design/future-meta-1.0-api.md#106-阶段-8真实日更与清理)）完成后移除。
+历史一次性 Schema 4 → 5 迁移命令 `migrate-schema5` 与等价门禁 `verify-schema5-equivalence` 已完成生产切流与首次日更验收，并已按[设计文档 §10.6](design/future-meta-1.0-api.md#106-阶段-8真实日更与清理)移除。

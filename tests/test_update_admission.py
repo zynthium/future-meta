@@ -184,14 +184,28 @@ class AdmissionTests(unittest.TestCase):
         self.ci.assert_not_called()
 
     def test_explicit_postcheck_catches_setup_crossing_window(self):
-        args = type("Args", (), {"republish_current": False})()
-        with patch.object(
-            update_official,
-            "scheduled_decision",
-            return_value={"should_update": False, "reason": "outside_access_window"},
-        ):
+        self.state["last_attempt"] = {
+            "slot": "2026-11-03:a1",
+            "target_through": "2026-11-03",
+            "attempt_number": 1,
+            "started_at": "2026-11-03T18:50:00+08:00",
+            "finished_at": "2026-11-03T18:52:00+08:00",
+            "status": "failed",
+        }
+        args = type(
+            "Args", (), {"republish_current": False, "repo": "repo", "force_retry": False}
+        )()
+        gate = {
+            "should_update": True,
+            "slot": "catchup",
+            "target_through": "2026-11-03",
+            "evaluated_at": "2026-11-03T19:05:00+08:00",
+        }
+        with patch.object(update_official, "scheduled_decision", return_value=gate):
             skipped = update_official.update(args)
         self.assertFalse(skipped["publish"])
+        self.assertEqual(skipped["reason"], "cooldown_active")
+        self.assertEqual(set(self.state["checked_through"].values()), {"2026-10-30"})
         result = admission.verify_through("repo", "2026-11-03")
         self.assertFalse(result["ok"])
         self.assertEqual(result["reason"], "missed_update")

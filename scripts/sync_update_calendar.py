@@ -178,18 +178,6 @@ def select_target_year(calendar, now=None, explicit_year=None):
     return now_cn.year if str(now_cn.year) not in calendar["years"] else now_cn.year + 1
 
 
-def access_gate(now, calendar, target_year):
-    """Admit bounded calendar sync requests at any time."""
-    del calendar, target_year
-    now_cn = update_schedule.china_time(now)
-    return {
-        "should_update": True,
-        "slot": "calendar_sync",
-        "reason": "calendar_sync_admitted",
-        "evaluated_at": now_cn.isoformat(),
-    }
-
-
 def is_cffex_not_published(status_code, content_type, body):
     """Detect CFFEX unpublished-month 404 responses (including 200 HTML error pages)."""
     if status_code == 404:
@@ -476,22 +464,9 @@ def sync_calendar(
         )
 
     past_deadline = now_cn.date() >= date(target_year - 1, 12, deadline_alert_day)
-    gate = access_gate(now_cn, calendar, target_year)
-    if not gate["should_update"]:
-        status = "missing_past_deadline" if past_deadline else "skipped"
-        return (
-            {
-                "status": status,
-                "needed": True,
-                "year": target_year,
-                "reason": gate["reason"],
-                "updated": False,
-            },
-            1 if past_deadline else 0,
-        )
 
     prior_deadline = os.environ.get("FUTURE_META_ACCESS_DEADLINE")
-    os.environ["FUTURE_META_ACCESS_DEADLINE"] = update_schedule.access_deadline(gate)
+    os.environ["FUTURE_META_ACCESS_DEADLINE"] = update_schedule.access_deadline({"evaluated_at": now_cn.isoformat()})
     try:
         try:
             cffex_closed, cffex_sources = fetch_cffex_year(target_year)

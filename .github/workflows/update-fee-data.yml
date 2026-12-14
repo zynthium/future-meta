@@ -107,7 +107,7 @@ jobs:
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-prepare
           path: data/official-update
-      - name: Recheck window and provenance before installing collector
+      - name: Recheck deadline and provenance before installing collector
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -183,7 +183,7 @@ jobs:
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.primary.outputs.handoff_uploaded == 'true' && 'primary' || 'prepare' }}
           path: data/official-update
-      - name: Recheck window and provenance before installing collector
+      - name: Recheck deadline and provenance before installing collector
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -45,7 +45,7 @@ class OfficialScheduleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'timezone'):
             schedule.decide(datetime(2026, 10, 30, 18, 45))
 
-    def test_shared_deadline_adds_per_run_budget_and_rejects_unadmitted(self):
+    def test_shared_deadline_adds_per_run_budget_and_rejects_missing_or_naive(self):
         for at, expected in (
             ('2026-11-02T18:45', '2026-11-02T19:15:00+08:00'),
             ('2026-12-14T04:17', '2026-12-14T04:47:00+08:00'),
@@ -53,8 +53,18 @@ class OfficialScheduleTests(unittest.TestCase):
         ):
             with self.subTest(at=at):
                 self.assertEqual(schedule.access_deadline(self.plan(at)), expected)
-        with self.assertRaisesRegex(ValueError, 'No admitted'):
-            schedule.access_deadline({'should_update': False, 'reason': 'blocked'})
+        for gate in (
+            {},
+            {'should_update': False, 'reason': 'blocked'},
+            {'evaluated_at': ''},
+            {'evaluated_at': 123},
+            {'evaluated_at': None},
+        ):
+            with self.subTest(gate=gate):
+                with self.assertRaisesRegex(ValueError, 'Missing evaluated_at'):
+                    schedule.access_deadline(gate)
+        with self.assertRaisesRegex(ValueError, 'timezone'):
+            schedule.access_deadline({'evaluated_at': '2026-11-02T18:45:00'})
 
     def test_missing_calendar_fails_closed_on_decide_target_and_health(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -220,10 +230,10 @@ class OfficialScheduleTests(unittest.TestCase):
 
     def test_runtime_recheck_skips_before_reading_branch_or_collecting(self):
         args=type('Args',(),{'republish_current':False})()
-        with patch.object(update,'scheduled_decision',return_value={'should_update':False,'reason':'weekend'}), \
+        with patch.object(update,'scheduled_decision',side_effect=ValueError('missing_calendar')), \
                 patch.object(update.branch,'read') as read, patch.object(update,'restore_archive') as restore:
-            result=update.update(args)
-        self.assertFalse(result['publish'])
+            with self.assertRaisesRegex(ValueError, 'missing_calendar'):
+                update.update(args)
         read.assert_not_called()
         restore.assert_not_called()
 

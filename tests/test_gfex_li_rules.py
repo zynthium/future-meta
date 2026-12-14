@@ -32,7 +32,7 @@ class GfexLiRulesTests(unittest.TestCase):
             symbol = f"GFEX.li27{month:02d}"
             with self.subTest(symbol=symbol):
                 spec = inputs.specification(
-                    self.rules, symbol, "2026-11-26", auto_discover=False
+                    self.rules, symbol, "2026-11-26"
                 )
                 self.assertEqual((spec["lot_size"], spec["tick_size"]), (1.0, 20.0))
                 listing, expiry, assumption = inputs.new_lifecycle(
@@ -54,20 +54,20 @@ class GfexLiRulesTests(unittest.TestCase):
         ]:
             with self.subTest(symbol=symbol, day=day):
                 with self.assertRaisesRegex(ValueError, "approved specification"):
-                    inputs.specification(self.rules, symbol, day, auto_discover=False)
+                    inputs.specification(self.rules, symbol, day)
 
     def test_conflicting_li_rule_fails_without_borrowing_lc_specification(self):
         self.rules["specifications"].append(dict(self.spec, tick_size=10.0))
         with self.assertRaisesRegex(ValueError, "conflicting approved specification"):
             inputs.specification(
-                self.rules, "GFEX.li2706", "2026-11-26", auto_discover=False
+                self.rules, "GFEX.li2706", "2026-11-26"
             )
 
     def test_missing_li_rule_still_fails(self):
         self.rules["specifications"].pop()
         with self.assertRaisesRegex(ValueError, "approved specification"):
             inputs.specification(
-                self.rules, "GFEX.li2706", "2026-11-26", auto_discover=False
+                self.rules, "GFEX.li2706", "2026-11-26"
             )
 
     def test_normalized_launch_rows_preserve_fees_and_assumption_labels(self):

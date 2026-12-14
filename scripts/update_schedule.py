@@ -18,17 +18,11 @@ _ISO_DAY_PREFIX = re.compile(r'^\d{4}-\d{2}-\d{2}')
 
 
 def access_deadline(gate, *, budget_minutes=ACCESS_BUDGET_MINUTES):
-    if not gate['should_update']:
-        raise ValueError('No admitted official access window')
-    evaluated = datetime.fromisoformat(gate['evaluated_at']).astimezone(CHINA)
+    evaluated_at = gate.get('evaluated_at') if isinstance(gate, dict) else None
+    if not isinstance(evaluated_at, str) or not evaluated_at:
+        raise ValueError('Missing evaluated_at in access gate')
+    evaluated = china_time(datetime.fromisoformat(evaluated_at))
     return (evaluated + timedelta(minutes=budget_minutes)).isoformat()
-
-
-def weekday_neighbor(day, direction):
-    day += timedelta(days=direction)
-    while day.weekday() >= 5:
-        day += timedelta(days=direction)
-    return day
 
 
 def china_time(now=None):

@@ -53,9 +53,9 @@ class RunnerUpdateTests(unittest.TestCase):
         read.assert_not_called()
 
     def test_outside_window_does_not_read_or_write_production(self):
-        with patch.object(update, "scheduled_decision", return_value={"should_update": False, "reason": "missing_calendar"}), patch.object(branch, "read") as read, patch.object(branch, "commit") as commit:
-            result = runner.prepare(self.args)
-        self.assertFalse(result["prepared"])
+        with patch.object(update, "scheduled_decision", side_effect=ValueError("missing_calendar")), patch.object(branch, "read") as read, patch.object(branch, "commit") as commit:
+            with self.assertRaisesRegex(ValueError, "missing_calendar"):
+                runner.prepare(self.args)
         read.assert_not_called()
         commit.assert_not_called()
 

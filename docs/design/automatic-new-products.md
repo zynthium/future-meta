@@ -52,7 +52,7 @@
 
 本机 2026-12-03 晚间未能取得广期所原件，不能据此判定具体的 HTTP、TLS 或网络原因。传输账本现在逐次保留有界的错误类型、分类、HTTP 状态和 curl 错误码；日志不记录响应正文或异常中的凭据，线上健康检查点仍只有聚合统计。
 
-`verify_new_product.py` 只读取官方原件和当前 GitHub 基线，不发布数据。临时核验分支使用已注册的 `verify-cbi.yml` 路径调度；该临时工作流文件不得合入 main。Ubuntu 主 runner 使用 requests/curl_cffi，macOS 备 runner 接续 Chrome；共用当轮缓存、请求账本、源码/规则 SHA、run attempt 和截止时间。官方核验仍从生产默认目录入口发现，不把已知直链当成默认目录发现成功。
+`verify_new_product.py`（已完成 2026-12-04 验收并于后续清理中退役）只读取官方原件和当前 GitHub 基线，不发布数据。临时核验分支使用已注册的 `verify-cbi.yml` 路径调度；该临时工作流文件不得合入 main。Ubuntu 主 runner 使用 requests/curl_cffi，macOS 备 runner 接续 Chrome；共用当轮缓存、请求账本、源码/规则 SHA、run attempt 和截止时间。官方核验仍从生产默认目录入口发现，不把已知直链当成默认目录发现成功。
 
 同一时段先上传不含原件的小 claim，发现已有 claim 或生产尝试则拒绝重采；禁止 workflow rerun 重置预算。原件 handoff 在 workflow 结束时删除，硬中断至多保留一天，长期只留小诊断报告。默认 offline smoke 用合成目录和原件完成真实发现及跨机接续，显式拦截 requests、curl_cffi 和 Chrome 外网访问，不改变生产基线。只有合法窗口内真实原件核验通过，才推进 main、完整 CI 和生产补采。
 

@@ -54,7 +54,7 @@ def iso_date(value):
     )
 
 
-def specification(rules, symbol, observed, *, auto_discover=None):
+def specification(rules, symbol, observed):
     from collect_contract_specs import applies_to_contract, instant, symbol_parts
 
     exchange, contract = symbol.split(".")

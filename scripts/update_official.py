@@ -7,9 +7,8 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import data_branch as branch
 import publish_data
@@ -22,11 +21,6 @@ from update_schedule import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def completed_china_date(now=None):
-    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
-    return now.date() if now.time() >= time(18, 30) else now.date() - timedelta(days=1)
 
 
 def utcnow():
@@ -79,8 +73,6 @@ def update(args):
         raise ValueError("offline smoke requires the explicit runner stage entrypoint")
     republish = args.republish_current
     gate = None if republish else scheduled_decision()
-    if gate is not None and not gate["should_update"]:
-        return {"publish": False, "reason": gate["reason"]}
     parent, manifest, old_state = branch.read(args.repo)
     if republish:
         args.work_dir.mkdir(parents=True, exist_ok=False)

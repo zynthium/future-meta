@@ -2,10 +2,8 @@ import copy
 import sys
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import update_official as update
@@ -14,33 +12,18 @@ from test_data_branch import snapshot
 
 
 class OfficialUpdateTests(unittest.TestCase):
-    def test_completed_china_day_before_and_after_publication(self):
-        tz = ZoneInfo("Asia/Shanghai")
-        self.assertEqual(
-            update.completed_china_date(
-                datetime(2026, 11, 2, 8, 5, tzinfo=tz)
-            ).isoformat(),
-            "2026-11-01",
-        )
-        self.assertEqual(
-            update.completed_china_date(
-                datetime(2026, 11, 2, 18, 45, tzinfo=tz)
-            ).isoformat(),
-            "2026-11-02",
-        )
-
-    def test_weekend_rejects_before_reading_state_or_importing_collector(self):
+    def test_missing_calendar_fails_before_reading_state_or_importing_collector(self):
         args = type("Args", (), {"republish_current": False})()
         with (
             patch.object(
                 update,
                 "scheduled_decision",
-                return_value={"should_update": False, "reason": "weekend"},
+                side_effect=ValueError("missing_calendar"),
             ),
             patch.object(branch, "read") as read,
         ):
-            result = update.update(args)
-            self.assertEqual(result["reason"], "weekend")
+            with self.assertRaisesRegex(ValueError, "missing_calendar"):
+                update.update(args)
             read.assert_not_called()
 
     def test_cooldown_and_retry_budget_block_until_cooled_or_forced(self):

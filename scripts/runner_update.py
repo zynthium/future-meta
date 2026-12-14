@@ -74,8 +74,6 @@ def fail_owned(args, message, health=None):
 def prepare(args):
     smoke = bool(getattr(args, "offline_smoke", False))
     gate = None if smoke else update.scheduled_decision()
-    if gate is not None and not gate["should_update"]:
-        return emit({"prepared": False, "reason": gate["reason"]})
     parent, manifest, state = branch.read(args.repo)
     prior = next(iter(state["checked_through"].values()))
     if smoke:
@@ -177,7 +175,7 @@ def load(args, check_window=False):
             gate = update.scheduled_decision()
             evaluated = datetime.fromisoformat(gate["evaluated_at"])
             target = gate.get("target_through") or collection_target(evaluated)
-            if not gate["should_update"] or session["days"][-1] > target:
+            if session["days"][-1] > target:
                 raise ValueError("Runner continuation has no matching official target window")
     return session
 
