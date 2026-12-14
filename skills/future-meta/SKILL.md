@@ -1,38 +1,35 @@
 ---
 name: future-meta
-description: 指导 Rust 与 Python 客户端使用 future-meta 0.10+（Wire Schema 5 / 1.0 目标契约）同步下载刷新中国期货元数据，按交易日与精确时刻查询历史手续费、多空保证金、日内开仓费及合约规格，处理同名多代合约消歧与数据覆盖，并优化高频拥有型游标热路径。
+description: 指导 Rust 与 Python 客户端使用 future-meta 1.0（Wire Schema 5）同步下载刷新中国期货元数据，通过扁平 ContractState 与拥有型 Cursors 按交易日与精确时刻查询历史手续费、多空保证金、日内开仓费及合约规格，处理同名多代合约消歧、热切换原子重绑与 ops 覆盖核查。
 ---
 
-# future-meta 0.10+ 客户端手续费、保证金与合约规格指南
+# future-meta 1.0 客户端手续费、保证金与合约规格指南
 
-这个 skill 用于帮助客户端用户把 `future-meta` `0.10+`（Wire Schema 5，遵循 `1.0` 目标契约）接入 Rust 或 Python 程序、回测引擎、交易系统或研究工具。回答时优先解决“该用哪个 API、代码怎么写、如何做同名多代消歧、按交易日还是精确时刻查询、数据是否覆盖目标日期、热路径怎么放置拥有型游标”。
+这个 skill 用于帮助客户端用户把 `future-meta` `1.0`（Wire Schema 5）接入 Rust 或 Python 程序、回测引擎、交易系统或研究工具。回答时优先解决“该用哪一层 API（L1/L2/L3/L4）、代码怎么写、如何做同名多代消歧、按交易日还是精确时刻查询、热刷新如何安全 `rebind_to`、如何用 `ops::UpdateState` 核查六所覆盖”。
 
 ## 选择 API
 
-根据用户场景选择最小可用路径：
+| 场景 | 层级 | Rust 推荐 | Python 推荐 |
+| --- | :---: | --- | --- |
+| 一次性加载并查单合约全量状态与算费 | L1 | `load_default()` + `get_on(sym, day)` + `state.open_amount(...)` | `load()` + `get_on(sym, day)` + `state.open_amount(...)` |
+| 按精确时刻查单合约全量状态 | L1 | `get_at(target, at)` | `meta.get_at(target, aware_dt_or_rfc3339_or_nanos)` |
+| 全市场或按品种截面查询 | L1 | `all_on(day)` / `all_at(at)` / `product_on(prod, day)` / `product_at(prod, at)` | `all_on(day, product=None)` / `all_at(at, product=None)` |
+| 查单合约历史参数调整时间线 | L1 | `history(target)` | `meta.history(target)` |
+| 同名跨年代合约消歧（如 `CZCE.SR801`） | L1 | `resolve_on(symbol, date)` / `get_on` / `get_at`（`resolve` 返回带 `candidates` 的 `AmbiguousContract`） | 同左 |
+| 高频 tick / 跨日热路径 | L2 | `meta.cursors` / `trading_day_cursors` + `PreparedContract` | `meta.cursors` / `trading_day_cursors` + `advance_and_get_all`（返回 `tuple`） |
+| 跨交易所合并流偶发乱序兜底 | L2 | `cursors.get_or_peek(slot, at)` | `cursors.get_or_peek(slot, at)` |
+| 长驻服务条件刷新与游标原子迁移 | L2 | `Arc<Client>` + `refresh_snapshot()` + `cursors.rebind_to(&new_meta)` | `Client.load()` + `refresh_snapshot()` + `cursors.rebind_to(new_meta)` |
+| 核查六所覆盖截止日与例外声明 | L3 | `client.fetch_update_state()` + `update_state.check(&meta, target, day)` | `from future_meta import ops`; `client.fetch_update_state().check(meta, target, day)` |
+| 离线校验 `.fmeta.zst` 与快照诊断 | L3 | `ops::validate_archive_file` / `meta.diagnostics()` | `ops.validate_archive_file` / `meta.diagnostics` |
+| 构造或修改 Schema 5 Archive | L4 | `future_meta::authoring::*` | *(仅 Rust)* |
 
-| 场景 | Rust 0.10+ 推荐 | Python 0.10+ 推荐 |
-| --- | --- | --- |
-| 一次性加载并查某个合约 | `load` + `resolve_on` / `fee_on` / `spec_on` | `load()` + `resolve_on` / `fee_on` / `spec_on` / `spec_at` |
-| 查询历史多空保证金率 | `ContractFee.buy_margin_rate` / `sell_margin_rate` | 同左（百分点） |
-| 查询日内开仓费或算金额 | `ContractFee.intraday_open_fee` / `PreparedFee::intraday_open_amount` | `fee.intraday_open_fee` / `prepared.intraday_open_amount(price, lots)` |
-| 同名跨年代合约消歧（如 `CZCE.SR801`） | `resolve_on(symbol, trading_date)` / `*_by_symbol` | `resolve_on(symbol, trading_date)` |
-| 回测按交易日查合约规格 | `spec_on` / `spec_on_by_symbol` | `meta.spec_on(target, date_or_str)` |
-| 按精确时刻查合约规格 | `spec_at` / `spec_at_by_symbol` | `meta.spec_at(target, aware_dt_or_rfc3339_or_nanos)` |
-| 查某品种全部活跃合约费率 | `fees_on(&ProductSymbol, trading_date)` | `fees_on(product_str, trading_date)` |
-| 按行情源已切分交易日准备费用 | `prepare_fees(handles, trading_date)` | `prepare_fees(handles, trading_date)` |
-| 高频 tick / 跨日热路径 | `FutureMeta::cursors(handles, start)` -> `FeeCursors` | `meta.cursors(handles, start)` -> `FeeCursors` |
-| 长驻服务定期条件刷新 | `Arc<Client>` + `client.refresh()` / `client.snapshot()` | `Client.load()` + `client.refresh()` / `client.snapshot()` |
-| 判断历史是否覆盖目标日期 | 另读 `update-state.json`（`schema=2`）的 `checked_through` 与 `exceptions` | 同左 |
-| 本地离线 `.fmeta.zst` | `FutureMeta::from_encoded_file` / `from_encoded_bytes` | `FutureMeta.from_encoded_file` / `from_encoded_bytes` |
-
-如果用户提到 tick、高频、回测循环、逐笔、性能、跨日、多合约或 CPU cache，先核对行情时间戳与切换时刻边界；逐笔时间单调递增时直接用拥有型 `FeeCursors`。若需要计算夜盘集合竞价 `20:55–20:59` 按归属交易日计费，使用按交易日查询的 `fee_on` / `prepare_fees`。
+如果用户提到 tick、高频、回测循环、逐笔、性能、跨日、多合约或 CPU cache，优先使用拥有型 `Cursors` / `TradingDayCursors`；若需要夜盘集合竞价 `20:55–20:59` 按归属交易日计费，使用 `trading_day_cursors` 或 `get_on` / `all_on`。
 
 ## 安装和加载
 
-### Rust（MSRV 1.89，纯同步，无 `tokio` / `time` 公开依赖）
+### Rust（MSRV 1.89，纯同步，零 `tokio` / `time` 公开依赖）
 
-在线下载启用 `download` feature（基于 `ureq 3` + `rustls`/`ring` 与 `File::try_lock` 磁盘缓存；若调用方在 Tokio 中运行，放入 `tokio::task::spawn_blocking`）：
+在线下载启用 `download` feature（基于 `ureq 3` + `rustls`/`ring` 与 `File::try_lock` 磁盘缓存；若在 Tokio 中运行，放入 `tokio::task::spawn_blocking`）：
 
 ```toml
 [dependencies]
@@ -40,121 +37,72 @@ future-meta = { version = "0.10", features = ["download"] }
 ```
 
 ```rust
-use future_meta::{DownloadConfig, FutureMetaError, Timestamp, TradingDate, load};
+use future_meta::prelude::*;
 
 fn main() -> Result<(), FutureMetaError> {
-    let meta = load(DownloadConfig::default())?;
-    let spec = meta.spec_at_by_symbol(
-        "DCE.p2605",
-        Timestamp::parse("2026-04-09T10:00:00+08:00")?,
-    )?;
-    let fee = meta.fee_on_by_symbol("SHFE.cu2701", TradingDate::parse("2026-10-30")?)?;
-
+    let meta = load_default()?;
+    let state = meta.get_on("SHFE.cu2701", TradingDate::parse("2026-10-30")?)?;
     println!(
-        "lot_size={}, tick_size={}, tick_value={}, open={:?}",
-        spec.lot_size,
-        spec.tick_size,
-        spec.tick_value(),
-        fee.open_fee,
+        "lot_size={}, tick_value={}, margin={}%, open_2lots={:.2}",
+        state.lot_size,
+        state.tick_value(),
+        state.buy_margin_percent,
+        state.open_amount(75_000.0, 2.0)?,
     );
     Ok(())
 }
 ```
 
-要点：
+- 纯离线加载省略 `download` feature（6 个纯 Rust 直接依赖：`bincode`、`serde`、`sha2`、`thiserror`、`time`、`zstd`）：`FutureMeta::from_encoded_file("latest.fmeta.zst")?`。
+- 离线解析 `update-state.json` 启用 `update-state` feature（仅额外增加 `serde_json`）。
 
-- 默认 manifest 为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`，可通过 `FUTURE_META_CACHE_DIR` 或 `DownloadConfig::with_cache_dir` 指定缓存目录。
-- Wire Schema 5（`SCHEMA_VERSION = 5`）不兼容 `0.9.x` 及更早客户端（读取 Schema 5 返回 `UnsupportedSchemaVersion`）。升至 `0.10+`（包括后续 `1.0+`）后共享同一 Wire Schema 5 协议，兼容的每日数据更新不要求升级 SDK。
-- 纯离线加载时省略 `download` feature（仅 5 个直接依赖：`bincode`、`serde`、`thiserror`、`time` 私有、`zstd`）：
-
-```rust
-let meta = future_meta::FutureMeta::from_encoded_file("latest.fmeta.zst")?;
-// 或先解码 FeeArchive 再校验加载：
-// let archive = future_meta::FeeArchive::decode(&std::fs::read("latest.fmeta.zst")?)?;
-// let meta = future_meta::FutureMeta::from_archive(archive)?;
-```
-
-### Python（`future_meta`，`PyO3 0.29 + abi3-py310`）
-
-```bash
-pip install future-meta
-# 或在仓库根目录构建：
-maturin develop --release
-```
+### Python（`future_meta` + `future_meta.ops`，`PyO3 0.29 + abi3-py310`）
 
 ```python
 import datetime as dt
 import future_meta
+from future_meta import ops
 
 meta = future_meta.load()
-spec = meta.spec_at("DCE.p2605", "2026-04-09T10:00:00+08:00")
-fee = meta.fee_on("SHFE.cu2701", dt.date(2026, 10, 30))
-print(spec.lot_size, spec.tick_size, spec.tick_value, fee.open_fee.kind, fee.open_fee.value)
+state = meta.get_on("SHFE.cu2701", dt.date(2026, 10, 30))
+print(state.lot_size, state.tick_value, state.buy_margin_percent, state.open_amount(75_000.0, 2.0))
 
+# 按品种或全市场截面
+dce_l = meta.all_on(dt.date(2026, 10, 30), product="DCE.l")
+
+# 离线加载与校验
+summary = ops.validate_archive_file("latest.fmeta.zst")
 offline_meta = future_meta.FutureMeta.from_encoded_file("latest.fmeta.zst")
 ```
 
-Python `load` / `Client.load` / `Client.refresh` / `from_encoded_file` / `from_encoded_bytes` 在原生扩展 I/O 与解压期间通过 `py.detach` 释放 GIL。
+Python 阻塞下载、刷新、解压与校验期间通过 `py.detach` 释放 GIL。
 
-## 长期运行和实盘刷新
+## 长期运行刷新与原子 `rebind_to`
 
-`FutureMeta` 是不可变只读快照（内部 `Arc`）。长驻服务保留单个 `Client` 实例（Rust 用 `Arc<Client>` 共享），平时调用零失败、零 panic 的 `client.snapshot()` 查询，在安全调度点调用 `client.refresh()`：
+`FutureMeta` 是不可变只读快照（内部 `Arc`）。长驻服务保留单个 `Client`（Rust 用 `Arc<Client>`），平时调用零失败、零 panic 的 `client.snapshot()` 查询，在显式安全点调用 `client.refresh_snapshot()`：
 
-- HTTP `304 Not Modified` 或 archive SHA-256 未变时返回 `Ok(false)` / `False`：不写磁盘、不解码、不更换 `handle_token`，旧快照、句柄与 `FeeCursors` 继续可用；
-- archive SHA-256 变化时，在写锁外完成下载、长度/SHA 校验、Schema 5 解码、manifest 一致性核对与多进程加锁缓存提交，最后原子切换快照返回 `Ok(true)` / `True`；此时必须用新快照重新解析 `ContractHandle` 并重建 `FeeCursors`；
-- 下载、校验、解码或写缓存失败返回 `FutureMetaError`，完整保留旧快照、有效磁盘缓存与已验证 ETag。
+- HTTP `304` 或 SHA-256 未变返回 `None`：不写磁盘、不更换 `handle_token`，旧句柄与游标继续有效；
+- SHA-256 变化时返回 `Some(new_meta)`：用 **`cursors.rebind_to(&new_meta)?`** 原子迁移游标（严格保持槽位长度和下标，失效合约进入单槽 `UnmappedSlot` 隔离态并汇总在 `outcome.unmapped`），**切勿**对 `remap_handles` 结果直接 `.flatten()` 用于按 slot 下标寻址的引擎。
 
 ```rust
-use std::sync::Arc;
-use future_meta::{Client, DownloadConfig, TradingDate};
-
-let client = Arc::new(Client::load(DownloadConfig::default())?);
-let day = TradingDate::parse("2026-10-30")?;
-let mut cu = client.snapshot().resolve_on("SHFE.cu2701", day)?;
-
-if client.refresh()? {
-    cu = client.snapshot().resolve_on("SHFE.cu2701", day)?;
+if let Some(new_meta) = client.refresh_snapshot()? {
+    let outcome = cursors.rebind_to(&new_meta)?;
+    if outcome.has_unmapped() {
+        eprintln!("unmapped slots: {:?}", outcome.unmapped);
+    }
+    cursors = outcome.cursors;
+    meta = new_meta;
 }
-let fee = client.snapshot().fee_on(cu, day)?;
 ```
 
-## 普通查询与同名多代消歧
+## 高频回测热路径：`Cursors` 与 `PreparedContract`
 
-- **具体合约与月均价 `F` 合约**：只接受具体期货 symbol（如 `SHFE.cu2701`、`CZCE.SR701`、`DCE.l2611F`、`DCE.pp2611F`、`DCE.v2611F`）；`DCE.*F` 保留大写 `F`，其品种标识仍为 `DCE.l`、`DCE.pp`、`DCE.v`。`KQ.m@...`、`KQ.i@...` 等非具体合约报 `ParseSymbol(NotConcreteContract)`。
-- **跨年代同名消歧**：如历史 `CZCE.SR801`（2017–2018）与后续 `CZCE.SR801`（2027–2028）共享代码但 `ContractId` 不同。快照中存在同名多代时 `resolve(sym)` 报 `AmbiguousContract`，应使用 `resolve_on(sym, trading_date)`、`fee_on_by_symbol(sym, date)`、`spec_on_by_symbol(sym, date)` 或 `spec_at_by_symbol(sym, at)`。
-- **品种视图**：`fees_on(&ProductSymbol::parse("DCE.l")?, day)`（Python `meta.fees_on("DCE.l", day)`）按 `ContractId` 升序返回非 `NotTrading` 的 `(Contract, ContractFee)`，保留 `Unknown` 与月均价 `F` 合约；`fee_on` 是单合约原始规则读取，不过滤状态。
-
-## 合约规格与生命周期
-
-`Contract` 不再保存冗余静态规格字段或 `active` 布尔；历史规格与每跳价值必须通过 `spec_on*` 或 `spec_at*` 读取 `ContractSpec`：
-
-- `lot_size`、`tick_size`、`tick_value()`（`lot_size * tick_size`）；
-- `trading_date` / `trading_date_to`（半开交易日区间）；`effective_from` / `effective_to`（半开精确时刻区间，`None` 表示开放）；
-- `contract.is_active_on(trading_date)` 仅根据已知 `listing_date` / `expiry_date` 边界排除越界日期，不能证明当天开市。
-
-## 保证金、`FeeSpec` 与日内开仓费
-
-- `FeeSpec` 变体（Python 通过 `spec.kind: FeeKind` 与 `spec.value: float | None` 读取）：
-  - `CnyPerLot { amount }`：元/手固定金额；
-  - `TurnoverRatePerTenThousand { rate }`：成交金额万分比（已剔除 `0.0` 归一为 `Zero`）；
-  - `Zero`：明确官方零值；
-  - `Unknown { raw_text }`：公布但无法解析，与未公布的 `intraday_open_fee = None` 严格区分。
-- `buy_margin_rate` / `sell_margin_rate` 为百分点（`12.0` = 12%）。
-
-## 数据覆盖与更新状态边界
-
-- `FutureMeta::last_fee_change_date()` 与 `manifest.history_end` 表示最后一条费率版本的起始交易日，**不是**六所检查截止日；无业务变化时 `archive` 与 `manifest` 不变。
-- 检查实际六所完整核验进度请另读 `update-state.json`（`schema = 2`）：`checked_through`（六所同步推进）、`last_success_at`、`last_attempt`、`exceptions.assumed_expiry` / `exceptions.without_observations`（均以 `EXCHANGE.local@YYYY-MM-DD` 为稳定跨年代键）以及 `source_versions.specifications.approved_through`。
-- 离线查询超出 `last_fee_change_date` 或开放版本之后，不代表官方参数尚未变化或当天开市。
-
-## 高频回测热路径：拥有型 `FeeCursors`
-
-`FeeCursors` 不带借用生命周期（Rust 与 Python 同一套实现），同时追踪 `ContractFee` 与 `ContractSpec` 两个维度的精确切换边界，并对各槽位独立隔离空档、未上市、到期或 `Unknown` 规则：
+`Cursors` 与 `TradingDayCursors` 内部持有 `FutureMeta` 的 `Arc` 克隆，原生接受 `ContractHandle` 或 `Option<ContractHandle>`，单槽隔离 `NoVersionAt`、`UnsupportedFeeRule` 与 `UnmappedSlot`：
 
 ```rust
-use future_meta::{FutureMeta, Timestamp};
+use future_meta::{Timestamp, TradingDate};
 
-let cu = meta.resolve("SHFE.cu2701")?;
+let cu = meta.resolve_on("SHFE.cu2701", TradingDate::parse("2026-10-30")?)?;
 let mut cursors = meta.cursors([cu], Timestamp::from_unix_nanos(ticks[0].0))?;
 
 for &(unix_nanos, slot, price, lots) in ticks {
@@ -162,37 +110,34 @@ for &(unix_nanos, slot, price, lots) in ticks {
     if cursors.next_change().is_some_and(|nc| at >= nc) {
         cursors.advance_to(at)?;
     }
-    let fee = cursors.current(slot)?;
-    let _cost = fee.open_amount(price, lots);
+    let prepared = cursors.current(slot)?;
+    let _cost = prepared.open_amount(price, lots);
 }
 ```
 
-Python 高频热循环优先传 `i64` Unix 纳秒并使用 `next_change_unix_nanos`；逐槽 `advance_and_get` 让单个槽位在边界处失效时只影响该槽，`list(cursors)` 仅在全部槽位全程有效时可用：
+Python 高频循环传支持 `__index__` 的 `i64` Unix 纳秒（含 `int`、`numpy.int64`），并在跨越 `next_change_unix_nanos` 时调用 `advance_and_get_all` 获取不可变 `tuple[PreparedContract | FutureMetaError, ...]`：
 
 ```python
-cu = meta.resolve_on("SHFE.cu2701", "2026-10-30")
 cursors = meta.cursors([cu], first_unix_nanos)
-prepared = cursors.advance_and_get(0, first_unix_nanos)
+prepared = cursors.current_all()
 nc = cursors.next_change_unix_nanos
 
 for unix_nanos, slot, price, lots in ticks:
     if nc is not None and unix_nanos >= nc:
-        prepared = cursors.advance_and_get(0, unix_nanos)
+        prepared = cursors.advance_and_get_all(unix_nanos)
         nc = cursors.next_change_unix_nanos
-    cost += prepared.open_amount(price, lots)
+    item = prepared[slot]
+    if not isinstance(item, future_meta.FutureMetaError):
+        cost += item.open_amount(price, lots)
 ```
 
-## 时间与夜盘集合竞价边界
+跨交易所合并流出现偶发毫秒级乱序时，调用 `cursors.get_or_peek(slot, at)` 即可在不破坏游标单调水位线的前提下完成单次回溯读取。
 
-- 无官方精确时刻的版本边界按纯交易日历决定：相邻交易工作日（含周五→周一）在 `T 21:00:00+08:00` 切换；跨工作日休市（如国庆、春节前后）在 `D 00:00:00+08:00` 切换；已知到期日 `E` 在 `E 21:00:00+08:00` 同步封口。
-- `Timestamp` 不提供隐式 `to_trading_date`，也不公开 `TradingDate::midnight_instant()`，避免把夜盘时刻误当成交易日日历日。
-- 夜盘集合竞价 `20:55–20:59` 落在 `21:00:00+08:00` 之前；若业务需要将集合竞价委托按归属交易日 `D` 计费，请使用按交易日推进的 `trading_day_cursors(handles, d)` 或显式调用 `fee_on(handle, d)` / `prepare_fees(handles, d)`。
-- Python 类型与接口约定：
-  - 按交易日接口（`resolve_on`、`fee_on`、`spec_on`、`fees_on`、`handles_on`、`prepare_fees`、`trading_day_cursors`、`TradingDayCursors.advance_*`、`Contract.is_active_on`）严禁传 `datetime.datetime`（抛 `TypeError`），须传 `datetime.date` 或 `"YYYY-MM-DD"`；
-  - 按精确时刻接口（`fee_at`、`spec_at`、`cursors`、`FeeCursors.advance_*`）只接受带偏移的 RFC 3339 字符串、带时区的 `datetime.datetime`（naive `datetime` 抛 `ValueError`）或 64 位 Unix 纳秒 `int`（禁 `bool`）；
-  - `Contract` 可哈希并提供 `.exchange` / `.local`；游标只读状态（`position`、`position_unix_nanos`、`handles`、`next_change`、`next_change_unix_nanos`）与 `Client.config` 均为 `@property`，支持 `cursors[slot]`（含负索引与迭代）；`FutureMeta.from_encoded_bytes` 支持 `bytes`、`bytearray`、`memoryview`、`mmap` 等一维字节缓冲区；包版本见 `future_meta.__version__`。
+## 字段语义、边界与 `ops::UpdateState`
 
-## 错误处理
-
-- Rust 匹配 `FutureMetaError`、`InvalidArchiveError`、`ParseSymbolError`、`Exchange`、`FeeLeg`、`TradingStatus`、`FeeSpec` 等非穷举枚举时均须保留 `_` 通配分支。
-- Python 统一捕获 `future_meta.FutureMetaError` 并检查结构化 `.code`（`ErrorCode` 字符串枚举，兼容 `== "CODE"` 与 `is ErrorCode.CODE`，覆盖 `PARSE_SYMBOL`、`AMBIGUOUS_CONTRACT`、`UNKNOWN_CONTRACT`、`UNKNOWN_PRODUCT`、`NO_VERSION_AT`、`UNSUPPORTED_FEE_RULE`、`INVALID_ARCHIVE`、`INVALID_HANDLE`、`INVALID_FEE_SLOT`、`BEFORE_HISTORY`、`NON_MONOTONIC_TIMESTAMP`、`NON_MONOTONIC_TRADING_DATE`、`UNSUPPORTED_SCHEMA_VERSION` 等全部 21 项）、`.subcode`、`.non_contract_kind`、`.contract_id`、`.symbol` 与 `.leg`，不得解析错误消息字符串。
+- **保证金与手续费**：`buy_margin_percent` / `sell_margin_percent` 为必填非可选百分点（`12.0` = 12%，不适用 `Unknown` 哨兵），`buy_margin_ratio()` / `sell_margin_ratio()` 为小数比例（`0.12`）；`open_fee` / `close_yesterday_fee` / `close_today_fee` 为规范化 `FeeSpec`，`intraday_open_fee` 为 `Option<FeeSpec>`（仅 DCE/GFEX 独立公布，SHFE/INE/CZCE/CFFEX 为 `None`；`effective_intraday_open_amount` 未公布时回落 `open_amount`）；`FeeSpec::Zero` 对任意有限输入返回精确 `+0.0`。全集枚举可用 `meta.handles()`（含未上市/停牌合约）。
+- **估算与清结算边界**：`*_amount` 为 IEEE 754 `f64` 估算算术，不含交易所/期货公司分位舍入；盘后对账请读取 `ContractState` 原始字段并用定点小数库计算。
+- **交易状态**：当前六所日度结算参数表不提供统一停牌列，官方日更归档中 `trading_status` 默认为 `TradingStatus::Unknown`，不能当作开市判断。
+- **时间与夜盘集合竞价**：相邻工作日（含周五→周一）于 `T 21:00:00+08:00` 切换，跨工作日休市于 `D 00:00:00+08:00` 切换，到期日 `E` 在 `E 21:00:00+08:00` / `E.next_day()` 封口。夜盘集合竞价 `20:55–20:59` 需按归属交易日计费请用 `trading_day_cursors` 或 `get_on` / `all_on`。
+- **六所覆盖核查**：通过 `client.fetch_update_state()`（条件 ETag 缓存，不更换快照）或 `ops::UpdateState::from_file` 获取 `UpdateState`，调用 `update_state.check(&meta, target, day)` 获得 `CoverageReport`（独立返回 `date_status`、`assumed_expiry`、`without_observations`、`archive_matches` 与 `is_fully_verified()`；多代合约在非活跃日请传 `ContractHandle`）。
+- **错误处理**：Rust 通过 `err.code()` / `err.code().as_str()` 获取全部 22 项稳定 `ErrorCode`（含 `UnmappedSlot`、`InvalidUpdateState`）；Python 捕获 `future_meta.FutureMetaError` 检查 `.code`（22 项 + 前向兼容哨兵 `ErrorCode.UNKNOWN` 共 23 项）、`.subcode`、`.non_contract_kind`、`.contract_id`、`.symbol`、`.leg`（`FeeLeg | None`，含 `FeeLeg.UNKNOWN` 兜底）、`.candidates`、`.handle_token`、`.current_token`、`.slot`，不得解析错误消息文本。

@@ -1,336 +1,363 @@
-# future-meta 0.10+ Client API (Rust & Python)
+# future-meta 1.0 Client API (Rust & Python)
 
-`future-meta` `0.10+` (implementing the target `1.0` Schema 5 contract) loads a Wire Schema 5 archive into an immutable `FutureMeta` query snapshot. Once loaded, all lookups and cursor traversals run locally in memory with zero network access and zero hot-path heap allocations.
+`future-meta` implements the Wire Schema 5 immutable-snapshot contract, converging the entire reader surface onto two core models—**flat `ContractState`** (L1) and **compact `PreparedContract` + `Cursors`** (L2)—plus dedicated **operational diagnostics & checkpoint verification** (`ops`, L3) and **archive authoring** (`authoring`, L4). Once loaded, all queries and cursor traversals execute locally in memory with zero network access and zero hot-path heap allocations.
 
-For migrating existing 0.9 codebases, see the [0.9 -> 0.10 Migration Table](#09---010-migration-table) below. The [future-meta-1.0-api.md](design/future-meta-1.0-api.md) document is the unfrozen target design for 1.0; where it differs from this document (notably the `spec()` dispatcher, naive-`datetime` handling, and `next_change` methods), this document describes the shipped contract.
+For migrating existing `0.10.x` or `0.9.x` codebases, see the [Version Migration Appendix](#8-version-migration-appendix). The [future-meta-1.0-api.md](design/future-meta-1.0-api.md) document is the historical design record; this document describes the shipped contract.
 
-## Batch 1 API migration
+## API Layers & Choose Your Path
 
-Date constructors and parsing (`TradingDate::from_ymd`, `TradingDate::parse`, and
-`FromStr`) return `ParseDateError`; timestamp parsing and `from_unix_secs` return
-`ParseTimestampError`. Both errors implement `Clone`, `Eq`, `Display`, and
-`std::error::Error`, and convert into the existing `FutureMetaError` variants with `?`.
-`TradingDate::next_day()` and `prev_day()` now return `Option<TradingDate>`:
-`None` marks the Gregorian range boundary. Callers returning `Result` should map
-`None` to their own boundary error. `TradingDate` and `ContractId` are transparent wrappers.
+| Layer | Target Scenario | Rust Export | Python Export | Core Symbols |
+| --- | --- | --- | --- | --- |
+| **L1 Core Queries** | Single-contract lookup, pre-market cross-sections, service loading | `future_meta::prelude::*` | Top-level `future_meta` | `load_default` / `load`, `Client`, `FutureMeta`, `ContractState`, `ContractHandle`, `TradingDate`, `Timestamp`, `FeeSpec`, `FeeLeg`, `Exchange`, `TradingStatus`, `FutureMetaError`, `ErrorCode`; `resolve`, `resolve_on`, `get_on`, `get_at`, `all_on`, `all_at`, `product_on`, `product_at`, `history` |
+| **L2 Hot Path** | Tick backtests, multi-symbol live engines, atomic snapshot rebind | `future_meta::*` | Top-level `future_meta` | `PreparedContract`, `Cursors`, `TradingDayCursors`, `RebindOutcome`, `UnmappedSlot`; `cursors`, `trading_day_cursors`, `remap_handle(s)`, `rebind_to`, `get_or_peek` |
+| **L3 Operations** | Six-exchange verification status, offline CI checks, diagnostics | `future_meta::ops::*` | `future_meta.ops` | `UpdateState`, `CoverageReport`, `CoverageDateStatus`, `SnapshotDiagnostics`, `ArchiveSummary`, `ContractCandidate`, `validate_archive_bytes`, `validate_archive_file`, `FutureMeta::diagnostics`, `Client::fetch_update_state` |
+| **L4 Authoring** | Daemon & custom offline archive builders | `future_meta::authoring::*` | *(Rust only)* | `FeeArchive`, `Contract`, `ContractSpec`, `ContractFee`, `*Builder` |
 
-`ContractSymbol` no longer implements `Deref<Target = str>`; use `as_str()` or
-`AsRef<str>` for string operations. `Borrow<str>` supports borrowed string lookups in
-maps. Both symbol types implement `TryFrom<&str>` and `TryFrom<String>`.
-`ContractId` supports `From<u32>` and `u32::from(id)`. `Exchange::ALL` lists the six
-exchanges in canonical order, and `Exchange` implements `AsRef<str>`.
-`NonContractKind`, `TemporalQuery`, `VersionKind`, and `FeeLeg` have readable `Display` output.
+```text
+Need fee, margin, and spec for one contract on a trading date or instant (L1):
+  Rust:   let meta = future_meta::load_default()?;
+          let state = meta.get_on("SHFE.cu2701", day)?;
+          let fee_cny = state.open_amount(75_000.0, 2.0)?;
+  Python: meta = future_meta.load()
+          state = meta.get_on("SHFE.cu2701", day)
+          fee_cny = state.open_amount(75_000.0, 2.0)
 
-`FeeArchive::decode_reader(reader)` and `FutureMeta::from_reader(reader)` accept
-any `std::io::Read`, retain the 64 MiB decompression guard, and validate the archive.
-Derived `FeeArchive` deserialization alone does **not** call `validate()`.
-`PreparedFee` makes no C layout guarantee. Archive, manifest, and download errors
-preserve underlying error sources where available.
+Need full-market or per-product cross-sections (L1):
+  Rust:   meta.all_on(day)? / meta.product_on("DCE.l", day)?
+  Python: meta.all_on(day) / meta.all_on(day, product="DCE.l")
 
-`FeeCursors::position()` returns its current timestamp, and `handles()` borrows the
-handles in caller slot order. `Client::config()` borrows its download configuration.
-Each `DownloadConfig::default()` reads `FUTURE_META_CACHE_DIR`: a non-empty value
-selects that path, while an unset or empty value selects
-`std::env::temp_dir().join("future-meta-cache")`. `with_cache_dir` overrides this default.
+Need tick or daily backtest hot path (L2):
+  Monotonic timestamps  -> Cursors (advance_and_get / advance_and_get_all / get_or_peek)
+  Feed trading dates    -> TradingDayCursors (advance_and_get / advance_and_get_all)
 
-## Batch 2 trading snapshots and rolling pools
+Running a long-lived service with periodic updates (L2):
+  Client::load(...) -> client.refresh_snapshot() -> cursors.rebind_to(&new_meta)?
 
-`PreparedFee` is a `Copy` snapshot of the effective fee and specification. Besides
-`lot_size` and fee arithmetic it exposes `tick_size()`, `tick_value()` and
-`trading_status()`. `buy_margin_ratio()` and `sell_margin_ratio()` return decimal
-ratios (for example `Some(0.08)` for 8%), whereas `ContractFee::buy_margin_rate`
-and `sell_margin_rate` store percentages (for example `Some(8.0)`).
-`buy_margin_amount(price, lots)` and `sell_margin_amount(price, lots)` multiply
-price, lots, lot size and that ratio. Unknown margins remain `None`; a known zero
-margin remains `Some(0.0)`.
-
-A separately published `intraday_open_fee` **replaces** the normal opening fee;
-it is never added to it. `intraday_open_amount(price, lots)` returns only that
-optional replacement, while `effective_intraday_open_amount(price, lots)` uses
-it when present and otherwise falls back to `open_amount`. An unknown fee in any
-of the four fee legs still rejects compilation with `UnsupportedFeeRule`.
-
-`resolve_id(ContractId)` returns the exact generation's handle, or `None` when the
-ID is absent. As with other handles, it is valid only for the snapshot that
-created it (and clones of that snapshot). `fee_history(handle)` and
-`spec_history(handle)` borrow the canonical ascending version slices; a pending
-listing may have an empty fee history. `handles_on(product, date)` returns the
-same ascending contract IDs as `fees_on`, excluding `NotTrading` and inactive
-contracts while retaining unknown trading status and DCE monthly-average `F`
-contracts. It is convenient for constructing a rolling contract pool.
-
-`fee_at(handle, timestamp)` and `fee_at_by_symbol(symbol, timestamp)` query the
-exact `[effective_from, effective_to)` interval. Like `spec_at`, they never
-convert an instant to a trading date. Symbol queries search all generations;
-handle queries stay within that handle's generation.
-
-For a feed that supplies its trading day, use `trading_day_cursors(handles, start)`:
-
-```rust
-use future_meta::{ProductSymbol, TradingDate};
-
-let day = TradingDate::parse("2026-10-30")?;
-let pool = meta.handles_on(&ProductSymbol::parse("SHFE.cu")?, day)?;
-let mut cursors = meta.trading_day_cursors(pool, day)?;
-let prepared = cursors.advance_and_get(0, day)?;
-let opening_fee = prepared.effective_intraday_open_amount(75_000.0, 2.0);
-let margin = prepared.buy_margin_amount(75_000.0, 2.0);
+Checking six-exchange verification or validating archives offline (L3):
+  Rust:   future_meta::ops::{UpdateState, validate_archive_file} / client.fetch_update_state()?
+  Python: future_meta.ops.{UpdateState, validate_archive_file} / client.fetch_update_state()
 ```
 
-`TradingDayCursors` owns its snapshot and tracks fee and specification trading-day
-boundaries, including gaps, activation and expiry. This lets a night-session
-call auction use the feed's next trading day even before the exact-instant
-`21:00` boundary. Rebuild the pool at a chosen roll boundary with `handles_on`;
-slots retain caller order, including duplicates. `position()` returns the current
-trading day, `handles()` borrows the slot handles, and `next_change()` returns the
-next trading-day boundary. `advance_to` skips rebuilding unchanged slots.
-`advance_and_get` checks the slot first, then rejects backward movement with
-`NonMonotonicTradingDate`; backward movement leaves state unchanged. A valid
-advance commits its date even when the requested slot returns `NoVersionAt` or
-`UnsupportedFeeRule`. Other slots remain usable.
+---
 
-Python exposes these methods with the same names; snapshots expose numeric values
-and status as properties. `resolve_id(int)` rejects `bool`, negative values and
-values above `u32::MAX`. `fee_history` / `spec_history` accept a handle or an
-unambiguous symbol and return lists. `handles_on` returns a handle list.
-`trading_day_cursors` and its advancement methods accept a date string or
-`datetime.date`, never `datetime.datetime`; the `position` and `next_change` properties
-return dates. `fee_at` accepts an instant string, a timezone-aware
-`datetime.datetime`, or signed 64-bit Unix nanoseconds, never a plain date. `FeeCursors.position` returns a
-`datetime.datetime`, `position_unix_nanos` returns the exact integer position,
-and both cursor classes expose an immutable `handles` tuple. `Client.config` returns its
-`DownloadConfig`.
+## 1. Quick Start (L1)
 
-## Batch 3 record builders
+### Rust (`future_meta::prelude::*`)
 
-`Contract`, `ContractSpec`, `ContractFee`, and `FeeArchive` now use
-`::builder(...)` followed by named setters and `.build()`. Their builder types
-are exported at the crate root. Optional fields start as `None`; `maybe_*`
-setters accept an `Option` and can clear a previously set value. Archive tables
-start empty. Builders do not sort or validate: call `canonicalize()` as needed
-and `validate()` before use.
+Enable the `download` feature for synchronous manifest/archive loading (`ureq 3` + `rustls`/`ring`, zero `tokio` dependency; wrap in `tokio::task::spawn_blocking` inside async runtimes). For pure offline `.fmeta.zst` loading, omit `download` (6 pure-Rust direct deps: `bincode`, `serde`, `sha2`, `thiserror`, `time`, `zstd`) and use `FutureMeta::from_encoded_file` / `from_encoded_bytes` / `from_reader`. Enable `update-state` (implied by `download`) to parse `update-state.json` offline without pulling in HTTP/TLS.
 
-Omitted fee legs default to `FeeSpec::Unknown { raw_text: None }`, never `Zero`,
-and trading status defaults to `TradingStatus::Unknown`. Specification lot and
-tick sizes default to `0.0`, deliberately rejected by `FeeArchive::validate()`
-until valid values are supplied. For fee and specification versions,
-`until(trading_date_to, effective_to)` sets both exclusive interval endpoints.
+```rust
+use future_meta::prelude::*;
 
-## Python 1.0 API closeout
+fn main() -> Result<(), FutureMetaError> {
+    let meta = load_default()?;
+    let day = TradingDate::parse("2026-10-30")?;
 
-`spec_on(target, date)` and `spec_at(target, at)` mirror the fee query methods;
-the old `spec` dispatcher is removed. Every instant API requires a timezone-aware
-`datetime` (naive values raise `ValueError`), an offset-aware RFC 3339 string, or
-signed 64-bit Unix nanoseconds. `spec_on` rejects `datetime` with `TypeError`.
+    // One call returns a flat, owned ContractState with contract, spec, margin, and fee rules:
+    let state = meta.get_on("SHFE.cu2701", day)?;
+    println!(
+        "id={}, lot_size={}, tick_value={}, buy_margin={}%",
+        state.contract_id,
+        state.lot_size,
+        state.tick_value(),
+        state.buy_margin_percent,
+    );
 
-`Contract.exchange` returns an `Exchange`, `Contract.local` returns the local
-symbol, and immutable contracts are hashable for dictionary/set use. Errors expose
-`ErrorCode` enum members that also compare equal to their string values; their
-repr includes the message and available structured fields. `future_meta.__version__`
-reports the native package version. Native classes cannot be subclassed.
+    // Estimate fees and margin directly on ContractState:
+    let open_fee = state.open_amount(75_000.0, 2.0)?;
+    let buy_margin = state.buy_margin_amount(75_000.0, 2.0);
+    println!("open 2 lots = {open_fee:.2} CNY, buy margin = {buy_margin:.2} CNY");
+    Ok(())
+}
+```
 
-`FutureMeta.from_encoded_bytes` accepts `bytes`, `bytearray`, `memoryview`,
-`mmap.mmap`, and other one-dimensional buffers whose items are one byte wide
-(for example `array('B')` or a strided `memoryview`). It copies the bytes out
-and releases the temporary view it created, even on failure, so a caller-owned
-`bytearray` can be resized afterwards; views the caller holds itself still
-count against resizing. Buffers that are not one-dimensional or whose items
-are wider than one byte raise `TypeError`.
+Runnable examples:
+- Quick start: `cargo run -p future-meta --features download --example quick_query -- SHFE.cu2701 2026-10-30`
+- Connectivity smoke test: `cargo run -p future-meta --features download --example online_smoke -- SHFE.cu2701 2026-10-30`
+- High-frequency cursor benchmark: `cargo run --release -p future-meta --example perf_smoke -- path/to/latest.fmeta.zst 1000000 100`
 
-Both cursor classes support `cursors[slot]`, negative indices and sequence
-iteration. Out-of-range indices raise `IndexError`; bools and slices raise
-`TypeError`. A valid slot can still raise `NO_VERSION_AT` or
-`UNSUPPORTED_FEE_RULE`. `current(slot)` retains its non-negative domain-index
-contract. Cursor state (`position`, `handles`, `next_change`, and instant cursor
-`position_unix_nanos` / `next_change_unix_nanos`) and `Client.config` are read-only
-properties; `snapshot()` and `refresh()` remain methods.
+### Python (`future_meta`)
 
-Cache prepared values per slot in Python hot loops, refreshing only at a boundary.
-Refresh slot by slot with `advance_and_get` so a slot that turns invalid at a
-boundary (no version, unknown fee rule) fails only that slot instead of
-aborting the whole tick loop; `list(cursors)` is only suitable when every
-slot stays valid for the whole run:
+`crates/future-meta-py` builds `future_meta` via `PyO3 0.29 + maturin` (`abi3-py310`, Python 3.10+), releasing the GIL (`py.detach`) during I/O and decompression, and shipping PEP 561 stubs ([__init__.pyi](../crates/future-meta-py/python/future_meta/__init__.pyi) and [ops.pyi](../crates/future-meta-py/python/future_meta/ops.pyi)).
 
 ```python
-def refresh_prepared(cursors, unix_nanos):
-    prepared = []
-    for slot in range(len(cursors)):
-        try:
-            prepared.append(cursors.advance_and_get(slot, unix_nanos))
-        except future_meta.FutureMetaError:
-            prepared.append(None)
-    return prepared
+import datetime as dt
+import future_meta
 
-cursors = meta.cursors(handles, first_unix_nanos)
-prepared = refresh_prepared(cursors, first_unix_nanos)
-nc = cursors.next_change_unix_nanos
-for unix_nanos, slot, price, lots in ticks:
-    if nc is not None and unix_nanos >= nc:
-        prepared = refresh_prepared(cursors, unix_nanos)
-        nc = cursors.next_change_unix_nanos
-    if prepared[slot] is not None:
-        cost += prepared[slot].open_amount(price, lots)
+meta = future_meta.load()
+state = meta.get_on("SHFE.cu2701", dt.date(2026, 10, 30))
+print(state.contract_id, state.lot_size, state.buy_margin_percent)
+print("open 2 lots @ 75000:", state.open_amount(75_000.0, 2.0))
+print("buy margin 2 lots @ 75000:", state.buy_margin_amount(75_000.0, 2.0))
 ```
 
-## Synchronous Download & Refresh (`download` feature)
+---
 
-`future-meta` `0.10+` removes all `async fn` and `tokio` dependencies from the public API. Behind the optional `download` feature, it uses synchronous `ureq 3` with `rustls` + `ring` and standard library `File::try_lock` content-addressed disk caching (MSRV Rust `1.89`). Inside an async runtime such as Tokio, wrap `load` or `Client::load` / `Client::refresh` in `tokio::task::spawn_blocking`.
+## 2. Full-State Queries, Cross-Sections & Disambiguation (L1)
 
-```rust
-use std::sync::Arc;
-use future_meta::{Client, DownloadConfig, TradingDate};
+### Flat `ContractState`
 
-let client = Arc::new(Client::load(DownloadConfig::default())?);
-let day = TradingDate::parse("2026-10-30")?;
-let mut handle = client.snapshot().resolve_on("SHFE.cu2701", day)?;
+`get_on(target, date)` and `get_at(target, at)` return an owned, flat `ContractState` combining contract identity, specification, margins, fee legs, and the **joint intersection interval** `[trading_date_from, trading_date_to)` / `[effective_from, effective_to)` of the matched fee and specification versions:
 
-// Run at an explicit refresh boundary (never inside a tick loop):
-if client.refresh()? {
-    handle = client.snapshot().resolve_on("SHFE.cu2701", day)?;
-}
-let meta = client.snapshot();
-let contract = meta.contract(handle)?;
-```
+- **Unified target**: Rust uses sealed traits `ContractTarget` (`ContractHandle`, `&ContractHandle`, `&str`, `&String`, `&ContractSymbol`) and `ProductTarget` (`&str`, `&String`, `ProductSymbol`, `&ProductSymbol`); Python accepts `str | ContractHandle`.
+- **Direct estimation methods**: `tick_value()`, `buy_margin_ratio()`, `sell_margin_ratio()`, `buy_margin_amount(price, lots)`, `sell_margin_amount(price, lots)`, `open_amount(price, lots)`, `close_yesterday_amount(price, lots)`, `close_today_amount(price, lots)`, `intraday_open_amount(price, lots)`, `effective_intraday_open_amount(price, lots)`, plus `prepare() -> Result<PreparedContract, FutureMetaError>`.
+- **Unknown fee rules**: `get_on` / `get_at` / `all_on` / `all_at` succeed even when a fee leg is `FeeSpec::Unknown { raw_text }`; calling the corresponding `*_amount(...)` leg or `prepare()` returns `UnsupportedFeeRule` so unknown rules never silently calculate as `0.0`.
+- **Exact `+0.0` zero-fee invariant**: Any leg with `FeeSpec::Zero` returns exact `+0.0` (never `-0.0`) for all finite `(price, lots)` inputs.
+- **Clearing-house escape hatch**: All `*_amount` methods use IEEE 754 `f64` estimation arithmetic without exchange/broker rounding rules. For settlement reconciliation, read raw fields (`open_fee`, `close_yesterday_fee`, `close_today_fee`, `intraday_open_fee`, `lot_size`, `tick_size`, `buy_margin_percent`, `sell_margin_percent`) and calculate with decimal arithmetic (`rust_decimal` / `decimal.Decimal`).
 
-- `Client::snapshot()` returns a cheap `Arc` clone of the immutable `FutureMeta` and never panics or fails.
-- `Client::refresh()` serializes network refresh work outside the snapshot read lock and returns `Ok(false)` on HTTP `304 Not Modified` or unchanged archive SHA-256 without touching disk or replacing the active snapshot token.
-- `Client` is `Send + Sync` and does not implement `Clone`; share an instance via `Arc<Client>`. Handles are bound to the snapshot generation that produced them and cannot be reused across a changed `refresh()` snapshot.
-- `load(DownloadConfig::default())` provides a one-shot convenience wrapper over `Client::load(config)?.snapshot()`.
+### Full-Market, Product & Timeline Queries
 
-## Core Primitives & Domain Model
+- **Full-market cross-section**: `all_on(date)` / `all_at(at)` return `Result<Vec<ContractState>, FutureMetaError>` (`list[ContractState]` in Python) in ascending `ContractId` order for all fee-covered contracts with `trading_status != TradingStatus::NotTrading` (retaining `TradingStatus::Unknown` and DCE monthly-average `F` contracts). Both reject dates/instants before history with `BeforeHistory`.
+- **Per-product cross-section**:
+  - Rust: `product_on(product, date)` and `product_at(product, at)` (checks `ParseSymbol` -> `UnknownProduct` -> `BeforeHistory`).
+  - Python: `all_on(date, product="DCE.l")` and `all_at(at, product="DCE.l")`.
+- **Contract timeline**: `history(target)` returns all piecewise-constant joint `(fee, spec)` `ContractState` intervals for one contract identity in ascending order (empty for pending-listing contracts with no fee versions yet; returns `AmbiguousContract` if given a multi-generation symbol string).
 
-All public symbols are re-exported flat from the crate root (`#![forbid(unsafe_code)]`; `time 0.3` is purely private):
+### Multi-Generation Disambiguation
 
-- **`TradingDate`**: `Copy` calendar date primitive (`0001-01-01..=9999-12-31`, `from_ymd`, `parse`, `year`, `month`, `day`, `next_day`, `prev_day`). Does not convert implicitly from `Timestamp`.
-- **`Timestamp`**: `#[repr(transparent)]` `Copy` wrapper over signed `i64` Unix nanoseconds (`from_unix_nanos`, `from_unix_secs`, `parse`, `unix_nanos`, `unix_secs`, `subsec_nanos`, `Display` in fixed `+08:00`). Rejects offsets missing timezone information or > 9 fractional digits.
-- **Concrete Symbols**: `Exchange`, `ContractId`, `ContractSymbol`, `ProductSymbol`, and `NonContractKind`.
-  - Concrete symbols (`SHFE.cu2701`, `CZCE.SR701`, `DCE.l2611F`, `DCE.pp2611F`, `DCE.v2611F`) retain uppercase `F` for monthly-average futures.
-  - Main-continuous/index/option/spread aliases (`KQ.m@...`, `KQ.i@...`) fail with `ParseSymbolError::NotConcreteContract`.
-- **Records (`#[non_exhaustive]` with `::builder(...)` constructors)**:
-  - `Contract { id, symbol, listing_date, expiry_date }` + `Contract::is_active_on(date)` (date boundary check; `None` indicates unknown endpoint).
-  - `ContractSpec { contract_id, lot_size, tick_size, trading_date, trading_date_to, effective_from, effective_to }` + `ContractSpec::tick_value()`.
-  - `ContractFee { contract_id, buy_margin_rate, sell_margin_rate, open_fee, close_yesterday_fee, close_today_fee, intraday_open_fee, trading_status, trading_date, trading_date_to, effective_from, effective_to }`.
-  - `FeeSpec` enum: `CnyPerLot { amount }`, `TurnoverRatePerTenThousand { rate }`, `Zero`, `Unknown { raw_text }`.
-  - `FeeArchive`: holds `generated_at` (nanosecond precision preserved), `history_start`, `last_fee_change_date`, `history_start_instant`, `contracts`, `specs`, `fees`, plus `canonicalize()`, `validate()`, `encode()`, `decode()`.
+A concrete `ContractSymbol` can recur across decades (for example, `CZCE.SR801` listed `2017-01-17..=2018-01-15` vs. `2027-01-18..=2028-01-14`):
 
-## Contract Identity Disambiguation
+- `meta.resolve(symbol)` succeeds only when a single generation exists; otherwise it returns `AmbiguousContract { symbol, candidates }` where `candidates` carries each generation's `ContractCandidate { contract_id, listing_date, expiry_date }` in lifecycle order.
+- `meta.resolve_on(symbol, date)` selects the unique generation active on `date` (`listing_date..=expiry_date`).
+- `meta.resolve_id(contract_id)` resolves a permanent `ContractId` directly (`Option<ContractHandle>` / `ContractHandle | None`).
+- `get_on(symbol, date)` disambiguates via `resolve_on(symbol, date)`; `get_at(symbol, at)` searches `[effective_from, effective_to)` across generations without converting `Timestamp` to a calendar date.
 
-A `ContractSymbol` can be reused across decades (for example, historical `CZCE.SR801` listed `2017-01-17..=2018-01-15` vs. `2027-01-18..=2028-01-14`).
+### Query Boundary Semantics
 
-- `meta.resolve(symbol)` succeeds only when the symbol uniquely identifies a single contract in the snapshot; if multiple generations exist, it returns `FutureMetaError::AmbiguousContract`.
-- `meta.resolve_on(symbol, date)` selects the unique generation active on `date` (`Contract::is_active_on(date)`).
-- `fee_on_by_symbol` and `spec_on_by_symbol` disambiguate via `resolve_on(symbol, date)`.
-- `fee_at_by_symbol` and `spec_at_by_symbol` search `[effective_from, effective_to)` intervals across generations matching that symbol without converting `Timestamp` to a calendar date.
-
-## Queries & Query Boundary Semantics
-
-| Method (Rust) | Axis | Lower Bound |
+| Method (Rust / Python) | Axis | Lower Bound |
 | --- | --- | --- |
-| `fee_on` / `fee_on_by_symbol` | `TradingDate` (`[trading_date, trading_date_to)`) | `date < history_start` -> `BeforeHistory` |
-| `spec_on` / `spec_on_by_symbol` | `TradingDate` (`[trading_date, trading_date_to)`) | `date < history_start` -> `BeforeHistory` |
-| `fee_at` / `fee_at_by_symbol`, `spec_at` / `spec_at_by_symbol` | `Timestamp` (`[effective_from, effective_to)`) | `at < history_start_instant` -> `BeforeHistory` |
-| `fees_on(product, date)` / `handles_on(product, date)` | `TradingDate` (ID ascending, excludes `NotTrading`) | `date < history_start` -> `BeforeHistory` |
-| `prepare_fees(handles, date)` | `TradingDate` (`fee_on` * `spec_on.lot_size`) | `date < history_start` -> `BeforeHistory` |
+| `get_on` / `all_on` / `product_on` | `TradingDate` (`[trading_date_from, trading_date_to)`) | `date < history_start` -> `BeforeHistory` |
+| `get_at` / `all_at` / `product_at` | `Timestamp` (`[effective_from, effective_to)`) | `at < history_start_instant` -> `BeforeHistory` |
 | `cursors(handles, start)` | `Timestamp` (both fee & spec `[effective_from, effective_to)`) | `start < history_start_instant` -> `BeforeHistory` |
-| `trading_day_cursors(handles, start)` | `TradingDate` (fee and spec intervals) | `start < history_start` -> `BeforeHistory` |
+| `trading_day_cursors(handles, start)` | `TradingDate` (both fee & spec intervals) | `start < history_start` -> `BeforeHistory` |
 
-### Owned `FeeCursors` Hot Path (Rust)
+---
 
-`FeeCursors` is `'static` (clones the internal `Arc` of `FutureMeta`), tracks both fee and specification version boundaries simultaneously, and isolates per-slot gaps or `Unknown` fee legs:
+## 3. High-Frequency Backtest Cursors & `PreparedContract` (L2)
+
+Both `Cursors` (timestamp-keyed) and `TradingDayCursors` (trading-day-keyed) are owned (`'static`), accept `ContractHandle` or `Option<ContractHandle>` (`ContractHandle | None` in Python) per slot, track fee and specification transitions simultaneously, preserve caller slot order (including duplicates), and isolate per-slot `NoVersionAt`, `UnsupportedFeeRule`, and `UnmappedSlot` errors without aborting other slots.
+
+`PreparedContract` is a compact, heap-free, `Copy` snapshot exposing `contract_id()`, `lot_size()`, `tick_size()`, `tick_value()`, `trading_status()`, `buy_margin_ratio()`, `sell_margin_ratio()`, and the pre-multiplied `*_amount(price, lots)` methods.
+
+### Rust `Cursors` Hot Path & `get_or_peek`
 
 ```rust
-use future_meta::{FutureMeta, Timestamp, TradingDate};
+use future_meta::{Cursors, Timestamp, TradingDate};
 
 let day = TradingDate::parse("2026-10-30")?;
 let handles = [
     meta.resolve_on("SHFE.cu2701", day)?,
     meta.resolve_on("DCE.m2701", day)?,
 ];
-let mut cursors = meta.cursors(handles, Timestamp::parse("2026-10-29T21:00:00+08:00")?)?;
+let mut cursors: Cursors = meta.cursors(handles, Timestamp::parse("2026-10-29T21:00:00+08:00")?)?;
 
 for &(unix_nanos, slot, price, lots) in ticks {
     let at = Timestamp::from_unix_nanos(unix_nanos);
     if cursors.next_change().is_some_and(|nc| at >= nc) {
         cursors.advance_to(at)?;
     }
-    let fee = cursors.current(slot)?;
-    let _cost = fee.open_amount(price, lots);
+    let prepared = cursors.current(slot)?;
+    let _cost = prepared.open_amount(price, lots);
+}
+
+// For merged multi-exchange tick feeds with rare millisecond clock jitter:
+let jitter_prepared = cursors.get_or_peek(0, slightly_earlier_ts)?;
+```
+
+### Rust `TradingDayCursors` (Feed-Supplied Trading Day)
+
+```rust
+let day = TradingDate::parse("2026-10-30")?;
+let pool: Vec<_> = meta.product_on("SHFE.cu", day)?.into_iter().map(|s| s.handle).collect();
+let mut cursors = meta.trading_day_cursors(pool, day)?;
+let prepared = cursors.advance_and_get(0, day)?;
+let opening_fee = prepared.effective_intraday_open_amount(75_000.0, 2.0);
+let margin = prepared.buy_margin_amount(75_000.0, 2.0);
+```
+
+### Python Hot Loop with `advance_and_get_all`
+
+Cache prepared values per slot in Python loops and refresh all slots in a single call only when crossing `next_change_unix_nanos`. Both `current_all()` and `advance_and_get_all(at)` return an immutable `tuple[PreparedContract | FutureMetaError, ...]`, keeping per-tick reads (`prepared[slot]`) purely inside CPython without crossing FFI:
+
+```python
+cursors = meta.cursors(handles, first_unix_nanos)
+prepared = cursors.current_all()
+nc = cursors.next_change_unix_nanos
+
+for unix_nanos, slot, price, lots in ticks:
+    if nc is not None and unix_nanos >= nc:
+        prepared = cursors.advance_and_get_all(unix_nanos)
+        nc = cursors.next_change_unix_nanos
+    item = prepared[slot]
+    if not isinstance(item, future_meta.FutureMetaError):
+        cost += item.open_amount(price, lots)
+```
+
+### Cursor Semantics & Night-Session Call Auction
+
+- `advance_to` / `advance_and_get` / `advance_and_get_all` reject backward movement with `NonMonotonicTimestamp` (or `NonMonotonicTradingDate`) without modifying cursor state.
+- `Cursors::get_or_peek(slot, at)` advances normally when `at >= position()`; when `at < position()` (and `at >= history_start_instant()`), it evaluates `at` via binary search without mutating `position()` or cached slot state.
+- `advance_and_get` checks `slot < len()` before monotonicity; once both pass, the new position is committed even if that slot yields `NoVersionAt`, `UnsupportedFeeRule`, or `UnmappedSlot`.
+- **Night-session call auctions (`20:55–20:59`)**: Pure calendar transitions switch at `T 21:00:00+08:00` between consecutive weekdays (or `D 00:00:00+08:00` across multi-day weekday holidays). If you need call-auction fees keyed by the feed's trading day `D`, use `trading_day_cursors(handles, d)` or `get_on(target, d)` / `all_on(d)`.
+
+---
+
+## 4. Long-Running Service Refresh & Atomic `rebind_to` (L2)
+
+`Client` is `Send + Sync` (share across Rust threads with `Arc<Client>`; deliberately not `Clone`). `Client::snapshot()` returns a cheap `Arc` clone of the active `FutureMeta` and never panics or fails.
+
+Handles are bound to the snapshot generation that produced them; passing a stale handle to another snapshot fails with `InvalidHandle { handle_token, current_token, contract_id, symbol }`. For cursor-driven engines, **prefer `cursors.rebind_to(&new_meta)`** over manually filtering `remap_handles(...)` (never `.flatten()` a slot-indexed `Vec<Option<ContractHandle>>`, which silently shifts slot indices):
+
+```rust
+use std::sync::Arc;
+use future_meta::prelude::*;
+
+let client = Arc::new(Client::load(DownloadConfig::default())?);
+let mut meta = client.snapshot();
+let day = TradingDate::parse("2026-10-30")?;
+let handles = [meta.resolve_on("SHFE.cu2701", day)?];
+let mut cursors = meta.cursors(handles, Timestamp::parse("2026-10-29T21:00:00+08:00")?)?;
+
+// At an explicit refresh boundary (never inside a tick loop):
+if let Some(new_meta) = client.refresh_snapshot()? {
+    let outcome = cursors.rebind_to(&new_meta)?;
+    if outcome.has_unmapped() {
+        eprintln!("unmapped slots: {:?}", outcome.unmapped);
+    }
+    cursors = outcome.cursors; // exact same length & slot indices preserved
+    meta = new_meta;
 }
 ```
 
-- `advance_and_get(slot, at)` validates `slot < cursors.len()`, rejects backward movement (`NonMonotonicTimestamp`), advances `self.last = at`, rebuilds slots only when `at >= next_change`, and returns `&PreparedFee` for `slot`.
-- Daily rule transitions occur at `T 21:00:00+08:00` when `T` and `D` are consecutive weekdays (`weekday_neighbor(T, 1) == D`), or `D 00:00:00+08:00` across multi-day weekday holidays.
-- Night-session call auctions (`20:55-20:59`) occur 1 minute before the `21:00:00+08:00` transition; if you need the call-auction fee for trading day `D`, use `trading_day_cursors(handles, d)` with your feed's trading day, or call `fee_on(handle, d)` / `prepare_fees([handle], d)`.
-
-## Python Bindings (`future_meta`)
-
-`crates/future-meta-py` builds `future_meta` via `PyO3 0.29 + maturin` (`abi3-py310`, Python 3.10+), releasing the GIL (`py.detach`) for I/O and decompression, and exposing typed PEP 561 stubs ([__init__.pyi](../crates/future-meta-py/python/future_meta/__init__.pyi)) and `py.typed`.
-
 ```python
-import datetime as dt
-import future_meta
+client = future_meta.Client.load()
+meta = client.snapshot()
+handles = [meta.resolve_on("SHFE.cu2701", "2026-10-30")]
+cursors = meta.cursors(handles, "2026-10-29T21:00:00+08:00")
 
-meta = future_meta.load(future_meta.DownloadConfig())
-cu = meta.resolve_on("SHFE.cu2701", dt.date(2026, 10, 30))
-
-# Trading-day queries accept str ("YYYY-MM-DD") or datetime.date (NOT datetime.datetime)
-fee = meta.fee_on(cu, dt.date(2026, 10, 30))
-spec_day = meta.spec_on(cu, dt.date(2026, 10, 30))
-
-# Instant queries accept RFC 3339 str (with offset), timezone-aware datetime.datetime, or i64 unix_nanos
-spec_inst = meta.spec_at(cu, "2026-10-29T21:00:00+08:00")
-cursors = meta.cursors([cu], "2026-10-29T21:00:00+08:00")
-prepared = cursors.advance_and_get(0, 1793278800_000_000_000)
-cost = prepared.open_amount(75000.0, 2.0)
+updated = client.refresh_snapshot()
+if updated is not None:
+    outcome = cursors.rebind_to(updated)
+    if outcome.has_unmapped:
+        print("unmapped:", [(u.slot, u.contract_id, u.symbol) for u in outcome.unmapped])
+    cursors = outcome.cursors
+    meta = updated
 ```
 
-### Python Type & Error Contract
+- `Client::refresh_snapshot()` returns `Ok(None)` (`None` in Python) on HTTP `304 Not Modified` or unchanged archive SHA-256 without touching disk or replacing `handle_token`. `Client::refresh() -> Result<bool>` remains available.
+- `FutureMeta::remap_handle(old)` has an O(1) fast path when `old` already belongs to `self`, and otherwise resolves `old.contract_id()` in `self`.
+- `DownloadConfig::default()` reads `FUTURE_META_CACHE_DIR` on each construction (falling back to `std::env::temp_dir().join("future-meta-cache")`). Custom mirror servers can configure `with_update_state_url(...)` alongside `with_manifest_url(...)`.
 
-- **Date/Instant Type Matrix**:
-  - `resolve_on`, `fee_on`, `fees_on`, `handles_on`, `prepare_fees`, `trading_day_cursors` (plus `TradingDayCursors.advance_to` / `advance_and_get`), and `Contract.is_active_on` accept `"YYYY-MM-DD"` strings or `datetime.date` (excluding `datetime.datetime`, which raises `TypeError`).
-  - `spec_on(target, date)` accepts `"YYYY-MM-DD"` / `datetime.date`; `spec_at(target, at)` accepts offset-aware RFC 3339 strings, timezone-aware `datetime.datetime`, or signed 64-bit Unix nanoseconds. Naive `datetime` and offsetless time strings raise `ValueError`.
-  - `fee_at`, `spec_at`, `cursors(handles, start)`, and `FeeCursors.advance_to` / `advance_and_get` accept offset-aware RFC 3339 strings, timezone-aware `datetime.datetime`, or signed 64-bit `int` Unix nanoseconds (`bool` and `datetime.date` raise `TypeError`; naive `datetime`, offsetless time strings, and out-of-range `i64` raise `ValueError`).
-- **Enums & Error Properties**:
-  - `Exchange`, `TradingStatus`, `FeeKind`, and `ErrorCode` subclass `str, enum.Enum` with `str(e) == e.value`.
-  - All SDK errors raise `future_meta.FutureMetaError` with `.code: ErrorCode` (including `NON_MONOTONIC_TRADING_DATE`), `.subcode` (`PARSE_SYMBOL` / `INVALID_ARCHIVE`), `.non_contract_kind`, `.contract_id`, `.symbol`, and `.leg`.
+---
 
-## Unreleased breaking changes (next release)
+## 5. Operations, Diagnostics & Verification Checkpoints (`ops`, L3)
 
-The following changes ship with the next release (version bump and `CHANGELOG`
-entry land at release time):
+Verification progress (`checked_through`, `exceptions`) is deliberately decoupled from immutable `FutureMeta` snapshots so daily no-change checks preserve archive SHA-256 and HTTP `304` stability.
 
-- Rust constructors `Contract::new` / `ContractSpec::new` / `ContractFee::new` /
-  `FeeArchive::new` are removed; use `::builder(...).build()` (see Batch 3).
-- `TradingDate::from_ymd` / `parse` and `Timestamp::parse` / `from_unix_secs`
-  (and their `FromStr` impls) return `ParseDateError` / `ParseTimestampError`;
-  `TradingDate::next_day()` / `prev_day()` return `Option<TradingDate>`.
-- `ContractSymbol` no longer implements `Deref<Target = str>`; use `as_str()`
-  or `AsRef<str>`. `PreparedFee` is no longer `#[repr(C)]` and gained
-  tick-size, margin-ratio, and trading-status accessors.
-- Error `Display` texts changed (variant and leg names render in display form
-  instead of `Debug`); match on error variants/codes, not message text.
-- Python: `FutureMeta.spec(...)` is removed (use `spec_on` / `spec_at`);
-  `FeeCursors.next_change()` / `next_change_unix_nanos()` are now read-only
-  properties; naive `datetime` values raise `ValueError` (pass a
-  timezone-aware value); unknown `FutureMetaError(code="...")` strings
-  degrade to `ErrorCode.UNKNOWN` instead of raising `ValueError`.
+### Archive Validation & Snapshot Diagnostics (100% Offline)
 
-## 0.9 -> 0.10 Migration Table
+- `meta.diagnostics()` returns `SnapshotDiagnostics { schema_version, archive_sha256, handle_token, contract_count, generated_at, history_start, history_start_instant, last_fee_change_date }` (`archive_sha256` is `Some([u8; 32])` when decoded from bytes/file/reader/download, and `None` for in-memory `FutureMeta::from_archive`).
+- `ops::validate_archive_bytes(bytes)` and `ops::validate_archive_file(path)` stream-decode, verify all Schema 5 invariants, and return `ArchiveSummary` (including compressed `archive_sha256` / `archive_sha256_hex()`).
 
-| 0.9.x API | 0.10+ Replacement |
+### `UpdateState` & `CoverageReport`
+
+`UpdateState` parses schema-2 `update-state.json` (via `Client::fetch_update_state()` using conditional ETag caching without touching `Client::snapshot()`, or offline via `UpdateState::from_file` / `from_json_bytes` under the `update-state` or `download` feature):
+
+```rust
+use future_meta::ops::CoverageDateStatus;
+
+let update_state = client.fetch_update_state()?;
+let report = update_state.check(&meta, "SHFE.cu2701", day)?;
+println!(
+    "date_status={:?}, assumed_expiry={}, without_observations={}, archive_matches={:?}, fully_verified={}",
+    report.date_status,
+    report.assumed_expiry,
+    report.without_observations,
+    report.archive_matches,
+    report.is_fully_verified(),
+);
+```
+
+```python
+from future_meta import ops
+
+update_state = client.fetch_update_state()
+report = update_state.check(meta, "SHFE.cu2701", "2026-10-30")
+print(report.date_status, report.assumed_expiry, report.without_observations, report.is_fully_verified)
+```
+
+- Because pending contracts in production frequently carry **both** `assumed_expiry` and `without_observations` simultaneously, `CoverageReport` exposes them as independent booleans alongside `date_status` (`BeforeHistory` / `Covered` / `BeyondCheckedThrough`) and `archive_matches` (`Option<bool>`).
+- `report.is_fully_verified()` is `true` only when `date_status == Covered`, `!assumed_expiry`, `!without_observations`, and `archive_matches == Some(true)`. When starting from a `ContractState`, pass `state.handle` into `update_state.check(&meta, state.handle, date)` so both `history_start` and snapshot digest verification are included. For multi-generation reused symbols (e.g. `CZCE.SR801`) on a non-active date, pass a resolved `ContractHandle` so the target generation is unambiguous.
+- `DownloadConfig::effective_update_state_url()` (Python `config.effective_update_state_url`) returns either the explicit `update_state_url` override or the sibling `.../update-state.json` URL derived from a `.../manifest.json` manifest URL. Call `client.refresh_snapshot()` before comparing `archive_matches` if you want the snapshot synchronized with the latest checkpoint.
+
+---
+
+## 6. Types, Time Axes, Units & Error Codes Reference
+
+### Core Primitives & Units
+
+- **`TradingDate`**: `Copy` calendar date (`0001-01-01..=9999-12-31`, `from_ymd`, `parse`, `FromStr`, `year`, `month`, `day`, `next_day() -> Option<TradingDate>`, `prev_day() -> Option<TradingDate>`). Never derived implicitly from `Timestamp`.
+- **`Timestamp`**: `#[repr(transparent)]` `Copy` wrapper over signed `i64` Unix nanoseconds (`from_unix_nanos`, `from_unix_secs`, `parse`, `FromStr`, `unix_nanos`, `unix_secs`, `subsec_nanos`, `Display` in fixed `+08:00`). Rejects missing offsets or > 9 fractional digits.
+- **Concrete Symbols**: `Exchange` (`Exchange::ALL`, `AsRef<str>`), `ContractId` (`From<u32>`, `u32::from`), `ContractSymbol` (`as_str()`, `AsRef<str>`, `Borrow<str>`, `TryFrom<&str>`, `TryFrom<String>`, `is_monthly_average()`), `ProductSymbol`, `NonContractKind`. Retains uppercase `F` for DCE monthly-average futures (`DCE.l2611F`, `DCE.pp2611F`, `DCE.v2611F`); `KQ.m@...` / `KQ.i@...` fail with `ParseSymbolError::NotConcreteContract`.
+- **Margins**: `ContractState.buy_margin_percent` / `sell_margin_percent` are mandatory non-optional percentages in `0.0..=100.0` (e.g., `12.0` for 12%; unlike fees, margins do not have an `Unknown` sentinel and `FeeArchive::validate()` rejects missing margins). `buy_margin_ratio()` / `sell_margin_ratio()` return decimal ratios (`0.12`). `PreparedContract` stores pre-converted decimal ratios.
+- **Universe Enumeration & `ContractState` Equality**: `meta.handles()` returns all contract handles in the snapshot in ascending `ContractId` order (including not-yet-listed, `NotTrading`, and expired contracts), and `meta.validate_handle(handle)` verifies snapshot ownership in O(1). By contrast, `all_on` / `all_at` / `product_on` / `product_at` filter out `NotTrading` and uncovered contracts, while `get_on` / `get_at` return the target contract even if `NotTrading`. Derived `ContractState` equality (`PartialEq` / `==`) includes `handle` (with its snapshot token); compare business fields or `PreparedContract` across snapshots.
+- **Fees & Intraday Open Fee**: `open_fee`, `close_yesterday_fee`, `close_today_fee: FeeSpec`; `intraday_open_fee: Option<FeeSpec>` (`None` on SHFE/INE/CZCE/CFFEX where exchanges do not publish a separate intraday open fee; `Some(...)` on DCE/GFEX). A separately published `intraday_open_fee` **replaces** the ordinary opening fee (never added); `effective_intraday_open_amount` falls back to `open_amount` when `None`.
+- **Trading Status**: `TradingStatus` (`Trading` / `NotTrading` / `Unknown`). Note that the six exchanges' daily settlement parameter tables do not publish a uniform halted flag, so current official daily-update archives populate `TradingStatus::Unknown`; do not treat it as an exchange market-open indicator.
+
+### Error Codes (Rust & Python Aligned)
+
+- Rust: `FutureMetaError::code(&self) -> ErrorCode` returns a stable `#[non_exhaustive]` `ErrorCode` enum with `as_str() -> &'static str` and `Display`. All 22 variants (including `UnmappedSlot` and `InvalidUpdateState`) are unconditionally available regardless of enabled features.
+- Python: All domain errors raise `future_meta.FutureMetaError` with `.code: ErrorCode` (22 Rust codes + `ErrorCode.UNKNOWN` fallback = 23 values), `.subcode`, `.non_contract_kind`, `.contract_id`, `.symbol`, `.leg: FeeLeg | None` (with `FeeLeg.UNKNOWN` fallback), `.candidates: tuple[ContractCandidate, ...] | None`, `.handle_token`, `.current_token`, and `.slot`. `Exchange`, `TradingStatus`, `FeeKind`, `FeeLeg`, `ErrorCode`, and `ops.CoverageDateStatus` subclass `str, enum.Enum` with `str(e) == e.value`.
+
+### Python Input Type Matrix & Buffer Protocol
+
+- **Trading-day arguments** (`resolve_on`, `get_on`, `all_on`, `trading_day_cursors`, `TradingDayCursors.advance_*`, `ops.UpdateState.{is_date_covered, check}`): accept `"YYYY-MM-DD"` or `datetime.date`; reject `datetime.datetime` statically (via `@overload` + `@deprecated -> NoReturn` in `.pyi`, Python 3.10+ compatible) and at runtime (`TypeError`).
+- **Instant arguments** (`get_at`, `all_at`, `cursors`, `Cursors.{advance_*, get_or_peek}`): accept offset-aware RFC 3339 strings, timezone-aware `datetime.datetime`, or signed 64-bit Unix nanoseconds implementing `__index__` (e.g., `int`, `numpy.int64`). Reject `bool`, `float`, and `datetime.date` with `TypeError`; reject naive `datetime`, offsetless strings, and out-of-range `i64` with `ValueError`.
+- **Integer slot / ID arguments** (`resolve_id`, `cursors.current`, `cursors[slot]`, `advance_and_get`, `get_or_peek`): accept any `__index__` integer while explicitly rejecting `bool`.
+- **Buffer protocol**: `FutureMeta.from_encoded_bytes`, `ops.validate_archive_bytes`, and `ops.UpdateState.from_json_bytes` accept `bytes`, `bytearray`, `memoryview`, `mmap.mmap`, and any 1D byte-wide PEP 688 `Buffer`. Native classes are `@final`. For local editable builds, pass `PYO3_PYTHON="$PWD/.venv/bin/python" cargo build -p future-meta-py` (or use `maturin develop`) so the compiled extension matches the active interpreter.
+
+---
+
+## 7. Archive Authoring (L4, Rust Only)
+
+Raw Schema 5 archive records and builders live under `future_meta::authoring` (with `FeeArchive` also re-exported at the crate root for `FutureMeta::from_archive`):
+
+```rust
+use future_meta::authoring::{
+    Contract, ContractFee, ContractSpec, FeeArchive,
+};
+use future_meta::{ContractId, ContractSymbol, FeeSpec, Timestamp, TradingDate, TradingStatus};
+```
+
+- `Contract`, `ContractSpec`, `ContractFee`, and `FeeArchive` are `#[non_exhaustive]` and constructed via `::builder(...)` followed by named setters (`maybe_*` sets/clears optional fields; `until(trading_date_to, effective_to)` sets both exclusive interval endpoints) and `.build()`.
+- Omitted fee legs default to `FeeSpec::Unknown { raw_text: None }` (never `Zero`), omitted margins default to `None` (rejected by `FeeArchive::validate()` with `InvalidArchiveError::InvalidNumber` until explicitly set to finite `0.0..=100.0`), and `ContractSpec` lot/tick sizes default to `0.0` (rejected until set).
+- Builders do not sort or validate: call `archive.canonicalize()` and `archive.validate()?` before use. Derived `Deserialize` on `FeeArchive` does **not** call `validate()`.
+
+---
+
+## 8. Version Migration Appendix
+
+### 0.10.x -> 1.0 Convergence Changes
+
+- **Flat `ContractState` replaces single-axis readers**: `fee_on`, `fee_at`, `spec_on`, `spec_at`, `contract`, `contracts`, `fee_history`, `spec_history`, `fees_on`, `handles_on`, `prepare_fees`, and `prepare_fees_partial` are removed. Use `get_on`, `get_at`, `all_on`, `all_at`, `product_on` / `product_at` (Python `all_on(..., product=...)`), `handles`, `history`, and `trading_day_cursors` / `cursors`.
+- **Authoring records moved to `future_meta::authoring` (Rust) and removed from Python**: `Contract`, `ContractSpec`, `ContractFee`, and `*Builder` are no longer exported at the Rust crate root or in Python; `FutureMeta::diagnostics()` reports `contract_count` and snapshot metadata.
+- **Mandatory non-optional margins on `ContractState` & `PreparedContract`**: Wire Schema 5 binary encoding is unchanged, while `FeeArchive::validate()` now requires both `buy_margin_percent` and `sell_margin_percent` to be present (`0.0..=100.0`), making margin getters and `*_margin_amount` return plain `f64` / `float`.
+- **Hot-path renames & upgrades**: `PreparedFee` -> `PreparedContract` (now carrying `contract_id()`), `FeeCursors` -> `Cursors`, cursor constructors accept `Option<ContractHandle>` slots, `rebind_to` replaces manual `.flatten()` remapping, `Cursors::get_or_peek` handles out-of-order clock jitter, and Python `current_all()` / `advance_and_get_all()` return `tuple[PreparedContract | FutureMetaError, ...]`.
+- **Structured errors & `ops` module**: `AmbiguousContract` includes `candidates`, `InvalidHandle` includes `handle_token` / `current_token` / `contract_id` / `symbol`, new `UnmappedSlot` & `InvalidUpdateState` error codes, and operational verification lives in `future_meta::ops` / `future_meta.ops`.
+
+### 0.9.x -> 1.0 Migration Table
+
+| 0.9.x API | 1.0 Replacement |
 | --- | --- |
-| `load_or_fetch(cfg).await` / `DownloadClient::load(cfg).await` | `load(cfg)` / `Client::load(cfg)` (synchronous; use `spawn_blocking` in async contexts) |
+| `load_or_fetch(cfg).await` / `DownloadClient::load(cfg).await` | `load_default()` / `load(cfg)` / `Client::load(cfg)` (synchronous; use `spawn_blocking` in async contexts) |
 | `client.meta()` | `client.snapshot()` |
 | `meta.resolve_contract(sym)` | `meta.resolve(sym)` or `meta.resolve_on(sym, date)` |
-| `meta.contract(sym)` | Rust: `meta.contract(meta.resolve*(...)?)`; Python: `meta.contract(target)` |
-| `meta.contract_fee_on(sym, d)` / `contract_fee_for_handle_on(h, d)` | `meta.fee_on_by_symbol(sym, d)` / `meta.fee_on(h, d)` |
-| `meta.contract_fee_asof` / `contract_fee_at` | `fee_on*` (trading-day keyed), `fee_at*` (instant keyed), `cursors` / `trading_day_cursors` |
-| `meta.contract_spec_on` / `contract_spec_for_handle_at` | `meta.spec_on_by_symbol` / `meta.spec_at` |
-| `meta.underlying_fees_on(prod, d)` | `meta.fees_on(&ProductSymbol::parse(prod)?, d)` -> `(contract, fee)` |
-| `meta.for_trading_day(d)?.prepare_fee_book(hs)` | `meta.prepare_fees(hs, d)` |
+| `meta.contract_fee_on(sym, d)` / `contract_spec_on(sym, d)` | `meta.get_on(sym, d)` (flat `ContractState` with direct `*_amount` methods) |
+| `meta.contract_fee_asof` / `contract_spec_for_handle_at` | `meta.get_at(target, at)` or `meta.cursors(handles, start)` |
+| `meta.underlying_fees_on(prod, d)` | Rust `meta.product_on(prod, d)` / Python `meta.all_on(d, product=prod)` |
+| `meta.for_trading_day(d)?.prepare_fee_book(hs)` | `meta.trading_day_cursors(hs, d)` or `meta.all_on(d)` |
 | `meta.prepare_fee_cursors(hs, d, ns)` | `meta.cursors(hs, Timestamp::from_unix_nanos(ns))` |
-| `meta.contract(s).lot_size` / `.tick_size` / `.active` | `meta.spec_on(h, d)?.lot_size` & `.tick_size` / `contract.is_active_on(d)` |
-| `archive.history_end` (v4 metadata) | `meta.last_fee_change_date()` (checkpoint verification uses `update-state.json`) |
-| `AsOfError` / `UnsupportedSymbolKind` | `FutureMetaError` / `ParseSymbolError::NotConcreteContract` |
+| `archive.history_end` (v4 metadata) | `meta.last_fee_change_date()` (verification status via `ops::UpdateState`) |
+| `AsOfError` / `UnsupportedSymbolKind` | `FutureMetaError` (`code() -> ErrorCode`) / `ParseSymbolError::NotConcreteContract` |
 | Python `from_file` / `from_compressed_bytes` | `FutureMeta.from_encoded_file` / `FutureMeta.from_encoded_bytes` |
 | Python `.to_dict()` on model objects | Direct `@property` attribute reads |

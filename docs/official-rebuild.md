@@ -20,7 +20,7 @@ python3 scripts/collect_settle_params.py --offline \
 ## 新建数据库
 
 ```sh
-cargo run --release -p future-meta-daemon --features sqlite-tools -- rebuild-collected \
+cargo run --release -p future-meta-tools --features sqlite-tools -- rebuild-collected \
   --metadata-dir data --settle-dir data/rebuild-20261018/settle_params \
   --settlement-sources data/rebuild-20261018/evidence/settlement_sources.json \
   --out data/rebuilt-20261018.sqlite
@@ -45,8 +45,8 @@ Wire Schema 5 采用共享规格/费率/保证金字典、分合约时间戳与�
 发布 Schema 5 artifact 需要客户端升级至 SDK `0.10+`（`0.9.x` 会返回 `UnsupportedSchemaVersion`）。本次本地重建不会自动发布。
 
 ```sh
-cargo run -p future-meta-daemon --features sqlite-tools -- export --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public
-cargo run -p future-meta-daemon -- inspect-archive --archive data/rebuild-20261018/public/latest.fmeta.zst --out data/rebuild-20261018/public/inspect.json
+cargo run -p future-meta-tools --features sqlite-tools -- export --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public
+cargo run -p future-meta-tools -- inspect-archive --archive data/rebuild-20261018/public/latest.fmeta.zst --out data/rebuild-20261018/public/inspect.json
 ```
 
 普通 Rust 构建检查不需要 Python；Python 用于官方在线/离线采集、元数据生成及增量更新。上述本地 SQLite 命令（`rebuild-collected`、`export`、`verify-collected` 等）需显式启用 `--features sqlite-tools`，仅供本地历史重建与诊断；日常自动更新仅编译并使用默认纯 archive 核心（`update-archive` 等），不使用维护库，见 [部署说明](deployment.md)。
@@ -60,7 +60,7 @@ cargo run -p future-meta-daemon -- inspect-archive --archive data/rebuild-202610
 先用保留原文生成新增合约的规格、生命周期、参数及来源账本，再通过 `rebuild-collected` 和 `verify-collected` 构建仅包含新增合约的本地增补 archive。合并时绑定当前线上 archive SHA 和检查点：
 
 ```bash
-cargo run -p future-meta-daemon -- extend-archive \
+cargo run -p future-meta-tools -- extend-archive \
   --archive data/current/latest.fmeta.zst \
   --supplement data/supplement/latest.fmeta.zst \
   --baseline-sha256 <当前manifest中的SHA> \
@@ -75,7 +75,7 @@ cargo run -p future-meta-daemon -- extend-archive \
 ## 发布校验及覆盖边界
 
 ```sh
-cargo run -p future-meta-daemon --features sqlite-tools -- verify-collected --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public/coverage.json
+cargo run -p future-meta-tools --features sqlite-tools -- verify-collected --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public/coverage.json
 ```
 
 0.4.0 使用 schema 3，0.5.0 导出 schema 4。当前流程验证采集库关联，失败时保留诊断，不恢复旧第三方基线。

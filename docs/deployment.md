@@ -21,7 +21,7 @@ let config = future_meta::DownloadConfig::default()
 let meta = future_meta::load(config)?;
 ```
 
-长驻进程使用 `future_meta::Client::load(config)` 并在显式刷新点调用 `client.refresh()`：HTTP `304` 或 SHA 未变时返回 `Ok(false)` 并保留现有快照、连接池与句柄；SHA 变化时先完成 SHA 校验、Schema 5 解码、manifest 一致性核对与内容寻址缓存提交，再原子切换快照并返回 `Ok(true)`（此时应重新解析 `ContractHandle` 与 `FeeCursors`）。详见 [客户端 API](client-api.md#synchronous-download--refresh-download-feature)。
+长驻进程使用 `future_meta::Client::load(config)` 并在显式刷新点调用 `client.refresh_snapshot()`（或 `client.refresh()`）：HTTP `304` 或 SHA 未变时返回 `Ok(None)` / `Ok(false)` 并保留现有快照、连接池与句柄；SHA 变化时先完成 SHA 校验、Schema 5 解码、manifest 一致性核对与内容寻址缓存提交，再原子切换快照并返回 `Ok(Some(new_meta))` / `Ok(true)`（此时应调用 `cursors.rebind_to(&new_meta)` 原子迁移游标或重新映射 `ContractHandle`）。核查六所覆盖度与例外标签可调用 `client.fetch_update_state()`（条件 ETag 缓存，不更换快照）。详见 [客户端 API](client-api.md)。
 
 `manifest.generated_at` 是当前 archive 的生成时刻；`manifest.history_end` 表示最后一条费率版本的起始交易日（对应 `FutureMeta::last_fee_change_date()`），**不表示**最后核验日期。核验进度读取 `update-state.json`（`schema = 2`）：
 

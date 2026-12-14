@@ -26,7 +26,7 @@ Schema 5 的私有传输规范实现在 `crates/future-meta/src/wire.rs`（`FeeA
 1. 合约 `id` 唯一；同名多代合约必须具备完整且互不重叠的 `[listing_date, expiry_date]` 闭区间，跨代 `specs`/`fees` 的时刻范围不得重叠；
 2. 若存在 `listing_date` 与 `expiry_date`，须满足 `listing_date <= expiry_date` 且 `expiry_date` 的 `21:00:00+08:00` 落在 `Timestamp` 值域内；
 3. 所有 `specs`/`fees` 引用的 `contract_id` 均存在于 `contracts`；
-4. `lot_size` / `tick_size` 有限且 `> 0.0`；`buy_margin_rate` / `sell_margin_rate` 非负（排除 `-0.0`）且 `<= 100.0`；
+4. `lot_size` / `tick_size` 有限且 `> 0.0`；`buy_margin_percent` / `sell_margin_percent` 均须存在（非 `None`）、有限、非负（排除 `-0.0`）且 `<= 100.0`（Wire Schema 5 `margins_dict` 保持 `Vec<(Option<f64>, Option<f64>)>` 线格式不变，兼容现网数据包）；
 5. 所有 `FeeSpec` 为规范形式（正/负零费率统一为 `FeeSpec::Zero`，不允许 `CnyPerLot(0.0)` 等冗余零腿或负数/`NaN`/`Inf`）；
 6. 全部业务边界均为整秒（`subsec_nanos() == 0`），仅 `generated_at` 可带亚秒；
 7. `fees` 非空，`history_start` 与 `last_fee_change_date` 精确等于全库最小/最大费率起始交易日，且 `history_start_instant` 不晚于 `history_start 00:00:00+08:00` 且不早于首个起始日的任一版本；
@@ -63,10 +63,10 @@ Schema 5 的私有传输规范实现在 `crates/future-meta/src/wire.rs`（`FeeA
 维护库迁移与 Schema 5 导出命令如下（使用隔离副本或测试输出目录）：
 
 ```bash
-cargo run --release -p future-meta-daemon --features sqlite-tools -- export \
+cargo run --release -p future-meta-tools --features sqlite-tools -- export \
   --db data/rebuilt.sqlite --out data/exported-v5
 
-cargo run --release -p future-meta-daemon -- inspect-archive \
+cargo run --release -p future-meta-tools -- inspect-archive \
   --archive data/exported-v5/latest.fmeta.zst --out data/exported-v5/inspect.json
 ```
 
