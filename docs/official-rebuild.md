@@ -20,7 +20,7 @@ python3 scripts/collect_settle_params.py --offline \
 ## 新建数据库
 
 ```sh
-cargo run --release -p future-meta-daemon -- rebuild-collected \
+cargo run --release -p future-meta-daemon --features sqlite-tools -- rebuild-collected \
   --metadata-dir data --settle-dir data/rebuild-20261018/settle_params \
   --settlement-sources data/rebuild-20261018/evidence/settlement_sources.json \
   --out data/rebuilt-20261018.sqlite
@@ -40,16 +40,16 @@ cargo run --release -p future-meta-daemon -- rebuild-collected \
 
 Wire Schema 5 采用共享规格/费率/保证金字典、分合约时间戳与交易日增量编码以及规范排序（按 ID / `(contract_id, effective_from)`），不向后兼容 Schema 1–4；详见 [格式说明](archive-format.md)。
 
-`ContractFee` 保留多空投机保证金率与独立 `intraday_open_fee: Option<FeeSpec>`，`PreparedFee::intraday_open_amount` 返回 `Option<f64>`（未知费率不返回假零值）。`db::ensure_schema` 在旧维护库上自动把 `contracts` 从 `UNIQUE(symbol)` 迁移到部分唯一索引 `idx_contracts_symbol_listing(symbol, listing_date) WHERE listing_date IS NOT NULL` 以支持同名跨年代合约；`migrate_known_contract_spec_history` 保留含 `rebuild_spec_provenance` / `rebuild_spec_provenance_parts` 的官方重建/压实库规格边界不被覆盖。
+`ContractFee` 保留多空投机保证金率与独立 `intraday_open_fee: Option<FeeSpec>`，`PreparedFee::intraday_open_amount` 返回 `Option<f64>`（未知费率不返回假零值）。`db::ensure_schema` 在旧维护库上自动把 `contracts` 从 `UNIQUE(symbol)` 迁移到部分唯一索引 `idx_contracts_symbol_listing(symbol, listing_date) WHERE listing_date IS NOT NULL` 以支持同名跨年代合约。
 
 发布 Schema 5 artifact 需要客户端升级至 SDK `0.10+`（`0.9.x` 会返回 `UnsupportedSchemaVersion`）。本次本地重建不会自动发布。
 
 ```sh
-cargo run -p future-meta-daemon -- export --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public
+cargo run -p future-meta-daemon --features sqlite-tools -- export --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public
 cargo run -p future-meta-daemon -- inspect-archive --archive data/rebuild-20261018/public/latest.fmeta.zst --out data/rebuild-20261018/public/inspect.json
 ```
 
-普通 Rust 构建检查不需要 Python；Python 用于官方在线/离线采集、元数据生成及增量更新。本节 SQLite 流程仅供本地历史重建与诊断。日更由 `scripts/update_official.py` 基于客户端 archive 和轻量检查点编排，不使用维护库，见 [部署说明](deployment.md)。
+普通 Rust 构建检查不需要 Python；Python 用于官方在线/离线采集、元数据生成及增量更新。上述本地 SQLite 命令（`rebuild-collected`、`export`、`verify-collected` 等）需显式启用 `--features sqlite-tools`，仅供本地历史重建与诊断；日常自动更新仅编译并使用默认纯 archive 核心（`update-archive` 等），不使用维护库，见 [部署说明](deployment.md)。
 
 ## 月均价合约的离线历史增补
 
@@ -75,7 +75,7 @@ cargo run -p future-meta-daemon -- extend-archive \
 ## 发布校验及覆盖边界
 
 ```sh
-cargo run -p future-meta-daemon -- verify-collected --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public/coverage.json
+cargo run -p future-meta-daemon --features sqlite-tools -- verify-collected --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public/coverage.json
 ```
 
 0.4.0 使用 schema 3，0.5.0 导出 schema 4。当前流程验证采集库关联，失败时保留诊断，不恢复旧第三方基线。

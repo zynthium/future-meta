@@ -238,7 +238,7 @@ flowchart LR
 | --- | --- |
 | `crates/future-meta` | 纯安全 Rust 客户端核心库：公开模型、`TradingDate`/`Timestamp`、Wire Schema 5 编解码、多代消歧查询、拥有型 `FeeCursors` 及可选同步 `ureq` `download` 缓存 |
 | `crates/future-meta-py` | 基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`，释放 GIL 并复用核心 Rust `FeeCursors` |
-| `crates/future-meta-daemon` | 维护端 Schema 5 增量合并、六所批次完整性校验，以及本地 SQLite 重建、证据审阅与导出工具 |
+| `crates/future-meta-daemon` | 默认构建为纯 archive 增量合并与校验核心（`inspect-archive` / `update-archive` / `extend-archive`），可选 `--features sqlite-tools` 提供本地离线 SQLite 重建与导出工具 |
 | `config/` | 经审阅的官方轻量规则配置（`official-rules.json`）与交易日历准入配置（`update-calendar.json`） |
 | `scripts/` | 生产自动更新、跨 runner 故障转移采集、新品种按需接入与独立手动规则审阅工具 |
 
@@ -277,6 +277,7 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo test -p future-meta --features download
+cargo test -p future-meta-daemon --features sqlite-tools
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p future-meta-py
 python3 -m unittest discover -s tests

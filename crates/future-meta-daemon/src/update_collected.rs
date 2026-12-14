@@ -513,7 +513,7 @@ fn valid_metadata_url(value: &str) -> bool {
         "gfex.com.cn",
         "cffex.com.cn",
     ];
-    reqwest::Url::parse(value).is_ok_and(|url| {
+    url::Url::parse(value).is_ok_and(|url| {
         let Some(host) = url.host_str() else {
             return false;
         };
@@ -529,5 +529,5 @@ fn valid_metadata_url(value: &str) -> bool {
 fn valid_parameter_url(value: &str) -> bool {
     ["CFFEX", "CZCE", "DCE", "GFEX", "INE", "SHFE"]
         .iter()
-        .any(|exchange| crate::official::validate_official_canonical_url(exchange, value).is_ok())
+        .any(|exchange| crate::db::validate_official_canonical_url(exchange, value).is_ok())
 }

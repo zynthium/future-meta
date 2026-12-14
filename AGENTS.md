@@ -5,7 +5,7 @@
 `future-meta` 是 Rust 2024（MSRV `1.89`）工作区，提供中国期货手续费、保证金和规格历史的本地按交易日与精确时刻查询。
 
 - `crates/future-meta`：纯安全 Rust（`#![forbid(unsafe_code)]`）公开模型、`TradingDate`/`Timestamp` 原语、Wire Schema 5 archive 编解码、多代消歧查询、拥有型 `FeeCursors` 及可选纯同步 `ureq 3`（`rustls` + `ring`）`download` 缓存；纯离线默认构建无第三方公开类型泄露。
-- `crates/future-meta-daemon`：基于 Schema 5 archive 的业务历史增量与到期修订；保留本地 SQLite 多代重建、证据审阅与导出。
+- `crates/future-meta-daemon`：默认构建为纯 archive 核心（`inspect-archive` / `update-archive` / `extend-archive`，零内置 SQLite、零网络/HTML/XML/CSV 依赖），负责基于 Schema 5 archive 的业务历史增量与到期修订；本地离线 SQLite 工具（`rebuild-collected`、`verify-collected`、`update-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）置于可选 `--features sqlite-tools` 之后。
 - `crates/future-meta-py`：基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
 - 自动更新只使用上一版客户端 archive、轻量检查点和小规则配置，不使用线上 SQLite 或原件 bootstrap。
 - 客户端文件作为不可变 `data-*` Release 附件；固定索引为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`。
@@ -87,6 +87,7 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo test -p future-meta --features download
+cargo test -p future-meta-daemon --features sqlite-tools
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p future-meta-py
 python3 -m unittest discover -s tests
@@ -98,7 +99,7 @@ Python 官方采集测试需 `requests`、`playwright`、`curl_cffi`、`pypdf>=7
 
 ```bash
 cargo test -p future-meta-daemon --test archive_incremental
-cargo test -p future-meta-daemon --test daemon_pipeline
+cargo test -p future-meta-daemon --features sqlite-tools --test daemon_pipeline
 cargo test -p future-meta --test model_wire
 cargo test -p future-meta --test client_query
 cargo test -p future-meta --features download --test client_download

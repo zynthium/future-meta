@@ -99,4 +99,4 @@ curl --fail --location https://raw.githubusercontent.com/zynthium/future-meta/da
 curl --fail --location https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json
 ```
 
-本地维护工具（`migrate_archive_state.py`、`rebuild-collected`、`update-collected`、`verify-collected`、`export`）仅供本地离线诊断与重建使用，不得重新接入线上日更 fallback。
+本地维护工具（`migrate_archive_state.py` 以及需显式启用 `--features sqlite-tools` 的本地 SQLite 命令 `rebuild-collected`、`update-collected`、`verify-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）仅供本地离线诊断与重建使用，不得重新接入线上日更 fallback；生产日更仅编译默认纯 archive 核心。

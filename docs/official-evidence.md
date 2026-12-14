@@ -1,11 +1,11 @@
 # Official historical-fee evidence
 
-本文前半部分是人工官方证据暂存与审阅导入指南；日常官方参数采集、重建和增量更新见 [部署说明](deployment.md) 与 [官方数据重建说明](official-rebuild.md)。本文后半部分的候选计数、SC/LU 缺口与 SHFE 发现记录是历史审计快照，仅描述当时的独立证据库，不能当作当前线上采集覆盖；历史原件和来源引用继续保留。
+本文保留人工官方证据暂存与历史审计快照记录；早期的期货公司公告爬虫（`scan-announcements`）、独立证据暂存/应用命令（`stage-official`、`retain-official-snapshot`、`apply-verified-official`）、审阅历史修复/迁移命令（`repair-review-history`、`migrate-contract-specs`）以及旧版单所导入器（`import-*`）已在 Phase 8 清理中退役。日常官方参数日更见 [部署说明](deployment.md)，当前本地 SQLite 重建、导出与核验请使用启用 `--features sqlite-tools` 的 `rebuild-collected` / `export` / `verify-collected`（详见 [官方数据重建说明](official-rebuild.md)）。本文后半部分的候选计数、SC/LU 缺口与 SHFE 发现记录是历史审计快照，仅描述当时的独立证据库，不能当作当前线上采集覆盖；历史原件和来源引用继续保留。
 
-Historical fee changes must be staged in `data/official-evidence.sqlite` before
-anyone considers adding them to the production history. This database is
-separate from `data/future-meta.sqlite` and is never exported to Pages.
-候选证据库不会直接改变官方参数日更的输入或发布结果。
+Historical fee changes were staged in `data/official-evidence.sqlite` before
+review under the retired staging flow (separate from `data/future-meta.sqlite`
+and never exported to Pages); the candidate evidence database does not alter
+production daily official-parameter updates.
 
 Only original exchange URLs are accepted as `canonical_url`. HTTPS is required
 except for the CFFEX, DCE and GFEX primary domains, whose historical notices and

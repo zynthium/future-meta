@@ -10,23 +10,40 @@ publish = false
 name = "future-meta-daemon"
 path = "src/main.rs"
 
+[features]
+default = []
+sqlite-tools = [
+    "dep:csv",
+    "dep:quick-xml",
+    "dep:rusqlite",
+    "dep:url",
+    "serde_json/raw_value",
+]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-csv.workspace = true
+csv = { workspace = true, optional = true }
 future-meta = { path = "../future-meta" }
 hex.workspace = true
-quick-xml.workspace = true
-reqwest = { workspace = true, features = ["blocking"] }
-rusqlite.workspace = true
-scraper.workspace = true
+quick-xml = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "daemon_pipeline"
+required-features = ["sqlite-tools"]
+
+[[test]]
+name = "update_collected"
+required-features = ["sqlite-tools"]
 
 [lints]
 workspace = true

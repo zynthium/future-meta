@@ -291,7 +291,44 @@ fn compact_seed_retains_unresolved_candidates_and_snapshots() {
     fixture(&seed, &["2026-10-26"], false, false);
     fixture(&delta, &["2026-10-27"], false, false);
     let conn = db::connect(&seed).unwrap();
-    conn.execute_batch("insert into announcement_documents values('citics','123','title','2026-10-26','https://broker/123','now','now');insert into announcement_candidates values('citics','123','[]','[]','now',null);insert into announcement_document_snapshots values(1,'citics','123','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','html','text','[]','now');").unwrap();
+    conn.execute_batch(
+        "create table if not exists announcement_documents(
+           source text not null,
+           article_id text not null,
+           title text not null,
+           published_at text not null,
+           broker_url text not null,
+           first_seen_at text not null,
+           last_seen_at text not null,
+           primary key(source, article_id)
+         );
+         create table if not exists announcement_document_snapshots(
+           id integer primary key,
+           source text not null,
+           article_id text not null,
+           body_sha256 text not null check(length(body_sha256) = 64),
+           body_html text not null,
+           body_text text not null,
+           official_urls_json text not null check(json_valid(official_urls_json)),
+           fetched_at text not null,
+           unique(source, article_id, body_sha256),
+           foreign key(source, article_id) references announcement_documents(source, article_id)
+         );
+         create table if not exists announcement_candidates(
+           source text not null,
+           article_id text not null,
+           keywords_json text not null check(json_valid(keywords_json)),
+           official_urls_json text not null check(json_valid(official_urls_json)),
+           detected_at text not null,
+           resolved_at text,
+           primary key(source, article_id),
+           foreign key(source, article_id) references announcement_documents(source, article_id)
+         );
+         insert into announcement_documents values('citics','123','title','2026-10-26','https://broker/123','now','now');
+         insert into announcement_candidates values('citics','123','[]','[]','now',null);
+         insert into announcement_document_snapshots values(1,'citics','123','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','html','text','[]','now');",
+    )
+    .unwrap();
     drop(conn);
     compact::compact_seed(&seed, &packed).unwrap();
     update_collected(&packed, &delta, &out).unwrap();

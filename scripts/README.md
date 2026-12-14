@@ -91,7 +91,7 @@ python3 scripts/collect_contract_specs.py   --offline   --evidence-dir data/offi
 
 `data/`、官方缓存与生成报告不提交到 Git。本脚本修复不自动替换数据库，也不发布 artifact。
 
-完整新库导入入口为 daemon 的 `rebuild-collected`，会导入多空保证金与日内开仓费并按变化生成版本，见 [官方数据重建说明](../docs/official-rebuild.md)。旧的单所手续费审阅导入命令不等同于这一完整重建入口。
+完整新库导入入口为 daemon 启用 `--features sqlite-tools` 后的 `rebuild-collected`（`cargo run -p future-meta-daemon --features sqlite-tools -- rebuild-collected`），会导入多空保证金与日内开仓费并按变化生成版本，见 [官方数据重建说明](../docs/official-rebuild.md)。旧的单所手续费审阅导入命令（`import-*`）现已退役。
 
 
 ## 基于 archive 的官方日更

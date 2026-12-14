@@ -42,15 +42,6 @@ pub struct AllowedRow {
     pub is_main_contract: bool,
 }
 
-/// Validated contract multiplier and tick size used by official imports.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ContractStaticMetadata {
-    /// Number of units per lot.
-    pub lot_size: f64,
-    /// Minimum price tick.
-    pub tick_size: f64,
-}
-
 /// Schema 5 public `manifest.json` written by daemon export and incremental staging.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonManifest {
@@ -161,15 +152,6 @@ pub fn timestamp_exchange_hms(ts: Timestamp) -> anyhow::Result<(TradingDate, u8,
 pub fn td_to_time_date(td: TradingDate) -> anyhow::Result<Date> {
     Date::from_calendar_date(td.year(), Month::try_from(td.month())?, td.day())
         .map_err(|e| anyhow::anyhow!("date conversion error for {td}: {e}"))
-}
-
-/// Convert [`time::Date`] into [`TradingDate`].
-///
-/// # Errors
-///
-/// Fails if the date is outside `TradingDate` bounds.
-pub fn time_date_to_td(d: Date) -> anyhow::Result<TradingDate> {
-    TradingDate::from_ymd(d.year(), u8::from(d.month()), d.day()).map_err(Into::into)
 }
 
 /// Advance to the next Mon..Fri weekday strictly after `day`.
@@ -335,58 +317,6 @@ pub fn parse_fee_spec_json(raw: &str) -> anyhow::Result<FeeSpec> {
     parse_fee_spec_value(value)
 }
 
-/// Parse a 3-element [`FeeSpec`] tuple from either Schema 5 or legacy internally-tagged JSON.
-///
-/// # Errors
-///
-/// Fails if JSON is not a 3-element array or any element cannot be parsed/canonicalized.
-pub fn parse_fee_tuple_json(raw: &str) -> anyhow::Result<[FeeSpec; 3]> {
-    let [a, b, c]: [Value; 3] = serde_json::from_str(raw)?;
-    Ok([
-        parse_fee_spec_value(a)?,
-        parse_fee_spec_value(b)?,
-        parse_fee_spec_value(c)?,
-    ])
-}
-
-/// Serde deserializer for `Option<FeeSpec>` accepting both Schema 5 and legacy internally-tagged JSON.
-///
-/// # Errors
-///
-/// Propagates JSON or `FeeSpec` validation errors into the serde deserializer error.
-pub fn deserialize_opt_fee_spec_compat<'de, D>(deserializer: D) -> Result<Option<FeeSpec>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let opt = Option::<Value>::deserialize(deserializer)?;
-    opt.map(parse_fee_spec_value)
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
-
-/// Serde deserializer for `Option<[FeeSpec; 3]>` accepting both Schema 5 and legacy internally-tagged JSON.
-///
-/// # Errors
-///
-/// Propagates JSON or `FeeSpec` validation errors into the serde deserializer error.
-pub fn deserialize_opt_fee_tuple_compat<'de, D>(
-    deserializer: D,
-) -> Result<Option<[FeeSpec; 3]>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let opt = Option::<[Value; 3]>::deserialize(deserializer)?;
-    opt.map(|[a, b, c]| {
-        Ok([
-            parse_fee_spec_value(a)?,
-            parse_fee_spec_value(b)?,
-            parse_fee_spec_value(c)?,
-        ])
-    })
-    .transpose()
-    .map_err(serde::de::Error::custom::<anyhow::Error>)
-}
-
 /// Parse a validated concrete futures [`ContractSymbol`].
 ///
 /// # Errors
@@ -394,13 +324,4 @@ where
 /// Rejects empty, unknown-exchange, malformed, main/index/option/spread symbols.
 pub fn parse_futures_symbol(raw: &str) -> anyhow::Result<ContractSymbol> {
     ContractSymbol::parse(raw).map_err(Into::into)
-}
-
-/// Derive canonical `EXCHANGE.product` identifier from a concrete contract symbol.
-///
-/// # Errors
-///
-/// Rejects non-concrete or invalid contract symbols.
-pub fn derive_product_symbol(raw: &str) -> anyhow::Result<String> {
-    Ok(ContractSymbol::parse(raw)?.product().to_string())
 }

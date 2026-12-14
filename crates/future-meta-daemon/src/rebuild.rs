@@ -1,10 +1,9 @@
 //! Fresh, offline rebuild from reviewed collector outputs. Never opens a seed database.
 
 use crate::{
-    db,
+    db::{self, validate_official_canonical_url},
     hash::{row_rule_hash, row_state_hash},
     model::{AllowedRow, parse_futures_symbol},
-    official::validate_official_canonical_url,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use future_meta::{FeeSpec, TradingStatus};
