@@ -42,7 +42,7 @@
 ## 入口与文件
 
 - `crates/future-meta-tools/src/archive_update.rs`：完整六所批次校验及 archive 版本合并。
-- `crates/future-meta-py/src/lib.rs`、`crates/future-meta-py/python/future_meta/__init__.pyi` 与 `pyproject.toml`：Python SDK（`future_meta`）FFI 绑定、PEP 561 类型桩与 `maturin` 构建配置。
+- `crates/future-meta-py/src/lib.rs`、`crates/future-meta-py/python/future_meta/__init__.pyi` 与仓库根 `pyproject.toml`：Python SDK（`future_meta`）FFI 绑定、PEP 561 类型桩与 `maturin` 构建配置。
 - `scripts/update_admission.py`：离线日历目标计算与 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 模式准入校验。
 - `scripts/update_official.py`：时段复核、状态、采集、合并与发布。
 - `scripts/runner_update.py`：同一 workflow 的准备、主/备用 runner 接续与唯一发布。
@@ -56,9 +56,12 @@
 - `scripts/data_branch.py`：同一 commit 读取索引/状态，Git API 非强制提交。
 - `scripts/publish_data.py`：不可变附件发布、公开 SHA 验证和退役数据清理。
 - `scripts/collect_settle_params.py`：六所官方采集，可供独立本地历史采集。
+- `scripts/update_schedule.py`：离线准入日历与 18:30 切日线核心逻辑，被 `update_admission.py`、`update_official.py`、`runner_update.py`、`audit_official_rules.py`、`sync_update_calendar.py` 共用。
+- `scripts/sync_update_calendar.py` 与 `.github/workflows/sync-calendar.yml`：每年 11 月 15–30 日与 12 月的工作日同步下一年度交易所日历并创建 PR（见 `docs/deployment.md`）。
+- `scripts/check_docs.py`、`scripts/ci_scope.py`、`scripts/check_sdk_release.py`：CI 文档/链接检查、变更范围判定与 SDK 发版校验。
 - `config/official-rules.json`：已批准且有适用范围的轻量规则及来源。
 - `config/update-calendar.json`：已核验官方准入日历。
-- `.github/workflows/update-fee-data.yml`：生产更新。
+- `.github/workflows/update-fee-data.yml`：生产更新；`.github/workflows/ci.yml`：普通 push/PR 离线验证；`.github/workflows/release-sdk.yml`：显式 SDK 标签发布（见 `docs/releasing.md`）。
 
 本地历史工具和约束见 `scripts/README.md`、`docs/official-rebuild.md`、`docs/official-evidence.md`。更新与分发见 `docs/deployment.md`。
 

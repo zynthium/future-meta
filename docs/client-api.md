@@ -1,8 +1,8 @@
-# future-meta 1.0 Client API (Rust & Python)
+# future-meta Client API（`main` 未发版契约，面向 1.0 冻结）
 
 `future-meta` implements the Wire Schema 5 immutable-snapshot contract, converging the entire reader surface onto two core models—**flat `ContractState`** (L1) and **compact `PreparedContract` + `Cursors`** (L2)—plus dedicated **operational diagnostics & checkpoint verification** (`ops`, L3) and **archive authoring** (`authoring`, L4). Once loaded, all queries and cursor traversals execute locally in memory with zero network access and zero hot-path heap allocations.
 
-For migrating existing `0.10.x` or `0.9.x` codebases, see the [Version Migration Appendix](#8-version-migration-appendix). The [future-meta-1.0-api.md](design/future-meta-1.0-api.md) document is the historical design record; this document describes the shipped contract.
+For migrating existing `0.9.x` codebases, see the [Version Migration Appendix](#8-version-migration-appendix); its `0.10.x -> 1.0` table records the convergence applied on `main` **after** `v0.10.0`. This document describes the contract implemented on `main`, which is not released yet: the published `0.10.0` (crates.io / PyPI) still ships the pre-convergence API (`PreparedFee`, `fee_on`, `prepare_fees`, `Contract` re-exported at the crate root), so use `0.10` only when targeting that older API and switch to the git dependency for the contract documented here. The 1.0 freeze checklist lives in [提交和发布规则](releasing.md#10-冻结判定010x-试运行期间).
 
 ## API Layers & Choose Your Path
 
@@ -337,7 +337,7 @@ use future_meta::{ContractId, ContractSymbol, FeeSpec, Timestamp, TradingDate, T
 
 ## 8. Version Migration Appendix
 
-### 0.10.x -> 1.0 Convergence Changes
+### 0.10.x -> 1.0 Convergence Changes（`main` 未发版，晚于 `v0.10.0`）
 
 - **Flat `ContractState` replaces single-axis readers**: `fee_on`, `fee_at`, `spec_on`, `spec_at`, `contract`, `contracts`, `fee_history`, `spec_history`, `fees_on`, `handles_on`, `prepare_fees`, and `prepare_fees_partial` are removed. Use `get_on`, `get_at`, `all_on`, `all_at`, `product_on` / `product_at` (Python `all_on(..., product=...)`), `handles`, `history`, and `trading_day_cursors` / `cursors`.
 - **Authoring records moved to `future_meta::authoring` (Rust) and removed from Python**: `Contract`, `ContractSpec`, `ContractFee`, and `*Builder` are no longer exported at the Rust crate root or in Python; `FutureMeta::diagnostics()` reports `contract_count` and snapshot metadata.

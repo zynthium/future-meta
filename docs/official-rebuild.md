@@ -78,7 +78,7 @@ cargo run -p future-meta-tools -- extend-archive \
 cargo run -p future-meta-tools --features sqlite-tools -- verify-collected --db data/rebuilt-20261018.sqlite --out data/rebuild-20261018/public/coverage.json
 ```
 
-0.4.0 使用 schema 3，0.5.0 导出 schema 4。当前流程验证采集库关联，失败时保留诊断，不恢复旧第三方基线。
+当前流程基于 Schema 5，验证采集库关联，失败时保留诊断，不恢复旧第三方基线。
 
 以下数字是 2026-10-18 发布的历史快照，当前完整核验日期以数据分支 `update-state.json` 为准，历史覆盖缺口不能据此消除：
 2026-10-18 发布含 1,199,203 条观测、47,055 个参数版本；16 个合约在上市日至首条

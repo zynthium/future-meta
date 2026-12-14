@@ -27,6 +27,14 @@
 
 发版判断覆盖最近 SDK 标签到待发布提交的累计变化，不只看最后一次提交。纯重构也可能改变性能、错误或构建兼容性；依赖、配置和生成输入变化同样需要判断实际影响。Conventional Commits 记录意图，不自动决定发版。
 
+## 1.0 冻结判定（0.10.x 试运行期间）
+
+当前 `main` 相对已发布的 `v0.10.0` 存在尚未发版的公开契约收敛，按上文 `0.10.x` 试运行规则以次版本承载（下一个标签为 `0.11.0`）；`docs/client-api.md` 描述的是 `main` 上的契约，不是已发布的 `0.10.0`。正式冻结公开契约并发布 `v1.0.0` 前，以下条件须分别签收，未满足时保持试运行状态，不能把计划写成已验收结果：
+
+- **领域与协议**：同名跨代、按交易日与精确时刻、日内费率冲突、生命周期和生成精度的反例都有明确结果，所有迁移边界均有可审计依据。
+- **历史迁移**：Schema 4→5 一次性迁移已完成生产切流与首次真实日更验收（迁移桥已按阶段 8 清理移除）；锁定源 SHA 的迁移结果业务身份不变、预期差异可逐项解释。后续 wire 变更须另行评审。
+- **发布准入**：在接口与协议校验基础上另行验证正式 SDK 三渠道发布、性能预算、生产链路与失败恢复；无发布授权或无合法时段，不执行相应操作。`v0.10.0` 已按此路径发布并承载试运行；后续收敛先以 `0.11.0` 等次版本承载，验收稳定且零 wire 破坏后再直接晋升 `v1.0.0`。
+
 技能文件可跟随 `main` 或固定 commit 获取；示例固定到提供相应 API 的已发布 SDK。后续正式 SDK Release 自然包含之前积累的文档，不为同步技能而专门升级 SDK。
 
 ## 普通 CI
@@ -59,7 +67,7 @@ SDK 通过 Git 标签触发 `.github/workflows/release-sdk.yml`，自动同步�
 1. 明确决定发布 SDK，检查自上一 SDK 标签以来的用户可见变化并选择版本。
 2. 更新 `crates/future-meta/Cargo.toml`、`crates/future-meta-py/Cargo.toml` 和 `Cargo.lock`，完成必要的代码、文档、技能与迁移说明；验证后提交推送到 `main`。
 3. 创建稳定版本的 annotated tag，先在本地检查，再推送该标签。推送 SDK 版本标签就是正式发版指令。
-4. 工作流校验稳定 `vX.Y.Z` 格式、Cargo 与锁文件版本（含 `future-meta` 与 `future-meta-py`）、标签与 checkout 一致、提交已进入 `main`、版本递增，再执行完整离线检查、`cargo package` 校验并构建跨平台 Python Wheel（含 `abi3-py310`、`x86_64` 与 `aarch64` `manylinux_2_28`）与源码包（使用 `ureq` + `rustls`/`ring`，无 `cmake`/`nasm` 依赖）。
+4. 工作流校验稳定 `vX.Y.Z` 格式、Cargo 与锁文件版本（含 `future-meta` 与 `future-meta-py`）、标签与 checkout 一致、提交已进入 `main`、版本递增，再执行完整离线检查、`cargo package` 校验并构建跨平台 Python Wheel（`abi3-py310`；Linux `x86_64` 为 manylinux auto、`aarch64` 为 `manylinux_2_28`，另含 macOS `x86_64`/`arm64` 与 Windows `x86_64`）与源码包（使用 `ureq` + `rustls`/`ring`，无 `cmake`/`nasm` 依赖）。
 5. 验证通过后，独立的 `publish` job 使用仓库配置的 `CARGO_REGISTRY_TOKEN` 发布 `future-meta` 到 crates.io，使用 `PYPI_API_TOKEN` 发布 Python Wheel/sdist 到 PyPI，并使用内置 `GITHUB_TOKEN` 创建 SDK GitHub Release、上传 Wheel/sdist 附件并设置 Latest。说明从前一个稳定 SDK 标签生成，排除独立的数据标签比较范围。checkout 不持久化凭据。
 6. 观察 Actions 完成并读回 Release，确认 SDK Latest 和标签 commit。正式发布报告给出 commit、版本、验证命令和 Actions URL。
 
