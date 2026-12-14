@@ -8,7 +8,7 @@
 /.mcp.json
 **/*.rs.bk
 .DS_Store
-.gstack/
+.codegraph/
 .serena/
 .tokensave/
 __pycache__/
