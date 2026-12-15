@@ -12,7 +12,7 @@ use time::{Date, Month, OffsetDateTime, UtcOffset};
 /// Source row normalized down to fields allowed for history and publishing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AllowedRow {
-    /// TqSdk-style futures contract symbol.
+    /// Canonical concrete futures contract symbol (`EXCHANGE.local`).
     pub symbol: String,
     /// Listing date from the source when present.
     pub listing_date: Option<String>,

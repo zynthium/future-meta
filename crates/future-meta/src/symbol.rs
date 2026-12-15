@@ -1,4 +1,4 @@
-//! Domain identifiers and strict `TqSdk` contract/product symbol validation.
+//! Domain identifiers and strict canonical contract/product symbol validation.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -37,7 +37,7 @@ impl Exchange {
         Self::CFFEX,
     ];
 
-    /// Canonical uppercase exchange code matching `TqSdk` prefixes.
+    /// Canonical uppercase exchange code.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -120,10 +120,6 @@ impl fmt::Display for ContractId {
 #[non_exhaustive]
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum NonContractKind {
-    /// Main continuous alias such as `KQ.m@SHFE.cu`.
-    MainContinuous,
-    /// Index alias such as `KQ.i@SHFE.bu`.
-    Index,
     /// Exchange-listed option contract.
     Option,
     /// Multi-leg spread contract.
@@ -141,11 +137,11 @@ pub enum NonContractKind {
 pub struct ContractSymbol(String);
 
 impl ContractSymbol {
-    /// Parse and validate a canonical `TqSdk` concrete futures contract symbol.
+    /// Parse and validate a canonical concrete futures contract symbol (`EXCHANGE.local`).
     ///
     /// # Errors
     ///
-    /// Returns [`ParseSymbolError`] for empty inputs, unknown exchanges, non-concrete aliases/
+    /// Returns [`ParseSymbolError`] for empty inputs, unknown exchanges, non-concrete
     /// options/spreads, or malformed futures codes (such as 4-digit CZCE suffixes).
     pub fn parse(raw: &str) -> Result<Self, ParseSymbolError> {
         if raw.is_empty() {
@@ -156,9 +152,6 @@ impl ContractSymbol {
                 raw: raw.to_owned(),
                 reason: "surrounding whitespace is not allowed",
             });
-        }
-        if let Some(kq_local) = raw.strip_prefix("KQ.") {
-            return Err(parse_kq_rejection(raw, kq_local));
         }
         let (ex_str, local) = raw
             .split_once('.')
@@ -385,29 +378,6 @@ fn is_valid_product_code(code: &str) -> bool {
     !code.is_empty() && code.chars().all(|ch| ch.is_ascii_alphabetic())
 }
 
-fn parse_kq_rejection(raw: &str, kq_local: &str) -> ParseSymbolError {
-    let (kind, prod_raw) = if let Some(rest) = kq_local.strip_prefix("m@") {
-        (NonContractKind::MainContinuous, rest)
-    } else if let Some(rest) = kq_local.strip_prefix("i@") {
-        (NonContractKind::Index, rest)
-    } else {
-        return ParseSymbolError::Malformed {
-            raw: raw.to_owned(),
-            reason: "unrecognized KQ query alias",
-        };
-    };
-    if ProductSymbol::parse(prod_raw).is_err() {
-        return ParseSymbolError::Malformed {
-            raw: raw.to_owned(),
-            reason: "invalid underlying product in KQ alias",
-        };
-    }
-    ParseSymbolError::NotConcreteContract {
-        raw: raw.to_owned(),
-        kind,
-    }
-}
-
 fn validate_futures_local(
     raw: &str,
     exchange: Exchange,
@@ -592,8 +562,6 @@ impl TryFrom<String> for ProductSymbol {
 impl fmt::Display for NonContractKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::MainContinuous => "main continuous",
-            Self::Index => "index",
             Self::Option => "option",
             Self::Spread => "spread",
         })
@@ -665,20 +633,6 @@ mod tests {
     #[test]
     fn distinguishes_non_concrete_contract_kinds() {
         assert!(matches!(
-            ContractSymbol::parse("KQ.m@SHFE.cu"),
-            Err(ParseSymbolError::NotConcreteContract {
-                kind: NonContractKind::MainContinuous,
-                ..
-            })
-        ));
-        assert!(matches!(
-            ContractSymbol::parse("KQ.i@SHFE.bu"),
-            Err(ParseSymbolError::NotConcreteContract {
-                kind: NonContractKind::Index,
-                ..
-            })
-        ));
-        assert!(matches!(
             ContractSymbol::parse("DCE.m1807-C-2450"),
             Err(ParseSymbolError::NotConcreteContract {
                 kind: NonContractKind::Option,
@@ -698,6 +652,10 @@ mod tests {
                 kind: NonContractKind::Spread,
                 ..
             })
+        ));
+        assert!(matches!(
+            ContractSymbol::parse("UNKNOWN.cu2701"),
+            Err(ParseSymbolError::UnknownExchange(ex)) if ex == "UNKNOWN"
         ));
     }
 

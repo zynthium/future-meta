@@ -41,7 +41,7 @@ pub enum ParseSymbolError {
     /// Exchange prefix is not one of the six supported Chinese futures exchanges.
     #[error("unknown exchange `{0}`")]
     UnknownExchange(String),
-    /// Input represents a recognized non-contract symbol (`KQ.*`, option, or spread).
+    /// Input represents a recognized non-contract symbol (option or spread).
     #[error("symbol `{raw}` is `{kind}`, expected concrete futures contract")]
     NotConcreteContract {
         /// Original symbol string passed to the parser.

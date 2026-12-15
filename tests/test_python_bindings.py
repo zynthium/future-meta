@@ -232,9 +232,17 @@ class PythonBindingsTests(unittest.TestCase):
         self.assertIsNotNone(err.contract_id)
         self.assertEqual(future_meta.parse_contract_symbol("DCE.l2611F"),(future_meta.Exchange.DCE,"l2611F"))
         self.assertEqual(future_meta.product_symbol("DCE.l2611F"),"DCE.l")
-        for symbol,kind in [("KQ.m@SHFE.cu","MAIN_CONTINUOUS"),("KQ.i@SHFE.cu","INDEX")]:
-            err=self.error("PARSE_SYMBOL",lambda:future_meta.parse_contract_symbol(symbol))
-            self.assertEqual(err.non_contract_kind,kind)
+        for symbol, kind in [
+            ("SHFE.au2004C308", "OPTION"),
+            ("DCE.m1807-C-2450", "OPTION"),
+            ("DCE.SP a1709&a1801", "SPREAD"),
+        ]:
+            err = self.error("PARSE_SYMBOL", lambda s=symbol: future_meta.parse_contract_symbol(s))
+            self.assertEqual(err.subcode, "NOT_CONCRETE_CONTRACT")
+            self.assertEqual(err.non_contract_kind, kind)
+        err = self.error("PARSE_SYMBOL", lambda: future_meta.parse_contract_symbol("UNKNOWN.cu2701"))
+        self.assertEqual(err.subcode, "UNKNOWN_EXCHANGE")
+        self.assertIsNone(err.non_contract_kind)
         self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(NULL_MARGIN_BYTES))
         self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(INVALID_HISTORY_RANGE_ZST_BYTES))
         self.error("INVALID_ARCHIVE",lambda:future_meta.FutureMeta.from_encoded_bytes(MISSING_SPEC_ZST_BYTES))

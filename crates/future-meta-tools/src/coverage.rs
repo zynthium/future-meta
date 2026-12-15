@@ -109,7 +109,7 @@ impl CoverageFindingKind {
 /// One strict-coverage failure associated with a concrete contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverageFinding {
-    /// TqSdk-style concrete contract symbol.
+    /// Canonical concrete futures contract symbol (`EXCHANGE.local`).
     pub symbol: String,
     /// Stable finding category.
     pub kind: CoverageFindingKind,

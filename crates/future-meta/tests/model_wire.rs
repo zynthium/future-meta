@@ -338,9 +338,9 @@ fn symbols_and_contract_helpers_follow_spec() {
     assert_eq!(f.product(), ProductSymbol::parse("DCE.l").unwrap());
 
     assert!(matches!(
-        ContractSymbol::parse("KQ.m@SHFE.cu"),
+        ContractSymbol::parse("SHFE.au2004C308"),
         Err(ParseSymbolError::NotConcreteContract {
-            kind: NonContractKind::MainContinuous,
+            kind: NonContractKind::Option,
             ..
         })
     ));

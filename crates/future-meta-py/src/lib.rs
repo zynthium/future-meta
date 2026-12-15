@@ -499,8 +499,6 @@ impl ErrorFields {
 
 const fn non_contract_kind_code(kind: NonContractKind) -> &'static str {
     match kind {
-        NonContractKind::MainContinuous => "MAIN_CONTINUOUS",
-        NonContractKind::Index => "INDEX",
         NonContractKind::Option => "OPTION",
         NonContractKind::Spread => "SPREAD",
         _ => "UNKNOWN",
