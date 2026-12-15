@@ -47,6 +47,8 @@ Settlement 与 CBI 共用 `fetch_with_browser_fallback`：先最多两次 HTTP�
 - **DCE/GFEX**：`openFee` 为普通开仓，`offsetFee` 为普通平仓，`shortOpenFee` 为日内开仓，`shortOffsetFee` 为平今。套保费不替代投机费。
 
 大商所浏览器只对初始化传输/导航失败做一次会话重建，先关闭失败浏览器再等待和重试。导航阶段最多 30 秒，并受剩余窗口约束；成功后复用会话。API、日期和内容校验失败直接停止，不重新请求已完成日期或重跑六所批次。
+
+GFEX 的 Chrome 客户端使用真实页面会话：首页优先 HTTPS、失败回退 HTTP，执行 EdgeOne JavaScript challenge 并取得 `EO-Bot-*` token；数据请求优先由共享浏览器 cookie 的 Playwright 请求上下文提交，若仍返回 challenge/HTML/非 200，再以顶层表单提交目标，命中 challenge 时等待 token 后只重放一次同一方法、URL 与表单。仅允许 GFEX 官方域名和 `captcha.eo.gtimg.com` challenge SDK，第三方分析资源中止；API 响应只读字节，不执行。GFEX 数据 API 的 HTTPS 当前返回 522，因此数据请求走 HTTP。该握手与重放属于同一逻辑尝试，仍受跨 runner 三次预算和 `FUTURE_META_ACCESS_DEADLINE` 约束。
 - **CZCE**：旧表没有收取方式列时按官方旧表的绝对额语义解析；新表按“绝对值/比例值”识别，未知类型失败。
 - **CFFEX**：按完整快照进行 forward-fill，不将无变更日期判为缺日。快照必须包含目标区间起点所需的最近一次基准；不能用区间内首次快照向过去回填。
 

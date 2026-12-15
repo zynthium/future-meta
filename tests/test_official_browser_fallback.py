@@ -2,6 +2,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import socket
 import sys
 import tempfile
 from threading import Thread
@@ -501,6 +502,172 @@ class ChromePostTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+CHALLENGE_HTML = b"""<!doctype html><html><body><script>
+document.cookie = "EO-Bot-Js-Token=fixture-token; path=/";
+setTimeout(function () { location.href = "/api"; }, 50);
+</script>challenge</body></html>"""
+GFEX_JSON = b'{"code":"0","msg":"fixture","data":[{"contractId":"li2712"}]}'
+
+
+class GfexBrowserSessionTests(unittest.TestCase):
+    """The GFEX WAF session must keep cookies and bound the form fallback."""
+
+    def setUp(self):
+        self.context_posts = []
+        self.form_posts = []
+        self.gets = []
+        self.challenges = 1
+        self.always_challenge = False
+        self.context_mode = "html"
+        context_posts, form_posts, gets, state = (
+            self.context_posts, self.form_posts, self.gets, self)
+
+        class Fixture(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send_body(self, status, content_type, body):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                gets.append(self.path)
+                if self.path == "/":
+                    self.send_body(200, "text/html", b"<!doctype html><title>gfex</title>")
+                else:
+                    # A challenge auto-reload of the API is not a data response.
+                    self.send_body(404, "text/html", b"not found")
+
+            def do_POST(self):
+                payload = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                cookie = self.headers.get("Cookie") or ""
+                if self.headers.get("X-Requested-With") == "XMLHttpRequest":
+                    context_posts.append((self.path, payload, cookie))
+                    if state.context_mode == "json":
+                        self.send_body(200, "application/json", GFEX_JSON)
+                    elif state.context_mode == "challenge":
+                        self.send_body(200, "text/html", CHALLENGE_HTML)
+                    else:
+                        self.send_body(200, "text/html", b"<html><body>maintenance</body></html>")
+                    return
+                form_posts.append((self.path, payload, cookie))
+                challenged = ("EO-Bot-Js-Token=fixture-token" not in cookie
+                              and len(form_posts) <= state.challenges)
+                if state.always_challenge or challenged:
+                    self.send_body(200, "text/html", CHALLENGE_HTML)
+                else:
+                    self.send_body(200, "application/json", GFEX_JSON)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        patch.object(access, "remaining", return_value=None).start()
+        patch.object(access, "validate_url").start()
+        patch.object(collector, "_is_gfex_url", return_value=True).start()
+        self.addCleanup(patch.stopall)
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def fetch(self, warmups=None):
+        with patch.object(collector, "GFEX_WARMUP_URLS", warmups or (self.origin + "/",)):
+            return collector.fetch_gfex_chrome(
+                self.origin + "/api",
+                method="POST",
+                data={"trade_date": "20261215", "variety": ""},
+            )
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_request_context_returns_json_without_navigating_the_target(self):
+        self.context_mode = "json"
+        self.assertEqual(self.fetch(), GFEX_JSON)
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(self.context_posts[0][1], b"trade_date=20261215&variety=")
+        self.assertEqual(self.form_posts, [])
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_request_context_html_still_solves_challenge_and_replays_the_same_form_post(self):
+        self.assertEqual(self.fetch(), GFEX_JSON)
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(len(self.form_posts), 2)
+        first, second = self.form_posts
+        self.assertEqual(first[0], "/api")
+        self.assertEqual(first[1], b"trade_date=20261215&variety=")
+        self.assertNotIn("EO-Bot-Js-Token", first[2])
+        self.assertEqual(second[0], "/api")
+        self.assertEqual(second[1], b"trade_date=20261215&variety=")
+        self.assertIn("EO-Bot-Js-Token=fixture-token", second[2])
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_request_context_challenge_falls_back_to_the_form_flow(self):
+        self.context_mode = "challenge"
+        self.assertEqual(self.fetch(), GFEX_JSON)
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(len(self.form_posts), 2)
+        self.assertIn("EO-Bot-Js-Token=fixture-token", self.form_posts[1][2])
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_https_warmup_failure_falls_back_to_http_origin(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed = probe.getsockname()[1]
+        warmups = (f"https://127.0.0.1:{closed}/", self.origin + "/")
+        self.assertEqual(self.fetch(warmups), GFEX_JSON)
+        self.assertEqual(len(self.form_posts), 2)
+        self.assertIn("EO-Bot-Js-Token=fixture-token", self.form_posts[1][2])
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_non_json_non_challenge_response_is_not_a_success(self):
+        posted = []
+
+        class Maintenance(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send_body(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.send_body(b"<!doctype html><title>gfex</title>")
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                posted.append(self.path)
+                self.send_body(b"<html><body>maintenance</body></html>")
+
+        self.stop()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Maintenance)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        with self.assertRaisesRegex(Exception, "not JSON"):
+            self.fetch()
+        self.assertEqual(posted, ["/api", "/api"])
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_a_second_challenge_fails_instead_of_returning_challenge_html(self):
+        self.always_challenge = True
+        with self.assertRaisesRegex(Exception, "challenge replay is not JSON"):
+            self.fetch()
+        self.assertEqual(len(self.form_posts), 2)
+
+    def test_challenge_markers_are_rejected_as_official_html(self):
+        with self.assertRaisesRegex(ValueError, "WAF challenge"):
+            collector.require_official_gfex_html(CHALLENGE_HTML)
+        collector.require_official_gfex_html(b"<!doctype html><title>official</title>")
 
 
 if __name__ == "__main__":

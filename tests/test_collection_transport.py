@@ -331,6 +331,30 @@ class CollectionTransportTests(unittest.TestCase):
         http.assert_not_called()
         chrome.assert_called_once()
 
+    def test_gfex_chrome_uses_the_challenge_session_not_a_blank_document_fetch(self):
+        gfex_url = 'http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList'
+        data = {'trade_date': '20261215', 'variety': ''}
+        with patch.object(access, 'request', side_effect=requests.ConnectionError('reset')), \
+                patch.object(collector, 'fetch_gfex_chrome', return_value=b'{"code":"0","data":[]}') as gfex, \
+                patch.object(collector, 'fetch_chrome') as bounded, \
+                self.activate('backup', 'ubuntu-latest'):
+            fetched = collector.fetch_with_retry(gfex_url, method='POST', data=data, timeout=30,
+                                                 body_validator=collector.require_json_object)
+        self.assertEqual(fetched.content, b'{"code":"0","data":[]}')
+        gfex.assert_called_once_with(gfex_url, method='POST', headers={'User-Agent': collector.USER_AGENT},
+                                     timeout=30, data=data)
+        bounded.assert_not_called()
+
+    def test_other_exchanges_keep_the_bounded_chrome_fetch(self):
+        with patch.object(access, 'request', side_effect=requests.ConnectionError('reset')), \
+                patch.object(collector, 'fetch_chrome', return_value=b'ok') as bounded, \
+                patch.object(collector, 'fetch_gfex_chrome') as gfex, \
+                self.activate('backup', 'ubuntu-latest'):
+            fetched = collector.fetch_with_retry(URL)
+        self.assertEqual(fetched.content, b'ok')
+        bounded.assert_called_once()
+        gfex.assert_not_called()
+
     def test_primary_keeps_top_client_even_if_all_http_clients_are_futile(self):
         history = {'version': 1, 'buckets': [
             {'host': 'shfe.com.cn', 'runner': 'macos-15-intel', 'client': 'requests', 'success': 0, 'failure': 4, 'duration_seconds': 4.0},

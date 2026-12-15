@@ -274,11 +274,17 @@ class Context:
 
     def _chrome(self, method, url, **kwargs):
         import requests
-        from collect_settle_params import fetch_chrome
+        from collect_settle_params import fetch_chrome, fetch_gfex_chrome
         response = requests.Response()
         response.status_code = 200
         response.url = url
-        response._content = fetch_chrome(url, method=method, **kwargs)
+        # GFEX answers some datacenter clients with a 200 EdgeOne JS challenge
+        # that a plain bounded fetch cannot solve, so it gets a real page
+        # session. Every other exchange keeps the local blank-document fetch.
+        if _host(url) == 'gfex.com.cn':
+            response._content = fetch_gfex_chrome(url, method=method, **kwargs)
+        else:
+            response._content = fetch_chrome(url, method=method, **kwargs)
         return response
 
     # Pause between clients of one logical request: origin timeouts (for

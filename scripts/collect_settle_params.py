@@ -70,6 +70,30 @@ INE_PRODUCTS = frozenset({"sc", "nr", "lu", "bc", "ec"})
 
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+# GFEX serves its pages and JS challenge over HTTPS, but its HTTPS data API
+# currently answers the EdgeOne challenge and then 522 from the origin. The
+# browser session therefore warms up over HTTPS first and submits the data
+# request over the working HTTP origin until GFEX fixes its HTTPS backend.
+GFEX_WARMUP_URLS = ("https://www.gfex.com.cn/", "http://www.gfex.com.cn/")
+GFEX_CHALLENGE_MARKERS = ("TEOJsChallengeSdk", "solveChallenge", "EO-Bot-Js-Token")
+
+
+def _is_gfex_url(url: str) -> bool:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host == "gfex.com.cn" or host.endswith(".gfex.com.cn")
+
+
+def _is_gfex_challenge(body) -> bool:
+    text = (body[:16384].decode("utf-8", "ignore") if isinstance(body, bytes)
+            else str(body)[:16384])
+    return any(marker in text for marker in GFEX_CHALLENGE_MARKERS)
+
+
+def require_official_gfex_html(body: bytes) -> None:
+    """Reject an EdgeOne challenge page before it can be cached as official HTML."""
+    if _is_gfex_challenge(body):
+        raise ValueError("Official GFEX WAF challenge page")
+
 
 def get_chrome_path() -> Optional[str]:
     if os.environ.get("CHROME_PATH") and os.path.exists(os.environ["CHROME_PATH"]):
@@ -304,6 +328,336 @@ def fetch_chrome(url, *, method="GET", headers=None, timeout=15, data=None, json
         raise
     except BrowserError as error:
         remaining()  # A guarded abort caused by expiry remains a hard deadline failure.
+        if _browser_transport_error(error):
+            raise requests.ConnectionError(str(error)) from error
+        raise
+
+
+def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None, json=None):
+    """Read one GFEX request through a real browser session.
+
+    GFEX's EdgeOne WAF answers some datacenter clients with a 200 HTML
+    JavaScript challenge. A plain ``fetch()`` cannot execute that challenge,
+    so this path loads the official site (HTTPS first, HTTP fallback) in a real
+    browser and keeps its cookies. The data request itself goes through the
+    browser context's Playwright request client, which shares those cookies but
+    does not trigger the challenge that a top-level document navigation does.
+    If the WAF still answers with a challenge, the target is submitted once as
+    a top-level form, and the same form is replayed once after the token; that
+    handshake is one logical attempt. The target data API remains HTTP because
+    GFEX's HTTPS API currently answers the challenge and then 522 from its
+    origin; see ``GFEX_WARMUP_URLS``.
+    """
+    from official_access import AccessWindowClosed, remaining, validate_url
+    from playwright.sync_api import Error as BrowserError, sync_playwright
+
+    validate_url(url)
+    if not _is_gfex_url(url):
+        raise ValueError("GFEX browser session requires a GFEX URL")
+    method = method.upper()
+    if method not in ("GET", "POST"):
+        raise ValueError("Unsupported official Chrome request")
+    if json is not None:
+        raise ValueError("GFEX browser challenge supports form data only")
+    if method == "GET" and data is not None:
+        raise ValueError("GFEX browser GET cannot carry a form body")
+    if data is not None and not isinstance(data, dict):
+        raise ValueError("GFEX browser form data must be a mapping")
+
+    parsed = urllib.parse.urlsplit(url)
+    target_origin = f"{parsed.scheme}://{parsed.netloc}/"
+
+    def budget():
+        seconds = remaining()
+        return timeout * 1000 if seconds is None else max(1, min(timeout * 1000, int(seconds * 1000)))
+
+    def challenge_cookie(context):
+        insecure = urllib.parse.urlsplit(url).scheme == "http"
+        return any(cookie.get("name", "").startswith("EO-Bot-")
+                   and not (insecure and cookie.get("secure"))
+                   for cookie in context.cookies())
+
+    def page_state(page):
+        try:
+            state = page.evaluate("""() => {
+                const document = window.document;
+                const html = document.documentElement ? document.documentElement.outerHTML : '';
+                const challenge = html.includes('TEOJsChallengeSdk')
+                    || html.includes('solveChallenge')
+                    || html.includes('EO-Bot-Js-Token');
+                return {
+                    url: location.href,
+                    type: document.contentType || '',
+                    text: document.body ? document.body.textContent : '',
+                    challenge: challenge,
+                    html: challenge ? '' : html
+                };
+            }""")
+        except Exception:
+            # Navigation destroys the execution context; the caller retries.
+            return None
+        if state["url"].startswith("chrome-error://"):
+            # A previous failed hop committed its error page; not a response.
+            return None
+        return state
+
+    def wait_for_page(page, context, *, solve=True):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining()
+            state = page_state(page)
+            if state:
+                if state.get("challenge"):
+                    if not solve:
+                        # The target response was the challenge page itself.
+                        # The caller waits for its token and replays the request.
+                        return state
+                    if not challenge_cookie(context):
+                        page.wait_for_timeout(250)
+                        continue
+                    # The token is set; give the SDK a short window to reload.
+                    for _ in range(8):
+                        page.wait_for_timeout(250)
+                        remaining()
+                        state = page_state(page)
+                        if state and not state.get("challenge"):
+                            return state
+                    return state
+                if state.get("type") or state.get("text"):
+                    return state
+            page.wait_for_timeout(250)
+        return None
+
+    def request_context_target(context):
+        """Send the data request with the browser context's cookies.
+
+        The Playwright request client shares the browser cookie jar but is not
+        a document navigation, so EdgeOne does not answer it with a challenge
+        page. A non-200, redirect, or HTML body falls back to the form flow.
+        """
+        request_headers = {key: value for key, value in (headers or {}).items()
+                           if key.lower() not in ("accept-encoding", "content-type", "content-length")}
+        request_headers.setdefault("User-Agent", USER_AGENT)
+        request_headers.setdefault("Accept", "application/json, text/javascript, */*; q=0.01")
+        request_headers.setdefault("X-Requested-With", "XMLHttpRequest")
+        request_headers.setdefault("Referer", target_origin)
+        options = dict(headers=request_headers, timeout=budget(),
+                       max_redirects=0, fail_on_status_code=False)
+        try:
+            response = (context.request.post(url, form=data or {}, **options)
+                        if method == "POST" else context.request.get(url, **options))
+        except Exception as error:
+            logger.warning("GFEX request context failed: %s", error)
+            return None
+        try:
+            if response.status != 200:
+                logger.info("GFEX request context HTTP %s", response.status)
+                return None
+            try:
+                body = response.body()
+            except Exception as error:
+                logger.warning("GFEX request context body failed: %s", error)
+                return None
+        finally:
+            try:
+                response.dispose()
+            except Exception:
+                pass
+        if not body.lstrip().startswith((b"{", b"[")):
+            logger.info("GFEX request context returned a non-JSON body")
+            return None
+        return body
+
+    def navigate(page, target):
+        # A challenge page may still be auto-reloading when the session returns
+        # to the official page; that cancels the first navigation.
+        for attempt in range(2):
+            try:
+                return page.goto(target, wait_until="domcontentloaded", timeout=budget())
+            except BrowserError as error:
+                interrupted = ("ERR_ABORTED" in str(error)
+                               or "interrupted by another navigation" in str(error))
+                if not interrupted or attempt:
+                    raise
+                page.wait_for_timeout(250)
+
+    def submit_form(page, action, fields):
+        page.evaluate("""(args) => {
+            const old = document.getElementById('future-meta-gfex-form');
+            if (old) old.remove();
+            const form = document.createElement('form');
+            form.id = 'future-meta-gfex-form';
+            form.method = 'POST';
+            form.action = args.action;
+            form.enctype = 'application/x-www-form-urlencoded';
+            for (const [name, value] of Object.entries(args.fields)) {
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = name;
+                input.value = value;
+                form.appendChild(input);
+            }
+            document.body.appendChild(form);
+            form.submit();
+        }""", {"action": action, "fields": {key: str(value) for key, value in fields.items()}})
+
+    def perform_target(page, context):
+        if method == "GET":
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=budget())
+            except BrowserError as error:
+                # A 5xx navigation error still leaves a page/cookie to inspect.
+                logger.warning("GFEX browser GET navigation error: %s", error)
+        else:
+            try:
+                with page.expect_navigation(wait_until="domcontentloaded", timeout=budget()):
+                    submit_form(page, url, data or {})
+            except BrowserError as error:
+                logger.warning("GFEX browser POST navigation error: %s", error)
+        return wait_for_page(page, context, solve=False)
+
+    def response_bytes(state):
+        if state.get("challenge"):
+            # An HTML challenge is never data, including a GET document.
+            return None
+        text = state.get("text", "")
+        content_type = state.get("type", "").lower()
+        if "json" in content_type or text.lstrip().startswith(("{", "[")):
+            return text.encode("utf-8")
+        if method == "GET" and "html" in content_type:
+            return state.get("html", "").encode("utf-8")
+        return None
+
+    remaining()
+    try:
+        with sync_playwright() as playwright:
+            chrome = get_chrome_path()
+            options = {
+                "headless": True,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            options["executable_path" if chrome else "channel"] = chrome or "chrome"
+            remaining()
+            browser = playwright.chromium.launch(**options)
+            try:
+                context = browser.new_context(
+                    locale="zh-CN",
+                    timezone_id="Asia/Shanghai",
+                    viewport={"width": 1366, "height": 768},
+                    service_workers="block",
+                )
+                context.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                )
+                page = context.new_page()
+
+                def official_request(value):
+                    host = (urllib.parse.urlsplit(value).hostname or "").lower()
+                    if host == "captcha.eo.gtimg.com" or host.endswith(".gtimg.com"):
+                        return True
+                    try:
+                        validate_url(value)
+                    except ValueError:
+                        return False
+                    return True
+
+                def allow_request(route, request):
+                    # Allow the official page, its own assets, and the EdgeOne
+                    # challenge SDK. Abort analytics and any other third party so
+                    # the real page cannot spend the access window elsewhere.
+                    if official_request(request.url):
+                        route.continue_()
+                    else:
+                        route.abort()
+
+                page.route("**/*", allow_request)
+
+                warmed = False
+                warmup_error = None
+                for warmup in GFEX_WARMUP_URLS:
+                    try:
+                        validate_url(warmup)
+                        response = navigate(page, warmup)
+                        status = None if response is None else response.status
+                        if status is not None and status >= 500:
+                            raise requests.HTTPError(f"Official Chrome HTTP {status}: GFEX warm-up")
+                        logger.info("GFEX browser warm-up: %s (HTTP %s)", warmup, status)
+                        if wait_for_page(page, context) is not None:
+                            warmed = True
+                            break
+                    except AccessWindowClosed:
+                        raise
+                    except Exception as error:
+                        warmup_error = error
+                        logger.warning("GFEX browser warm-up failed: %s (%s)", warmup, error)
+                        page.wait_for_timeout(250)
+                if not warmed:
+                    raise requests.ConnectionError(f"GFEX browser warm-up failed: {warmup_error}")
+
+                body = request_context_target(context)
+                if body is not None:
+                    return body
+
+                if method == "POST" and urllib.parse.urlsplit(page.url).scheme != parsed.scheme:
+                    # A form from an HTTPS page to an HTTP API is mixed-content
+                    # blocked, so switch the top-level document to the target scheme.
+                    try:
+                        response = navigate(page, target_origin)
+                        status = None if response is None else response.status
+                        if status is not None and status >= 500:
+                            raise requests.HTTPError(f"Official Chrome HTTP {status}: GFEX origin switch")
+                        if wait_for_page(page, context) is None:
+                            raise requests.ConnectionError("GFEX browser origin switch did not settle")
+                    except AccessWindowClosed:
+                        raise
+                    except requests.RequestException:
+                        raise
+                    except Exception as error:
+                        raise requests.ConnectionError(f"GFEX browser origin switch failed: {error}") from error
+
+                state = perform_target(page, context)
+                if state is None:
+                    raise requests.ConnectionError("GFEX browser response timed out")
+                body = response_bytes(state)
+                if body is not None:
+                    return body
+
+                if not state.get("challenge") and not challenge_cookie(context):
+                    raise requests.ConnectionError(
+                        f"GFEX browser response is not JSON: {state.get('text', '')[:120]!r}"
+                    )
+
+                # The target reached the EdgeOne JS challenge (or its auto reload
+                # replaced the response). Wait for the token, return to the real
+                # page, and replay the same request exactly once.
+                deadline = time.monotonic() + timeout
+                while not challenge_cookie(context) and time.monotonic() < deadline:
+                    remaining()
+                    page.wait_for_timeout(250)
+                if not challenge_cookie(context):
+                    raise requests.ConnectionError("GFEX WAF challenge did not set a token")
+                try:
+                    navigate(page, target_origin)
+                except AccessWindowClosed:
+                    raise
+                except Exception as error:
+                    raise requests.ConnectionError(f"GFEX browser challenge replay failed: {error}") from error
+                wait_for_page(page, context)
+                state = perform_target(page, context)
+                if state is None:
+                    raise requests.ConnectionError("GFEX browser challenge replay timed out")
+                body = response_bytes(state)
+                if body is not None:
+                    return body
+                raise requests.ConnectionError(
+                    f"GFEX browser challenge replay is not JSON: {state.get('text', '')[:120]!r}"
+                )
+            finally:
+                browser.close()
+    except AccessWindowClosed:
+        raise
+    except BrowserError as error:
+        remaining()
         if _browser_transport_error(error):
             raise requests.ConnectionError(str(error)) from error
         raise
