@@ -27,13 +27,13 @@
 
 发版判断覆盖最近 SDK 标签到待发布提交的累计变化，不只看最后一次提交。纯重构也可能改变性能、错误或构建兼容性；依赖、配置和生成输入变化同样需要判断实际影响。Conventional Commits 记录意图，不自动决定发版。
 
-## 1.0 冻结判定（0.11.x 试运行期间）
+## 1.0 冻结判定（0.x 试运行期间）
 
-`v0.11.0` 承载相对 `v0.10.0` 收敛后的 pre-1.0 公开契约（详见 [client-api.md](client-api.md)，取代 `v0.10.0` 的收敛前接口），但在正式冻结 `v1.0.0` 前仍属于试运行阶段。正式冻结公开契约并发布 `v1.0.0` 前，以下条件须分别签收，未满足时保持试运行状态，不能把计划写成已验收结果：
+`v0.11.0` 起承载相对 `v0.10.0` 收敛后的 pre-1.0 公开契约（`v0.12.0` 起默认启用 `download` 并移除 `KQ.*` 非合约别名变体，详见 [client-api.md](client-api.md)），但在正式冻结 `v1.0.0` 前仍属于试运行阶段。正式冻结公开契约并发布 `v1.0.0` 前，以下条件须分别签收，未满足时保持试运行状态，不能把计划写成已验收结果：
 
 - **领域与协议**：同名跨代、按交易日与精确时刻、日内费率冲突、生命周期和生成精度的反例都有明确结果，所有迁移边界均有可审计依据。
 - **历史迁移**：Schema 4→5 一次性迁移已完成生产切流与首次真实日更验收（迁移桥已按阶段 8 清理移除）；锁定源 SHA 的迁移结果业务身份不变、预期差异可逐项解释。后续 wire 变更须另行评审。
-- **发布准入**：在接口与协议校验基础上另行验证正式 SDK 三渠道发布、性能预算、生产链路与失败恢复；无发布授权或无合法时段，不执行相应操作。`v0.10.0` 已完成 Schema 5 切流发布，`v0.11.0` 承载收敛后的 pre-1.0 公开契约；待试运行验收稳定且零 wire 破坏后，即可直接晋升 `v1.0.0`。
+- **发布准入**：在接口与协议校验基础上另行验证正式 SDK 三渠道发布、性能预算、生产链路与失败恢复；无发布授权或无合法时段，不执行相应操作。`v0.10.0` 已完成 Schema 5 切流发布，`v0.11.0` / `v0.12.0` 承载收敛后的 pre-1.0 公开契约；待试运行验收稳定且零 wire 破坏后，即可直接晋升 `v1.0.0`。
 
 技能文件可跟随 `main` 或固定 commit 获取；示例固定到提供相应 API 的已发布 SDK。后续正式 SDK Release 自然包含之前积累的文档，不为同步技能而专门升级 SDK。
 
@@ -45,7 +45,7 @@
 - 所有工作流使用 actionlint 检查语法；所有第三方 Action 与 Python 工具依赖均锁定 SHA/哈希。
 - CI 范围判定和发版前检查的回归测试始终运行。
 - 完整变更范围仅包含已识别文档路径时，跳过 Rust、Node、MSRV、审计和采集器测试，`ci-gate` 汇总门禁仍照常通过。混合改动、程序输入、工作流和未知路径运行完整离线套件。
-- 完整套件包括 Cloudflare cron/dispatcher 单测、Rust 格式、工作区与 `--features download` / `--features sqlite-tools` 构建与测试、严格 Clippy、`cargo doc -D warnings`、`cargo build -p future-meta-py`、三方许可校验、Rust `1.89` MSRV 检查、`cargo-deny` 依赖审计，以及 Python `unittest`。安装测试依赖不启动采集器或浏览器，不读取线上数据。
+- 完整套件包括 Cloudflare cron/dispatcher 单测、Rust 格式、工作区与 `-p future-meta-tools` 默认纯 archive 核心及 `--features sqlite-tools` 构建与测试、`-p future-meta` 默认（`download`）与 `--no-default-features`（含 `--features update-state` 中间组合）离线构建/测试/Clippy 守卫、`cargo doc -D warnings`（覆盖 `--all-features` 与 `--no-default-features`）、`cargo build -p future-meta-py`、三方许可校验、Rust `1.89` MSRV 检查（覆盖 `--all-features` 与 `--no-default-features`）、`cargo-deny` 依赖审计，以及 Python `unittest`。安装测试依赖不启动采集器或浏览器，不读取线上数据。
 
 这里的离线验证指测试不访问交易所或生产数据；工具链和依赖安装仍会访问各自分发站。
 

@@ -24,7 +24,7 @@ sqlite-tools = [
 anyhow.workspace = true
 clap.workspace = true
 csv = { workspace = true, optional = true }
-future-meta = { path = "../future-meta" }
+future-meta = { path = "../future-meta", default-features = false }
 hex.workspace = true
 quick-xml = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }

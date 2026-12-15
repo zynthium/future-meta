@@ -1,8 +1,8 @@
-# future-meta Client API（`0.11.x` 契约，面向 1.0 冻结）
+# future-meta Client API（`0.12` 契约，面向 1.0 冻结）
 
 `future-meta` implements the Wire Schema 5 immutable-snapshot contract, converging the entire reader surface onto two core models—**flat `ContractState`** (L1) and **compact `PreparedContract` + `Cursors`** (L2)—plus dedicated **operational diagnostics & checkpoint verification** (`ops`, L3) and **archive authoring** (`authoring`, L4). Once loaded, all queries and cursor traversals execute locally in memory with zero network access and zero hot-path heap allocations.
 
-For migrating existing `0.9.x` codebases, see the [Version Migration Appendix](#8-version-migration-appendix); its `0.10.0 -> 0.11.0` table records the convergence applied **after** `v0.10.0`. This document describes the converged `0.11.0` contract (`future-meta = "0.11"`): the older `0.10.0` release still shipped the pre-convergence API (`PreparedFee`, `fee_on`, `prepare_fees`, `Contract` re-exported at the crate root), so upgrade to `0.11` for the contract documented here. The 1.0 freeze checklist lives in [提交和发布规则](releasing.md#10-冻结判定011x-试运行期间).
+For migrating existing `0.9.x`, `0.10.0`, or `0.11.0` codebases, see the [Version Migration Appendix](#8-version-migration-appendix). This document describes the `0.12` contract (`future-meta = "0.12"`): the older `0.10.0` release still shipped the pre-convergence API (`PreparedFee`, `fee_on`, `prepare_fees`, `Contract` re-exported at the crate root), and `0.11.0` did not enable `download` by default. The 1.0 freeze checklist lives in [提交和发布规则](releasing.md#10-冻结判定0x-试运行期间).
 
 ## API Layers & Choose Your Path
 
@@ -44,7 +44,7 @@ Checking six-exchange verification or validating archives offline (L3):
 
 ### Rust (`future_meta::prelude::*`)
 
-Enable the `download` feature for synchronous manifest/archive loading (`ureq 3` + `rustls`/`ring`, zero `tokio` dependency; wrap in `tokio::task::spawn_blocking` inside async runtimes). For pure offline `.fmeta.zst` loading, omit `download` (6 pure-Rust direct deps: `bincode`, `serde`, `sha2`, `thiserror`, `time`, `zstd`) and use `FutureMeta::from_encoded_file` / `from_encoded_bytes` / `from_reader`. Enable `update-state` (implied by `download`) to parse `update-state.json` offline without pulling in HTTP/TLS.
+The `download` feature is enabled by default: the archive is not bundled with the crate, so a new user has no `.fmeta.zst` until `load_default()` / `Client` fetches, verifies, and caches it (`ureq 3` + `rustls`/`ring`, zero `tokio` dependency; wrap in `tokio::task::spawn_blocking` inside async runtimes). For pure offline `.fmeta.zst` loading, set `default-features = false` (6 pure-Rust direct deps: `bincode`, `serde`, `sha2`, `thiserror`, `time`, `zstd`) and use `FutureMeta::from_encoded_file` / `from_encoded_bytes` / `from_reader`; add `features = ["update-state"]` (implied by `download`) to parse `update-state.json` offline without pulling in HTTP/TLS.
 
 ```rust
 use future_meta::prelude::*;
@@ -72,8 +72,8 @@ fn main() -> Result<(), FutureMetaError> {
 ```
 
 Runnable examples:
-- Quick start: `cargo run -p future-meta --features download --example quick_query -- SHFE.cu2701 2026-10-30`
-- Connectivity smoke test: `cargo run -p future-meta --features download --example online_smoke -- SHFE.cu2701 2026-10-30`
+- Quick start: `cargo run -p future-meta --example quick_query -- SHFE.cu2701 2026-10-30` (symbol/date arguments optional; defaults shown)
+- Connectivity smoke test: `cargo run -p future-meta --example online_smoke -- SHFE.cu2701 2026-10-30`
 - High-frequency cursor benchmark: `cargo run --release -p future-meta --example perf_smoke -- path/to/latest.fmeta.zst 1000000 100`
 
 ### Python (`future_meta`)
@@ -344,6 +344,11 @@ use future_meta::{ContractId, ContractSymbol, FeeSpec, Timestamp, TradingDate, T
 - **Mandatory non-optional margins on `ContractState` & `PreparedContract`**: Wire Schema 5 binary encoding is unchanged, while `FeeArchive::validate()` now requires both `buy_margin_percent` and `sell_margin_percent` to be present (`0.0..=100.0`), making margin getters and `*_margin_amount` return plain `f64` / `float`.
 - **Hot-path renames & upgrades**: `PreparedFee` -> `PreparedContract` (now carrying `contract_id()`), `FeeCursors` -> `Cursors`, cursor constructors accept `Option<ContractHandle>` slots, `rebind_to` replaces manual `.flatten()` remapping, `Cursors::get_or_peek` handles out-of-order clock jitter, and Python `current_all()` / `advance_and_get_all()` return `tuple[PreparedContract | FutureMetaError, ...]`.
 - **Structured errors & `ops` module**: `AmbiguousContract` includes `candidates`, `InvalidHandle` includes `handle_token` / `current_token` / `contract_id` / `symbol`, new `UnmappedSlot` & `InvalidUpdateState` error codes, and operational verification lives in `future_meta::ops` / `future_meta.ops`.
+
+### 0.11.0 -> 0.12.0
+
+- **`download` enabled by default**: `default` changes from `[]` to `["download"]`. Downstream crates that relied on the pure-offline default build must set `default-features = false` to keep avoiding the `ureq` / `rustls` / `ring` TLS stack — and add `features = ["update-state"]` if they still need offline `ops::UpdateState` parsing. Wire Schema 5 is unchanged, so snapshots fetched either way decode identically.
+- **Canonical concrete contract symbols only**: removed `NonContractKind::MainContinuous`, `NonContractKind::Index`, and special-case `KQ.*` alias parsing (`KQ.*` now fails with `UnknownExchange` like any other unknown exchange prefix).
 
 ### 0.9.x -> 1.0 Migration Table
 

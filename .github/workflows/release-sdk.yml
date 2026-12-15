@@ -42,11 +42,18 @@ jobs:
           python scripts/generate_third_party_licenses.py --check
           cargo fmt --all -- --check
           cargo check --workspace --all-targets --locked
+          cargo check -p future-meta --no-default-features --all-targets --locked
+          cargo check -p future-meta --no-default-features --features update-state --all-targets --locked
+          cargo test -p future-meta --no-default-features --locked
+          cargo test -p future-meta --no-default-features --features update-state --locked
+          cargo test -p future-meta-tools --locked
           cargo test --workspace --locked
-          cargo test -p future-meta --features download --locked
           cargo test -p future-meta-tools --features sqlite-tools --locked
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo clippy -p future-meta --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p future-meta --no-default-features --features update-state --all-targets --locked -- -D warnings
           RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --all-features --locked
+          RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --no-default-features --locked
           cargo package --list -p future-meta --locked | grep -qx 'LICENSE'
           cargo package -p future-meta --locked --offline
           cargo build -p future-meta-py --locked
@@ -74,6 +81,7 @@ jobs:
         run: |
           cargo check --workspace --all-targets --locked
           cargo check -p future-meta --all-targets --all-features --locked
+          cargo check -p future-meta --no-default-features --all-targets --locked
 
   wheels:
     needs: [verify, msrv]

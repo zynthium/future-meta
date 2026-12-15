@@ -7,6 +7,11 @@
 //! Query types are exported from the crate root. Archive authoring lives in [`authoring`],
 //! and operational validation and coverage live in [`ops`].
 //!
+//! The archive is not bundled with the crate, so the `download` feature is enabled by
+//! default: `load_default` / `Client` fetch, verify, and cache the latest snapshot.
+//! Set `default-features = false` for a pure-offline build (plus `features = ["update-state"]`
+//! to parse `update-state.json` without HTTP/TLS).
+//!
 //! ```compile_fail
 //! use future_meta::wire;
 //! ```

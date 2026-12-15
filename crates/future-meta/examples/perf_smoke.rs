@@ -55,7 +55,21 @@ struct BenchmarkData<'a> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
-    let bytes = std::fs::read(&config.archive_path)?;
+    let bytes = std::fs::read(&config.archive_path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "archive not found at {}: obtain latest.fmeta.zst via load_default() \
+                 (see the quick_query example; the verified copy is cached as \
+                 <cache-dir>/<sha256>.fmeta.zst) or from the data-* Release \
+                 indexed by https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json, \
+                 then pass its path as the first argument",
+                config.archive_path.display()
+            )
+            .into()
+        } else {
+            Box::<dyn std::error::Error>::from(err)
+        }
+    })?;
     let archive = FeeArchive::decode(&bytes)?;
 
     println!("archive_path={}", config.archive_path.display());

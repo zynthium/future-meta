@@ -4,8 +4,8 @@
 
 `future-meta` 是 Rust 2024（MSRV `1.89`）工作区，提供中国期货手续费、保证金和规格历史的本地按交易日与精确时刻查询。
 
-- `crates/future-meta`：纯安全 Rust（`#![forbid(unsafe_code)]`）公开模型、`TradingDate`/`Timestamp` 原语、Wire Schema 5 archive 编解码、多代消歧查询、拥有型 `FeeCursors` 及可选纯同步 `ureq 3`（`rustls` + `ring`）`download` 缓存；纯离线默认构建无第三方公开类型泄露。
-- `crates/future-meta-tools`：默认构建为纯 archive 核心（`inspect-archive` / `update-archive` / `extend-archive`，零内置 SQLite、零网络/HTML/XML/CSV 依赖），负责基于 Schema 5 archive 的业务历史增量与到期修订；本地离线 SQLite 工具（`rebuild-collected`、`verify-collected`、`update-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）置于可选 `--features sqlite-tools` 之后。
+- `crates/future-meta`：纯安全 Rust（`#![forbid(unsafe_code)]`）公开模型、`TradingDate`/`Timestamp` 原语、Wire Schema 5 archive 编解码、多代消歧查询、拥有型 `FeeCursors` 及纯同步 `ureq 3`（`rustls` + `ring`）`download` 缓存；archive 不随 crate 分发，故 `download` 默认启用（新用户无 `.fmeta.zst` 时经 `load_default()` 拉取校验），纯离线构建须显式 `default-features = false`（无第三方公开类型泄露）。
+- `crates/future-meta-tools`：默认构建为纯 archive 核心（`inspect-archive` / `update-archive` / `extend-archive`，零内置 SQLite、零网络/HTML/XML/CSV 依赖；对 `future-meta` 显式 `default-features = false` 以免被默认 `download` 拖入 TLS 栈），负责基于 Schema 5 archive 的业务历史增量与到期修订；本地离线 SQLite 工具（`rebuild-collected`、`verify-collected`、`update-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）置于可选 `--features sqlite-tools` 之后。
 - `crates/future-meta-py`：基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
 - 自动更新只使用上一版客户端 archive、轻量检查点和小规则配置，不使用线上 SQLite 或原件 bootstrap。
 - 客户端文件作为不可变 `data-*` Release 附件；固定索引为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`。
@@ -87,13 +87,21 @@
 ```bash
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --locked
+cargo check -p future-meta --no-default-features --all-targets --locked
+cargo check -p future-meta --no-default-features --features update-state --all-targets --locked
+cargo test -p future-meta --no-default-features --locked
+cargo test -p future-meta --no-default-features --features update-state --locked
+cargo test -p future-meta-tools --locked
 cargo test --workspace --locked
-cargo test -p future-meta --features download --locked
 cargo test -p future-meta-tools --features sqlite-tools --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy -p future-meta --no-default-features --all-targets --locked -- -D warnings
+cargo clippy -p future-meta --no-default-features --features update-state --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --no-default-features --locked
 cargo deny check
 PATH="$HOME/.cargo/bin:$PATH" cargo +1.89.0 check --workspace --all-targets --locked
+PATH="$HOME/.cargo/bin:$PATH" cargo +1.89.0 check -p future-meta --no-default-features --all-targets --locked
 cargo build -p future-meta-py --locked
 python3 scripts/generate_third_party_licenses.py --check
 python3 -m unittest discover -s tests
@@ -108,13 +116,13 @@ cargo test -p future-meta-tools --test archive_incremental
 cargo test -p future-meta-tools --features sqlite-tools --test daemon_pipeline
 cargo test -p future-meta --test model_wire
 cargo test -p future-meta --test client_query
-cargo test -p future-meta --features download --test client_download
+cargo test -p future-meta --test client_download
 ```
 
 SDK smoke test：
 
 ```bash
-cargo run -p future-meta --features download --example online_smoke \
+cargo run -p future-meta --example online_smoke \
   SHFE.cu2701 2026-10-30
 ```
 

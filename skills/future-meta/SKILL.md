@@ -29,14 +29,14 @@ description: 当用户询问或实现中国期货手续费、保证金与合约�
 
 ### Rust（MSRV 1.89，纯同步，零 `tokio` / `time` 公开依赖）
 
-在线下载启用 `download` feature（基于 `ureq 3` + `rustls`/`ring` 与 `File::try_lock` 磁盘缓存；若在 Tokio 中运行，放入 `tokio::task::spawn_blocking`）：
+`download` 默认启用（archive 不随 crate 分发，新用户先经 `load_default()` 拉取校验；基于 `ureq 3` + `rustls`/`ring` 与 `File::try_lock` 磁盘缓存；若在 Tokio 中运行，放入 `tokio::task::spawn_blocking`）：
 
 ```toml
 [dependencies]
-future-meta = { version = "0.11", features = ["download"] }
+future-meta = "0.12"
 ```
 
-注：本文件所述收敛后契约自 `0.11.0` 起发布；更早的 `0.10.0` 为收敛前的旧 API（`PreparedFee`、`fee_on`、`prepare_fees`、根导出的 `Contract`）。
+注：本文件所述收敛后契约自 `0.11.0` 起发布，`0.12.0` 起默认启用 `download`；更早的 `0.10.0` 为收敛前的旧 API（`PreparedFee`、`fee_on`、`prepare_fees`、根导出的 `Contract`）。
 
 ```rust
 use future_meta::prelude::*;
@@ -55,7 +55,7 @@ fn main() -> Result<(), FutureMetaError> {
 }
 ```
 
-- 纯离线加载省略 `download` feature（6 个纯 Rust 直接依赖：`bincode`、`serde`、`sha2`、`thiserror`、`time`、`zstd`）：`FutureMeta::from_encoded_file("latest.fmeta.zst")?`。
+- 纯离线加载设置 `default-features = false`（6 个纯 Rust 直接依赖：`bincode`、`serde`、`sha2`、`thiserror`、`time`、`zstd`，前提是已有 `.fmeta.zst` 文件）：`FutureMeta::from_encoded_file("latest.fmeta.zst")?`。
 - 离线解析 `update-state.json` 启用 `update-state` feature（仅额外增加 `serde_json`）。
 
 ### Python（`future_meta` + `future_meta.ops`，`PyO3 0.29 + abi3-py310`）

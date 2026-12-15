@@ -39,7 +39,7 @@
 - **按场景分层 API（L1–L4）**：L1 扁平 `ContractState` 覆盖单合约、全市场/品种截面与完整历史；L2 `PreparedContract` + `Cursors` / `TradingDayCursors` 专攻零堆分配高频回测；L3 `ops` 提供覆盖度核查与离线校验；L4 `authoring` 隔离归档构建。
 - **精确交割身份与跨十年消歧**：每个具体交割合约拥有永久 `ContractId`；遇到郑商所三位年份跨十年复用的同代码合约（如 2018 与 2028 的 `CZCE.SR801`），`resolve` 返回携带全部候选的 `AmbiguousContract`，`resolve_on` / `get_on` / `get_at` 按日期精确消歧。
 - **完整支持大商所月均价合约**：原生保留 `DCE.l2611F`、`DCE.pp2611F`、`DCE.v2611F` 大写 `F` 尾缀及独立费率、规格与生命周期，按品种查询同时涵盖普通与月均价合约。
-- **纯同步、零 `unsafe` 与轻量依赖**：Rust 核心采用 `#![forbid(unsafe_code)]`，默认纯离线构建仅 6 个纯 Rust 依赖；在线下载基于同步 `ureq 3`（`rustls` + `ring`）与多进程文件锁内容寻址缓存，不绑定任何异步运行时。
+- **纯同步、零 `unsafe` 与轻量依赖**：Rust 核心采用 `#![forbid(unsafe_code)]`；`download` 默认启用，在线下载基于同步 `ureq 3`（`rustls` + `ring`）与多进程文件锁内容寻址缓存，不绑定任何异步运行时。纯离线构建（`default-features = false`）仅 6 个纯 Rust 直接依赖。
 - **Python 3.10+ 原生扩展**：基于 `PyO3 0.29 + maturin`（`abi3-py310`）提供多平台预编译 Wheel；阻塞 I/O 与解压经 `py.detach` 释放 GIL，内置 Python 3.10+ 兼容 `.pyi` 类型桩与 `__index__` 纳秒时间戳支持（兼容 `numpy.int64`）。
 - **可复现的不可变数据分发**：数据发布与 SDK 版本完全解耦，仅在业务参数发生变化时发布新 `data-*` Release 附件，保障回测输入确定可复现。
 
@@ -50,21 +50,23 @@
 ### Rust（MSRV 1.89）
 
 ```bash
-cargo add future-meta --features download
+cargo add future-meta
 ```
 
 或在 `Cargo.toml` 中添加：
 
 ```toml
 [dependencies]
-future-meta = { version = "0.11", features = ["download"] }
+future-meta = "0.12"
 ```
+
+数据 archive 不随源码或二进制分发，因此 `download` 默认启用：新用户无需先持有项目专用 `.fmeta.zst` 即可用 `load_default()` 拉取并校验最新快照。纯离线/嵌入式用户设置 `default-features = false` 退出（仅 6 个纯 Rust 直接依赖），再按需启用 `update-state`。
 
 | Feature | 默认启用 | 说明 |
 | --- | :---: | --- |
-| `default` | 是 | 纯离线内存查询、Wire Schema 5 编解码、SHA-256 离线校验（仅 6 个纯 Rust 依赖） |
-| `update-state` | 否 | 额外启用 `ops::UpdateState` 对 `update-state.json` 的离线 JSON 解析 |
-| `download` | 否 | 含 `update-state`，启用 `load_default` / `Client` 在线拉取、条件刷新与多进程本地缓存 |
+| `default` | 是 | 同 `download`，开箱即用在线拉取、条件刷新与多进程本地缓存 |
+| `update-state` | 是（随 `download`） | 启用 `ops::UpdateState` 对 `update-state.json` 的离线 JSON 解析；`default-features = false` 后可单独启用，仅额外引入 `serde_json` |
+| `download` | 是 | 含 `update-state`，启用 `load_default` / `Client` 在线拉取、条件刷新与多进程本地缓存 |
 
 > 在 `tokio` 等异步运行时中使用在线加载或刷新时，直接包在 `tokio::task::spawn_blocking` 内调用即可。
 
@@ -123,10 +125,10 @@ fn main() -> Result<(), FutureMetaError> {
 }
 ```
 
-也可以直接运行内置在线示例验证（第二个参数为交易日 `YYYY-MM-DD`）：
+也可以直接运行内置在线示例验证（可选参数为合约代码与交易日 `YYYY-MM-DD`，缺省为 `SHFE.cu2701` 与 `2026-10-30`）：
 
 ```bash
-cargo run -p future-meta --features download --example quick_query -- \
+cargo run -p future-meta --example quick_query -- \
   SHFE.cu2701 2026-10-30
 ```
 
@@ -273,7 +275,7 @@ flowchart LR
 
 | 路径 | 说明 |
 | --- | --- |
-| `crates/future-meta` | 纯安全 Rust 客户端核心库：查询模型、Wire Schema 5 编解码、`Cursors`、`ops`、`authoring` 及可选 `download` 缓存 |
+| `crates/future-meta` | 纯安全 Rust 客户端核心库：查询模型、Wire Schema 5 编解码、`Cursors`、`ops`、`authoring` 及默认启用的 `download` 缓存（纯离线可经 `default-features = false` 关闭） |
 | `crates/future-meta-py` | 基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展 `future_meta` 与 `future_meta.ops` |
 | `crates/future-meta-tools` | 纯 archive 增量合并与校验核心；可选 `--features sqlite-tools` 提供本地离线 SQLite 重建与导出工具 |
 | `config/` | 经审阅的官方轻量规则配置（`official-rules.json`）与交易日历准入配置（`update-calendar.json`） |
@@ -288,7 +290,7 @@ flowchart LR
   - `manifest.generated_at` / `data_version`：当前 archive 生成时间（无损纳秒）；
   - `manifest.history_end` 与 `FutureMeta::last_fee_change_date`：数据包中最后一条费率版本的起始交易日（**不是**核验截止日）；
   - [update-state.json](https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json)（`schema = 2`）中的 `checked_through` 与 `last_success_at`：六所日度参数完整核验到的交易日与最近成功检查时间。
-- **Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.11.0` 为承载收敛后公开 API 的最新试运行版本；旧版 `0.10.0` 对应收敛前 API，`0.9.x` 读取时返回 `UnsupportedSchemaVersion`）。接入 Schema 5 后，日常数据更新无需升级 SDK。
+- **Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.12.0` 为承载收敛后公开 API 与默认 `download` 的最新试运行版本；旧版 `0.10.0` 对应收敛前 API，`0.9.x` 读取时返回 `UnsupportedSchemaVersion`）。接入 Schema 5 后，日常数据更新无需升级 SDK。
 
 ---
 
@@ -315,12 +317,16 @@ flowchart LR
 python3 scripts/check_docs.py
 cargo fmt --all -- --check
 
-# 2. Rust 全工作区与全特性检查
+# 2. Rust 全工作区与全特性检查（download 默认启用）
 cargo check --workspace --all-targets
+cargo check -p future-meta --no-default-features --all-targets
+cargo test -p future-meta --no-default-features
+cargo test -p future-meta --no-default-features --features update-state
+cargo test -p future-meta-tools
 cargo test --workspace
-cargo test -p future-meta --features download
 cargo test -p future-meta-tools --features sqlite-tools
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --no-default-features
 
 # 3. Python 绑定与测试（如使用虚拟环境，请显式指定 PYO3_PYTHON）
 PYO3_PYTHON="$(which python3)" cargo build -p future-meta-py
