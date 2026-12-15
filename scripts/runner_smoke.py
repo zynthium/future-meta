@@ -34,6 +34,8 @@ def collect(args, session):
             return response()
         if args.phase == "primary" and url == RECOVERY:
             raise requests.ConnectionError("intentional offline primary transport failure")
+        if args.phase == "backup" and url == RECOVERY:
+            return response()
         raise AssertionError("Offline smoke tried an unexpected or already cached HTTP request")
 
     def chrome(context, method, url, **kwargs):
@@ -60,14 +62,20 @@ def verify(args, session, result):
     ledger = json.loads((args.work_dir / "transport.json").read_text())
     first = ledger["requests"][transport.request_key("GET", FIRST)]["attempts"]
     recovered = ledger["requests"][transport.request_key("GET", RECOVERY)]["attempts"]
-    if len(first) != 1 or len(recovered) != 3:
+    if len(first) != 1 or not (2 <= len(recovered) <= 3):
         raise ValueError("Offline cross-runner request budget was not preserved")
-    if [entry["client"] for entry in recovered] != ["requests", "curl_cffi", "chrome"]:
-        raise ValueError("Offline workflow did not exercise all three clients")
+    if any(entry.get("client") not in transport.CLIENTS for entry in recovered):
+        raise ValueError("Offline workflow recorded an unknown transport client")
+    if len({(entry.get("runner"), entry.get("client")) for entry in recovered}) != len(recovered):
+        raise ValueError("Offline workflow repeated a (runner, client) transport attempt")
+    primary_runner = session.get("primary_runner")
+    if primary_runner and any(entry.get("runner") != primary_runner for entry in recovered[:-1]):
+        raise ValueError("Offline primary attempts did not match primary runner")
     if recovered[-1]["runner"] != session["backup_runner"]:
         raise ValueError("Offline recovery did not switch runners")
     if not result.get("offline_smoke") or result.get("files") != 2:
         raise ValueError("Incomplete offline runner handoff")
     return {"offline_smoke": True, "ok": True, "actual_exchange_requests": 0,
             "cached_file_attempts": len(first), "recovered_file_attempts": len(recovered),
+            "recovered_clients": [entry["client"] for entry in recovered],
             "production_state_unchanged": True}

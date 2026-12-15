@@ -217,16 +217,24 @@ class NewProductPipelineTests(unittest.TestCase):
                     self.stage()
         self.assertEqual([client for url, client in calls if url == DOC], ["requests", "curl_cffi"])
         resumed = collector.RawStore(self.work / "raw", None, False)
-        with patch.object(official_access, "request", side_effect=AssertionError("repeat HTTP")), patch.object(transport.Context, "_chrome", return_value=response(self.site[DOC])) as chrome:
+
+        def backup_http(method, url, **kwargs):
+            if url != DOC:
+                raise AssertionError(f"repeat cached navigation HTTP: {url}")
+            calls.append((url, kwargs["client"]))
+            return response(self.site[DOC])
+
+        with patch.object(official_access, "request", side_effect=backup_http), patch.object(transport.Context, "_chrome") as chrome:
             with transport.activate(ledger, "backup", "macos-15-intel"):
                 runtime, registry = admission.stage(self.archive, self.state, self.rules, [record()], {}, resumed)
-        chrome.assert_called_once()
+        chrome.assert_not_called()
         self.assertIn("GFEX.aa", registry["products"])
         ledger = json.loads(ledger.read_text())
         attempts = ledger["requests"][transport.request_key("GET", DOC)]["attempts"]
         self.assertEqual(len(attempts), 3)
         self.assertEqual(attempts[-1]["runner"], "macos-15-intel")
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(attempts[-1]["client"], "requests")
+        self.assertEqual(len(calls), 6)
 
     def test_navigation_budget_and_cross_exchange_links_are_enforced(self):
         site = website()

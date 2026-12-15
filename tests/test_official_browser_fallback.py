@@ -443,11 +443,31 @@ class ChromePostTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_fetch_chrome_sets_no_referrer_policy(self):
+        playwright = Mock()
+        browser = playwright.chromium.launch.return_value
+        page = browser.new_page.return_value
+        page.evaluate.return_value = {"status": 200, "body": list(b'{"code":"0"}')}
+        manager = Mock()
+        manager.__enter__ = Mock(return_value=playwright)
+        manager.__exit__ = Mock(return_value=False)
+        with (
+            patch("playwright.sync_api.sync_playwright", return_value=manager),
+            patch.object(collector, "get_chrome_path", return_value=None),
+            patch.object(access, "guard_browser"),
+            patch.object(access, "remaining", return_value=None),
+        ):
+            actual = collector.fetch_chrome(URL, method="POST", data={"trade_date": "20261103", "variety": ""})
+        self.assertEqual(actual, b'{"code":"0"}')
+        script = page.evaluate.call_args.args[0]
+        self.assertIn("referrerPolicy: 'no-referrer'", script)
+
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_post_uses_browser_network_without_getting_home_or_altering_bytes(self):
         self.assertTrue(hasattr(collector, "fetch_chrome"), "Chrome POST transport is missing")
         body = b"\x00\xffraw response\r\n"
         received = []
+        referers = []
         class Fixture(BaseHTTPRequestHandler):
             def do_GET(self):
                 received.append(("GET", self.path, b""))
@@ -455,6 +475,7 @@ class ChromePostTests(unittest.TestCase):
             def do_POST(self):
                 request_body = self.rfile.read(int(self.headers["Content-Length"]))
                 received.append(("POST", self.path, request_body))
+                referers.append(self.headers.get("Referer"))
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -475,6 +496,7 @@ class ChromePostTests(unittest.TestCase):
                 actual = collector.fetch_chrome(url, method="POST", data={"trade_date": "20261103", "variety": ""})
             self.assertEqual(actual, body)
             self.assertEqual(received, [("POST", "/parameters", b"trade_date=20261103&variety=")])
+            self.assertEqual(referers, [None])
         finally:
             server.shutdown()
             server.server_close()

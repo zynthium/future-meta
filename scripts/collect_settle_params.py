@@ -289,6 +289,7 @@ def fetch_chrome(url, *, method="GET", headers=None, timeout=15, data=None, json
                         method: args.method, headers: args.headers,
                         body: args.method === 'POST' ? args.body : undefined,
                         credentials: 'omit', redirect: 'error', cache: 'no-store',
+                        referrerPolicy: 'no-referrer',
                         signal: AbortSignal.timeout(args.timeout)
                     });
                     return {status: response.status,

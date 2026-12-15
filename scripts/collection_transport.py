@@ -20,6 +20,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 RUNNERS = ('ubuntu-latest', 'macos-15-intel')
 CLIENTS = ('requests', 'curl_cffi', 'chrome')
 HOSTS = ('shfe.com.cn', 'ine.cn', 'dce.com.cn', 'czce.com.cn', 'gfex.com.cn', 'cffex.com.cn')
+PRIOR_WEIGHT = 2.0
+FUTILE_CLIENT_FAILURES = 4
 _ACTIVE = ContextVar('official_collection_transport', default=None)
 
 
@@ -232,16 +234,43 @@ class Context:
             self._metric(host, attempt)
             self._save()
 
-    def _http_clients(self, host):
-        buckets = {item['client']: item for item in self.health()['buckets']
-                   if item['host'] == host and item['runner'] == self.runner}
-        if any(client not in buckets or buckets[client]['success'] + buckets[client]['failure'] < 2
-               for client in CLIENTS[:2]):
-            return list(CLIENTS[:2])
-        return sorted(CLIENTS[:2], key=lambda client: (
-            -buckets[client]['success'] / (buckets[client]['success'] + buckets[client]['failure']),
-            buckets[client]['duration_seconds'] / (buckets[client]['success'] + buckets[client]['failure']),
-            CLIENTS.index(client)))
+    def _client_stats(self, host, client):
+        r_ok = r_fail = o_ok = o_fail = 0
+        r_dur = o_dur = 0.0
+        for item in self.health()['buckets']:
+            if item['host'] != host or item['client'] != client:
+                continue
+            if item['runner'] == self.runner:
+                r_ok += item['success']
+                r_fail += item['failure']
+                r_dur += item['duration_seconds']
+            else:
+                o_ok += item['success']
+                o_fail += item['failure']
+                o_dur += item['duration_seconds']
+        return r_ok, r_fail, r_dur, o_ok, o_fail, o_dur
+
+    def _is_futile(self, host, client):
+        r_ok, r_fail, _, o_ok, o_fail, _ = self._client_stats(host, client)
+        return ((r_ok == 0 and r_fail >= FUTILE_CLIENT_FAILURES)
+                or (r_ok + o_ok == 0 and r_fail + o_fail >= FUTILE_CLIENT_FAILURES))
+
+    def _client_order(self, host, allowed):
+        def sort_key(client):
+            r_ok, r_fail, r_dur, o_ok, o_fail, o_dur = self._client_stats(host, client)
+            r_tot = r_ok + r_fail
+            o_tot = o_ok + o_fail
+            prior = (o_ok + 1.0) / (o_tot + 2.0) if o_tot > 0 else 0.5
+            score = (r_ok + PRIOR_WEIGHT * prior) / (r_tot + PRIOR_WEIGHT)
+            if r_tot > 0:
+                avg_dur = r_dur / r_tot
+            elif o_tot > 0:
+                avg_dur = o_dur / o_tot
+            else:
+                avg_dur = float('inf')
+            return (-round(score, 9), avg_dur, CLIENTS.index(client))
+
+        return sorted(allowed, key=sort_key)
 
     def _chrome(self, method, url, **kwargs):
         import requests
@@ -274,11 +303,14 @@ class Context:
         attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
         if len(attempts) < 3 and any(item['outcome'] == 'success' for item in attempts):
             raise ValueError('Official request already succeeded; original cache is required, refusing re-fetch')
+        allowed = CLIENTS[:2] if self.stage == 'primary' else CLIENTS
+        ordered = self._client_order(host, allowed)
         if self.stage == 'primary':
-            used = {item['client'] for item in attempts}
-            clients = [client for client in self._http_clients(host) if client not in used]
+            viable = [ordered[0]] + [client for client in ordered[1:] if not self._is_futile(host, client)]
         else:
-            clients = ['chrome'] if attempts else self._http_clients(host) + ['chrome']
+            viable = ordered
+        used_on_runner = {item['client'] for item in attempts if item['runner'] == self.runner}
+        clients = [client for client in viable if client not in used_on_runner]
         last_error = 'request budget already consumed'
         for index, client in enumerate(clients):
             if len(attempts) >= 3:

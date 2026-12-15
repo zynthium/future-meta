@@ -181,6 +181,36 @@ class RunnerUpdateTests(unittest.TestCase):
         self.assertEqual(result["actual_exchange_requests"], 0)
         self.assertEqual(result["cached_file_attempts"], 1)
         self.assertEqual(result["recovered_file_attempts"], 3)
+        self.assertEqual(result["recovered_clients"], ["requests", "curl_cffi", "requests"])
+        commit.assert_not_called()
+        publish.assert_not_called()
+
+    def test_offline_smoke_with_production_health_uses_backup_requests(self):
+        manifest, state, body = self.smoke_snapshot()
+        state["transport_health"] = {
+            "version": 1,
+            "buckets": [
+                {"host": "shfe.com.cn", "runner": "macos-15-intel", "client": "requests", "success": 103, "failure": 0, "duration_seconds": 73.0},
+                {"host": "shfe.com.cn", "runner": "ubuntu-latest", "client": "requests", "success": 10, "failure": 3, "duration_seconds": 25.0},
+                {"host": "shfe.com.cn", "runner": "ubuntu-latest", "client": "curl_cffi", "success": 5, "failure": 3, "duration_seconds": 35.0},
+            ],
+        }
+        with patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(branch, "commit") as commit, patch.object(update.publish_data, "download_asset", return_value=body), patch.object(update.publish_data, "publish") as publish:
+            self.assertTrue(runner.prepare(self.args)["prepared"])
+            self.args.phase = "primary"
+            primary = runner.collect(self.args)
+            self.assertTrue(primary["needs_backup"])
+            backup_dir = Path(self.temp.name) / "another-runner-health"
+            shutil.copytree(self.work, backup_dir)
+            self.args.work_dir = backup_dir
+            self.args.phase, self.args.runner = "backup", "macos-15-intel"
+            backup = runner.collect(self.args)
+            self.assertTrue(backup["complete"], backup)
+            result = runner.finalize(self.args)
+        self.assertEqual(result["actual_exchange_requests"], 0)
+        self.assertEqual(result["cached_file_attempts"], 1)
+        self.assertEqual(result["recovered_file_attempts"], 3)
+        self.assertEqual(result["recovered_clients"], ["requests", "curl_cffi", "requests"])
         commit.assert_not_called()
         publish.assert_not_called()
 
@@ -351,7 +381,8 @@ with tempfile.TemporaryDirectory() as tmp:
             },
         },
     }))
-    session = {"parent": "p", "manifest": {"m": 1}, "original_state": {"s": 1}, "backup_runner": "macos-15-intel"}
+    session = {"parent": "p", "manifest": {"m": 1}, "original_state": {"s": 1},
+               "primary_runner": "ubuntu-latest", "backup_runner": "macos-15-intel"}
     args = type("Args", (), {"repo": "repo", "work_dir": work})()
     with patch.object(branch, "read", return_value=("p", {"m": 1}, {"s": 1})):
         res = smoke.verify(args, session, {"offline_smoke": True, "files": 2})

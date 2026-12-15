@@ -240,6 +240,118 @@ class CollectionTransportTests(unittest.TestCase):
                 self.assertEqual(sum(item['failure'] for item in context.health()['buckets']), 1)
                 self.assertEqual(len(context.ledger['requests']['fixture']['attempts']), 1)
 
+    def test_gfex_skips_futile_curl_cffi_and_backup_uses_requests_then_chrome(self):
+        gfex_url = 'http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList'
+        history = {'version': 1, 'buckets': [
+            {'host': 'gfex.com.cn', 'runner': 'macos-15-intel', 'client': 'requests', 'success': 65, 'failure': 4, 'duration_seconds': 199.0},
+            {'host': 'gfex.com.cn', 'runner': 'macos-15-intel', 'client': 'curl_cffi', 'success': 0, 'failure': 4, 'duration_seconds': 2.2},
+            {'host': 'gfex.com.cn', 'runner': 'ubuntu-latest', 'client': 'requests', 'success': 7, 'failure': 0, 'duration_seconds': 13.8},
+            {'host': 'gfex.com.cn', 'runner': 'ubuntu-latest', 'client': 'chrome', 'success': 2, 'failure': 1, 'duration_seconds': 5.2},
+        ]}
+        primary_clients = []
+
+        def primary_fail(method, url, **kwargs):
+            primary_clients.append(kwargs['client'])
+            resp = requests.Response()
+            resp.status_code = 522
+            resp._content_consumed = True
+            return resp
+
+        with patch.object(access, 'request', side_effect=primary_fail), self.activate('primary', 'macos-15-intel', history=history):
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(gfex_url, method='POST', data={'trade_date': '20261215', 'variety': ''},
+                                           body_validator=collector.require_json_object)
+        self.assertEqual(primary_clients, ['requests'])
+        self.sleep.assert_not_called()
+
+        valid = self._ok_response(b'{"code":"0","data":[]}')
+        backup_clients = []
+
+        def backup_ok(method, url, **kwargs):
+            backup_clients.append(kwargs['client'])
+            return valid
+
+        with patch.object(access, 'request', side_effect=backup_ok), patch.object(self.transport.Context, '_chrome') as chrome, self.activate('backup', 'ubuntu-latest'):
+            fetched = collector.fetch_with_retry(gfex_url, method='POST', data={'trade_date': '20261215', 'variety': ''},
+                                                 body_validator=collector.require_json_object)
+        self.assertEqual(fetched.content, b'{"code":"0","data":[]}')
+        self.assertEqual(backup_clients, ['requests'])
+        chrome.assert_not_called()
+
+        # On another date where backup requests also fails, backup spends attempt 3 on chrome (never > 3 total).
+        with patch.object(access, 'request', side_effect=primary_fail), self.activate('primary', 'macos-15-intel'):
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(gfex_url, method='POST', data={'trade_date': '20261216', 'variety': ''},
+                                           body_validator=collector.require_json_object)
+        with patch.object(access, 'request', side_effect=requests.ConnectionError('reset')) as http, patch.object(self.transport.Context, '_chrome', return_value=valid) as chrome, self.activate('backup', 'ubuntu-latest'):
+            fetched = collector.fetch_with_retry(gfex_url, method='POST', data={'trade_date': '20261216', 'variety': ''},
+                                                 body_validator=collector.require_json_object)
+        self.assertEqual(fetched.content, b'{"code":"0","data":[]}')
+        self.assertEqual(http.call_count, 1)
+        chrome.assert_called_once()
+        key2 = self.transport.request_key('POST', gfex_url, data={'trade_date': '20261216', 'variety': ''})
+        attempts2 = json.loads(self.path.read_text())['requests'][key2]['attempts']
+        self.assertEqual([(a['runner'], a['client'], a['outcome']) for a in attempts2], [
+            ('macos-15-intel', 'requests', 'failure'),
+            ('ubuntu-latest', 'requests', 'failure'),
+            ('ubuntu-latest', 'chrome', 'success'),
+        ])
+        self.sleep.assert_called_once_with(30.0)
+
+    def test_runner_evidence_outweighs_other_runner_prior(self):
+        ine_url = 'https://www.ine.cn/data/tradedata/future/dailydata/js20261215.dat'
+        history = {'version': 1, 'buckets': [
+            {'host': 'ine.cn', 'runner': 'macos-15-intel', 'client': 'requests', 'success': 53, 'failure': 0, 'duration_seconds': 43.0},
+            {'host': 'ine.cn', 'runner': 'ubuntu-latest', 'client': 'requests', 'success': 3, 'failure': 3, 'duration_seconds': 17.0},
+            {'host': 'ine.cn', 'runner': 'ubuntu-latest', 'client': 'curl_cffi', 'success': 4, 'failure': 2, 'duration_seconds': 14.0},
+        ]}
+        seen = []
+
+        def ok(method, url, **kwargs):
+            seen.append(kwargs['client'])
+            return self._ok_response(b'{}')
+
+        with patch.object(access, 'request', side_effect=ok), self.activate('primary', 'ubuntu-latest', history=history):
+            collector.fetch_with_retry(ine_url)
+        self.assertEqual(seen, ['curl_cffi'])
+
+    def test_backup_prefers_chrome_when_chrome_health_is_higher(self):
+        history = {'version': 1, 'buckets': [
+            {'host': 'shfe.com.cn', 'runner': 'macos-15-intel', 'client': 'requests', 'success': 1, 'failure': 5, 'duration_seconds': 6.0},
+            {'host': 'shfe.com.cn', 'runner': 'macos-15-intel', 'client': 'curl_cffi', 'success': 0, 'failure': 4, 'duration_seconds': 2.0},
+            {'host': 'shfe.com.cn', 'runner': 'ubuntu-latest', 'client': 'chrome', 'success': 10, 'failure': 0, 'duration_seconds': 15.0},
+        ]}
+        with patch.object(access, 'request', side_effect=requests.ConnectionError('reset')) as http, self.activate('primary', 'macos-15-intel', history=history):
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL)
+        self.assertEqual(http.call_count, 1)
+        valid = self._ok_response(b'ok')
+        with patch.object(access, 'request') as http, patch.object(self.transport.Context, '_chrome', return_value=valid) as chrome, self.activate('backup', 'ubuntu-latest'):
+            self.assertEqual(collector.fetch_with_retry(URL).content, b'ok')
+        http.assert_not_called()
+        chrome.assert_called_once()
+
+    def test_primary_keeps_top_client_even_if_all_http_clients_are_futile(self):
+        history = {'version': 1, 'buckets': [
+            {'host': 'shfe.com.cn', 'runner': 'macos-15-intel', 'client': 'requests', 'success': 0, 'failure': 4, 'duration_seconds': 4.0},
+            {'host': 'shfe.com.cn', 'runner': 'macos-15-intel', 'client': 'curl_cffi', 'success': 0, 'failure': 4, 'duration_seconds': 4.0},
+        ]}
+        seen = []
+
+        def fail(method, url, **kwargs):
+            seen.append(kwargs['client'])
+            raise requests.ConnectionError('reset')
+
+        with patch.object(access, 'request', side_effect=fail), self.activate('primary', 'macos-15-intel', history=history):
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(URL)
+        self.assertEqual(seen, ['requests'])
+        valid = self._ok_response(b'ok')
+        with patch.object(access, 'request') as http, patch.object(self.transport.Context, '_chrome', return_value=valid) as chrome, self.activate('backup', 'ubuntu-latest'):
+            self.assertEqual(collector.fetch_with_retry(URL).content, b'ok')
+        http.assert_not_called()
+        chrome.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()
