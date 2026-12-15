@@ -73,7 +73,7 @@ jobs:
           python scripts/update_official.py --phase prepare --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"}
       - name: Initial handoff for this workflow attempt only
         if: always() && steps.prepare.outputs.prepared == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-prepare
           retention-days: 1
@@ -142,7 +142,7 @@ jobs:
       - name: Temporary originals and consumed budgets, deleted at workflow end
         id: handoff
         if: always() && steps.download.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-primary
           retention-days: 1
@@ -219,7 +219,7 @@ jobs:
       - name: Temporary originals and consumed budgets, deleted at workflow end
         id: handoff
         if: always() && steps.download.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-backup
           retention-days: 1
@@ -270,7 +270,7 @@ jobs:
           python -u scripts/update_official.py --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"} 2>&1 | tee data/update.log
       - name: Retain summary diagnostics only
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: official-update-${{ github.run_id }}
           retention-days: 3
