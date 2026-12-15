@@ -5,7 +5,7 @@ description: 当用户询问或实现中国期货手续费、保证金与合约�
 
 # future-meta 客户端手续费、保证金与合约规格指南
 
-这个 skill 用于帮助客户端用户把 `future-meta`（Wire Schema 5；本文件描述 `main` 上尚未发版的契约，面向 1.0 冻结）接入 Rust 或 Python 程序、回测引擎、交易系统或研究工具。回答时优先解决“该用哪一层 API（L1/L2/L3/L4）、代码怎么写、如何做同名多代消歧、按交易日还是精确时刻查询、热刷新如何安全 `rebind_to`、如何用 `ops::UpdateState` 核查六所覆盖”。
+这个 skill 用于帮助客户端用户把 `future-meta`（Wire Schema 5，`0.11+` 契约，面向 1.0 冻结）接入 Rust 或 Python 程序、回测引擎、交易系统或研究工具。回答时优先解决“该用哪一层 API（L1/L2/L3/L4）、代码怎么写、如何做同名多代消歧、按交易日还是精确时刻查询、热刷新如何安全 `rebind_to`、如何用 `ops::UpdateState` 核查六所覆盖”。
 
 ## 选择 API
 
@@ -33,10 +33,10 @@ description: 当用户询问或实现中国期货手续费、保证金与合约�
 
 ```toml
 [dependencies]
-future-meta = { version = "0.10", features = ["download"] }
+future-meta = { version = "0.11", features = ["download"] }
 ```
 
-注：`0.10.0` 已发布到 crates.io / PyPI，但那是本文件所述收敛之前的旧 API（`PreparedFee`、`fee_on`、`prepare_fees`、根导出的 `Contract`）。下文示例对应 `main` 上尚未发版的契约，标签发布前请改用 git 依赖 `future-meta = { git = "https://github.com/zynthium/future-meta", features = ["download"] }`，正式发版后再切回版本号。
+注：本文件所述收敛后契约自 `0.11.0` 起发布；更早的 `0.10.0` 为收敛前的旧 API（`PreparedFee`、`fee_on`、`prepare_fees`、根导出的 `Contract`）。
 
 ```rust
 use future_meta::prelude::*;

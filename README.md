@@ -57,7 +57,7 @@ cargo add future-meta --features download
 
 ```toml
 [dependencies]
-future-meta = { version = "0.10", features = ["download"] }
+future-meta = { version = "0.11", features = ["download"] }
 ```
 
 | Feature | 默认启用 | 说明 |
@@ -288,7 +288,7 @@ flowchart LR
   - `manifest.generated_at` / `data_version`：当前 archive 生成时间（无损纳秒）；
   - `manifest.history_end` 与 `FutureMeta::last_fee_change_date`：数据包中最后一条费率版本的起始交易日（**不是**核验截止日）；
   - [update-state.json](https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json)（`schema = 2`）中的 `checked_through` 与 `last_success_at`：六所日度参数完整核验到的交易日与最近成功检查时间。
-- **Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.10.0` 已发布到 crates.io / PyPI；`main` 上另有晚于 `0.10.0`、尚未发版的公开 API 收敛，文档示例以下一个 SDK 标签或 git 依赖为准；`0.9.x` 读取时返回 `UnsupportedSchemaVersion`）。接入 Schema 5 后，日常数据更新无需升级 SDK。
+- **Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.11.0` 为承载收敛后公开 API 的最新试运行版本；旧版 `0.10.0` 对应收敛前 API，`0.9.x` 读取时返回 `UnsupportedSchemaVersion`）。接入 Schema 5 后，日常数据更新无需升级 SDK。
 
 ---
 
@@ -296,7 +296,7 @@ flowchart LR
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [客户端查询 API 说明](https://github.com/zynthium/future-meta/blob/main/docs/client-api.md) | Rust 与 Python 完整 API（`main` 上尚未发版的契约，L1–L4）、类型矩阵、错误码与迁移指南 |
+| [客户端查询 API 说明](https://github.com/zynthium/future-meta/blob/main/docs/client-api.md) | Rust 与 Python 完整 API（`0.11+` 契约，L1–L4）、类型矩阵、错误码与迁移指南 |
 | [Archive 格式说明](https://github.com/zynthium/future-meta/blob/main/docs/archive-format.md) | Wire Schema 5 二进制帧规范、13 条不变量、共享字典与增量编码 |
 | [自动更新与部署说明](https://github.com/zynthium/future-meta/blob/main/docs/deployment.md) | 定时调度与防重准入机制、`update-state.json`（`schema=2`）、跨 runner 接续与排障 |
 | [版本与发布规则](https://github.com/zynthium/future-meta/blob/main/docs/releasing.md) | 提交、CI 验证、SDK 版本升级判定与 crates.io / PyPI / GitHub Release 发布流程 |

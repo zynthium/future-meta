@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "future-meta"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "bincode",
  "rustls",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "future-meta-py"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "future-meta",
  "pyo3",
