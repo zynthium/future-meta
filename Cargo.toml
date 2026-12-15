@@ -30,7 +30,7 @@ thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 url = "2.5.9"
-zstd = "0.13.4"
+zstd = "0.14.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
