@@ -48,7 +48,7 @@ let meta = future_meta::load(config)?;
 6. 未知新品种只在官方合约原件与上市通知完整一致时通过 `new_product_admission.py` 自动接入；既有已知品种规则缺口或冲突仍停止整批。
 7. Rust `update-archive` 验证完整六所快照、按 `(symbol, listing_date)` 匹配或校验不重叠新代、按 §4.3 纯交易日历边界计算两轴并联动更新到期封口，在 `changed == true` 时调用 `canonicalize()`、`validate()` 并保留纳秒级 `generated_at` 编码为 Schema 5 archive。`without_observations` 集合必须精确等于 `archive` 中无费率且 `listing_date > checked_through` 的待上市合约。
 8. 无变化只更新状态，archive 字节、SHA、`generated_at`、manifest 和数据 Release 不变。有变化先上传不可变附件并公开读回验证，再一次提交切换 manifest 和成功检查点。
-9. 固定 raw 入口可能有 CDN 延迟。公开读回一致后，仅删除记录为已替换的受管旧数据版本；保留当前、上一版、未完成发布的上传及所有 SDK Release。
+9. 固定 raw 入口可能有 CDN 延迟。公开读回一致后，自动清理仅保留 `current_release`（当前最新）与 `previous_release`（上一版本），并删除更早记录为已退役的受管旧数据版本（保留未完成发布的上传及所有 SDK Release）。注意区分**协议不可变**（每个 `data-*` Release 附件按内容 SHA 前缀命名且不覆盖）与**平台不可变**（在 GitHub 仓库设置开启 Immutable Releases，使已发布 Tag 与资产受平台强制锁定，删除旧版后 Tag 亦不可复用）；因为更早的 `data-*` Release 会被自动清理，每个新 archive 虽已包含 `2018-01-02` 至今全量历史，但需要长期字节级复现特定历史发布的下游用户应在本地保存对应 `.fmeta.zst` 快照。
 10. 更新任务结束后用 Git API 重新读取六所检查点，必须达到 admission 记录的目标交易日。
 
 完整离线测试由普通 `ci.yml` 执行，生产采集不重复运行整套测试。admission 要求 `main` 的成功 push CI 包含成功的 `code` job，且该 commit 是当前代码的祖先、到当前 commit 只含文档变化。纯文档 CI 不能掩盖未经验证的执行代码。

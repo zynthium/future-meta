@@ -342,7 +342,7 @@ class SyncUpdateCalendarTests(unittest.TestCase):
             self.assertIn(expected, workflow)
 
         check_idx = workflow.index("--check-needed")
-        pip_idx = workflow.index("pip install requests")
+        pip_idx = workflow.index("pip install --require-hashes -r requirements/calendar.txt")
         self.assertLess(check_idx, pip_idx)
 
         ci_workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

@@ -21,33 +21,62 @@ jobs:
     outputs:
       previous_tag: ${{ steps.release.outputs.previous_tag }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - name: Validate tag, package version and main ancestry
         id: release
         run: python scripts/check_sdk_release.py "$GITHUB_REF_NAME" --github-output "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: python -m pip install requests playwright curl_cffi 'pypdf>=7,<8' PyYAML
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python -m pip install --require-hashes -r requirements/collect.txt -r requirements/docs.txt
       - name: Check documentation and SDK
         run: |
           python scripts/check_docs.py
+          python scripts/generate_third_party_licenses.py --check
           cargo fmt --all -- --check
           cargo check --workspace --all-targets --locked
           cargo test --workspace --locked
           cargo test -p future-meta --features download --locked
+          cargo test -p future-meta-tools --features sqlite-tools --locked
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --all-features --locked
+          cargo package --list -p future-meta --locked | grep -qx 'LICENSE'
           cargo package -p future-meta --locked --offline
           cargo build -p future-meta-py --locked
           python -m unittest discover -s tests
+      - name: Audit Cargo dependencies
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features
+
+  msrv:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.89"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: msrv-1.89
+      - name: Check Rust MSRV 1.89 compatibility
+        run: |
+          cargo check --workspace --all-targets --locked
+          cargo check -p future-meta --all-targets --all-features --locked
 
   wheels:
-    needs: verify
+    needs: [verify, msrv]
     strategy:
       fail-fast: false
       matrix:
@@ -56,118 +85,252 @@ jobs:
             target: x86_64
             manylinux: auto
             sdist: true
+            smoke: true
           - os: ubuntu-latest
             target: aarch64
             manylinux: "2_28"
             sdist: false
+            smoke: false
           - os: macos-15-intel
             target: x86_64
             manylinux: auto
             sdist: false
+            smoke: true
           - os: macos-latest
             target: aarch64
             manylinux: auto
             sdist: false
+            smoke: true
           - os: windows-latest
             target: x86_64
             manylinux: auto
             sdist: false
+            smoke: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - name: Build Python sdist
         if: matrix.sdist
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           RUSTC_WRAPPER: ""
         with:
           command: sdist
           args: --out dist
       - name: Build Python wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           args: --release --out dist --locked
           sccache: "true"
-      - uses: actions/upload-artifact@v4
+      - name: Verify wheel license metadata
+        shell: bash
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          wheels = sorted(glob.glob("dist/*.whl"))
+          assert wheels, "No wheels built in dist/"
+          for whl in wheels:
+              with zipfile.ZipFile(whl) as zf:
+                  names = set(zf.namelist())
+              for required in ("LICENSE", "THIRD_PARTY_LICENSES.txt"):
+                  assert any(n.endswith(f".dist-info/licenses/{required}") for n in names), (
+                      f"{whl} missing .dist-info/licenses/{required}"
+                  )
+          print(f"Verified license files in {len(wheels)} wheel(s)")
+          PY
+      - name: Smoke test native wheel import and offline query
+        if: matrix.smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps --force-reinstall dist/*.whl
+          python - <<'PY'
+          import datetime as dt
+          import pathlib
+          import sys
+          import tempfile
+          import future_meta
+
+          wheel_file = pathlib.Path(future_meta.__file__).resolve()
+          assert not wheel_file.is_relative_to(pathlib.Path("crates").resolve()), wheel_file
+          sys.path.insert(0, "tests")
+          import test_python_bindings as bindings
+
+          with tempfile.TemporaryDirectory() as td:
+              sample = pathlib.Path(td) / "sample.fmeta.zst"
+              sample.write_bytes(bindings.V1_BYTES)
+              summary = future_meta.ops.validate_archive_file(sample)
+              assert summary.schema_version == future_meta.SCHEMA_VERSION == 5
+              meta = future_meta.FutureMeta.from_encoded_file(sample)
+          handles = meta.handles()
+          assert len(handles) > 0, "Expected handles in sample archive"
+          state = meta.get_on("SHFE.cu2701", dt.date(2026, 12, 10))
+          assert state.lot_size == 5.0
+          print(f"Wheel smoke ok: {len(handles)} handles, schema={summary.schema_version}, file={wheel_file}")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-wheels-${{ matrix.os }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
-  publish:
-    needs: [verify, wheels]
+  verify-artifacts:
+    needs: [verify, msrv, wheels]
     runs-on: ubuntu-latest
-    environment: PYPI_API_TOKEN
-    timeout-minutes: 15
-    permissions:
-      contents: write
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: python-wheels-*
           path: dist
           merge-multiple: true
-      - name: Publish Rust crate to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || vars.CARGO_REGISTRY_TOKEN }}
+      - run: python -m pip install --require-hashes -r requirements/release-check.txt
+      - name: Validate Python package metadata and rendering
+        run: python -m twine check --strict dist/*
+
+  publish-crates:
+    needs: [verify, msrv, wheels, verify-artifacts]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check whether crate version already exists on crates.io
+        id: check_crates
         run: |
           set -euo pipefail
-          if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
-            echo "Missing CARGO_REGISTRY_TOKEN in GitHub Secrets/Variables" >&2
-            exit 1
-          fi
           version="${GITHUB_REF_NAME#v}"
           status=$(curl -s -o /dev/null -w "%{http_code}" -A "future-meta-release-ci" \
             "https://crates.io/api/v1/crates/future-meta/$version")
           if [[ "$status" == "200" ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
             echo "future-meta $version is already published on crates.io"
           else
-            cargo publish -p future-meta --locked
+            echo "published=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish Python wheels and sdist to PyPI
+      - name: Obtain short-lived crates.io token via OIDC Trusted Publishing
+        id: crates_auth
+        if: steps.check_crates.outputs.published != 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish Rust crate to crates.io
+        if: steps.check_crates.outputs.published != 'true'
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN || vars.PYPI_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$TWINE_PASSWORD" ]]; then
-            echo "Missing PYPI_API_TOKEN in GitHub Secrets/Variables" >&2
-            exit 1
-          fi
-          python -m pip install twine
-          python -m twine upload --skip-existing --non-interactive dist/*
-      - name: Publish SDK Release and read it back
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates_auth.outputs.token }}
+        run: cargo publish -p future-meta --locked
+
+  publish-pypi:
+    needs: [verify, msrv, wheels, verify-artifacts]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: python-wheels-*
+          path: dist
+          merge-multiple: true
+      - name: Publish Python wheels and sdist to PyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          skip-existing: true
+
+  publish-github-release:
+    needs: [verify, msrv, wheels, verify-artifacts, publish-crates, publish-pypi]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: python-wheels-*
+          path: dist
+          merge-multiple: true
+      - name: Create draft release, publish without clobbering, and read back
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_TAG: ${{ needs.verify.outputs.previous_tag }}
         run: |
           set -euo pipefail
-          args=(--verify-tag --latest --title "$GITHUB_REF_NAME")
-          if [[ -n "$PREVIOUS_TAG" ]]; then
-            args+=(--generate-notes --notes-start-tag "$PREVIOUS_TAG")
-          else
-            args+=(--notes "Initial SDK release.")
-          fi
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" "${args[@]}"
-          else
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" \
-            --jq 'if .draft or .prerelease then error("SDK Release is not stable") else {tag_name, html_url, assets: [.assets[].name]} end'
+          python - <<'PY'
+          import json, os, pathlib, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          prev = os.environ.get("PREVIOUS_TAG", "")
+          dist_files = sorted(pathlib.Path("dist").glob("*"))
+          assert dist_files, "No artifacts in dist/"
+          expected_names = {p.name for p in dist_files}
+
+          view = subprocess.run(
+              ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft,isPrerelease,assets"],
+              capture_output=True, text=True,
+          )
+          need_create = True
+          if view.returncode == 0:
+              info = json.loads(view.stdout)
+              if info["isDraft"]:
+                  subprocess.run(["gh", "release", "delete", tag, "--repo", repo, "--yes"], check=True)
+              else:
+                  actual_names = {a["name"] for a in info.get("assets", [])}
+                  missing = sorted(expected_names - actual_names)
+                  if info.get("isPrerelease") or missing:
+                      raise SystemExit(
+                          f"Published release {tag} already exists but is incomplete or prerelease; missing={missing}"
+                      )
+                  print(f"Published SDK Release {tag} already exists with all {len(expected_names)} assets")
+                  need_create = False
+          elif "release not found" not in view.stderr.lower():
+              raise RuntimeError(view.stderr.strip())
+
+          if need_create:
+              args = [
+                  "gh", "release", "create", tag, *[str(p) for p in dist_files],
+                  "--repo", repo, "--verify-tag", "--draft", "--title", tag,
+              ]
+              if prev:
+                  args.extend(["--generate-notes", "--notes-start-tag", prev])
+              else:
+                  args.extend(["--notes", "Initial SDK release."])
+              subprocess.run(args, check=True)
+              subprocess.run(
+                  ["gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest"],
+                  check=True,
+              )
+
+          readback = subprocess.check_output(
+              [
+                  "gh", "api", f"repos/{repo}/releases/tags/{tag}",
+                  "--jq", 'if .draft or .prerelease then error("SDK Release is not stable") else {tag_name, html_url, assets: [.assets[].name]} end',
+              ],
+              text=True,
+          )
+          print(readback)
+          PY

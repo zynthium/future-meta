@@ -49,7 +49,8 @@ class ReleaseRulesTests(unittest.TestCase):
 
     def test_documentation_only_does_not_request_full_code_checks(self):
         self.assertTrue(ci_scope.documentation_only([
-            "README.md", "AGENTS.md", "docs/releasing.md", "scripts/README.md",
+            "README.md", "AGENTS.md", "LICENSE", "SECURITY.md", "DATA_LICENSE.md",
+            "docs/releasing.md", "scripts/README.md",
             "skills/future-meta/SKILL.md", "skills/future-meta/agents/openai.yaml",
         ]))
 

@@ -7,7 +7,7 @@
 [![update-fee-data](https://github.com/zynthium/future-meta/actions/workflows/update-fee-data.yml/badge.svg)](https://github.com/zynthium/future-meta/actions/workflows/update-fee-data.yml)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20(MSRV%201.89)-orange.svg)](https://www.rust-lang.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/zynthium/future-meta/blob/main/LICENSE)
 
 **中国六大期货交易所历史手续费、保证金与合约规格的高性能本地查询 SDK（Rust & Python）。**
 
@@ -232,7 +232,7 @@ print(report.date_status, report.assumed_expiry, report.is_fully_verified)
 
 ## API 速查与边界语义
 
-完整数据结构、方法签名、错误码与迁移指南详见 [客户端查询 API 说明](docs/client-api.md)。
+完整数据结构、方法签名、错误码与迁移指南详见 [客户端查询 API 说明](https://github.com/zynthium/future-meta/blob/main/docs/client-api.md)。
 
 | API（Rust / Python） | 层级 | 说明 |
 | --- | :---: | --- |
@@ -283,6 +283,7 @@ flowchart LR
 
 - **固定索引与缓存**：默认索引为 [manifest.json](https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json)，可通过环境变量 `FUTURE_META_CACHE_DIR` 覆盖本地缓存目录。
 - **无 SQLite 在线增量**：每日以北京时间 `18:30` 结算定稿为切日线，直接以既有 Schema 5 客户端 archive 为基线补齐缺失交易日；仅当业务字段变化时发布新的 `data-*` Release 附件，无变化时保持 archive 字节与 SHA-256 不变，仅推进状态检查点。
+- **数据版本保留与不可变语义**：每次生成的 `latest.fmeta.zst` 按 `data-<UTC时间>-<SHA前缀>` Tag 发布，协议上不覆盖既有附件，并配合仓库级 GitHub Immutable Releases 保证平台侧不可篡改；为控制发布体量，自动清理仅保留 `current_release`（当前最新）与 `previous_release`（上一版本），并在公开索引 CDN 读回一致后删除更早的已退役 `data-*` Release（每个归档文件均完整包含 `2018-01-02` 至今的全量历史）。需要长期对特定历史发布字节级复现的用户请在本地归档对应 `.fmeta.zst` 文件。
 - **时间字段区分**：
   - `manifest.generated_at` / `data_version`：当前 archive 生成时间（无损纳秒）；
   - `manifest.history_end` 与 `FutureMeta::last_fee_change_date`：数据包中最后一条费率版本的起始交易日（**不是**核验截止日）；
@@ -295,13 +296,13 @@ flowchart LR
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [客户端查询 API 说明](docs/client-api.md) | Rust 与 Python 完整 API（`main` 上尚未发版的契约，L1–L4）、类型矩阵、错误码与迁移指南 |
-| [Archive 格式说明](docs/archive-format.md) | Wire Schema 5 二进制帧规范、13 条不变量、共享字典与增量编码 |
-| [自动更新与部署说明](docs/deployment.md) | 定时调度与防重准入机制、`update-state.json`（`schema=2`）、跨 runner 接续与排障 |
-| [版本与发布规则](docs/releasing.md) | 提交、CI 验证、SDK 版本升级判定与 crates.io / PyPI / GitHub Release 发布流程 |
-| [官方数据重建说明](docs/official-rebuild.md) | 本地从零重建 SQLite 维护库与历史参数导入说明 |
-| [官方历史证据流程](docs/official-evidence.md) | 官方证据分级、原件保存与 SHA-256 复核原则（旧导入命令已退役） |
-| [维护脚本说明](scripts/README.md) | 采集与规则审阅脚本命令行说明 |
+| [客户端查询 API 说明](https://github.com/zynthium/future-meta/blob/main/docs/client-api.md) | Rust 与 Python 完整 API（`main` 上尚未发版的契约，L1–L4）、类型矩阵、错误码与迁移指南 |
+| [Archive 格式说明](https://github.com/zynthium/future-meta/blob/main/docs/archive-format.md) | Wire Schema 5 二进制帧规范、13 条不变量、共享字典与增量编码 |
+| [自动更新与部署说明](https://github.com/zynthium/future-meta/blob/main/docs/deployment.md) | 定时调度与防重准入机制、`update-state.json`（`schema=2`）、跨 runner 接续与排障 |
+| [版本与发布规则](https://github.com/zynthium/future-meta/blob/main/docs/releasing.md) | 提交、CI 验证、SDK 版本升级判定与 crates.io / PyPI / GitHub Release 发布流程 |
+| [官方数据重建说明](https://github.com/zynthium/future-meta/blob/main/docs/official-rebuild.md) | 本地从零重建 SQLite 维护库与历史参数导入说明 |
+| [官方历史证据流程](https://github.com/zynthium/future-meta/blob/main/docs/official-evidence.md) | 官方证据分级、原件保存与 SHA-256 复核原则（旧导入命令已退役） |
+| [维护脚本说明](https://github.com/zynthium/future-meta/blob/main/scripts/README.md) | 采集与规则审阅脚本命令行说明 |
 
 ---
 
@@ -352,5 +353,6 @@ cargo run --release -p future-meta --example perf_smoke -- path/to/latest.fmeta.
 
 ## 数据声明与许可证
 
-- **数据声明**：本项目的手续费、保证金与合约规格数据整理自中国六大期货交易所公开结算参数与规则文件，仅供研究、回测与开发参考。`*_amount` 为 IEEE 754 `f64` 估算值，不构成交易建议或清结算依据；实际结算金额请以交易所及期货公司结算单为准。
-- **许可证**：本开源项目基于 [MIT License](LICENSE) 授权。
+- **代码许可证**：本项目的 Rust / Python SDK、工具源码与文档基于 [MIT License](https://github.com/zynthium/future-meta/blob/main/LICENSE) 授权。
+- **数据声明与许可边界**：发布的 `manifest.json`、`update-state.json`、`latest.fmeta.zst`、`data-*` Release 附件及 `config/` 中的交易所参数数据**不适用 MIT 许可证**，使用与再分发边界见 [DATA_LICENSE.md](https://github.com/zynthium/future-meta/blob/main/DATA_LICENSE.md)。本项目的手续费、保证金与合约规格数据整理自中国六大期货交易所公开结算参数与规则文件，仅供研究、回测与开发参考；`*_amount` 为 IEEE 754 `f64` 估算值，不构成交易建议或清结算依据，实际结算金额请以交易所及期货公司结算单为准。
+- **安全漏洞报告**：请勿通过公开 Issue 披露安全漏洞，报告渠道见 [SECURITY.md](https://github.com/zynthium/future-meta/blob/main/SECURITY.md)。

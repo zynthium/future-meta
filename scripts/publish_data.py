@@ -9,6 +9,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 import data_branch as branch
@@ -16,6 +17,7 @@ import data_branch as branch
 MARKER = "<!-- future-meta:data-release -->"
 TAG_PATTERN = r"data-\d{8}T\d{6}Z-[0-9a-f]{12}"
 USER_AGENT = "future-meta-publisher (+https://github.com/zynthium/future-meta)"
+ALLOWED_ASSET_HOSTS = frozenset({"github.com", "raw.githubusercontent.com"})
 
 
 def gh(*args, check=True):
@@ -28,6 +30,14 @@ def gh(*args, check=True):
 
 
 def download_asset(url, limit):
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname not in ALLOWED_ASSET_HOSTS
+        or parsed.username
+        or parsed.password
+    ):
+        raise ValueError(f"Unsupported asset URL: {url}")
     with urlopen(
         Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"}),
         timeout=60,

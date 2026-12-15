@@ -26,11 +26,24 @@ def prose_without_fences(text, path):
     return "\n".join(prose)
 
 
-def check_markdown(path):
+REPO_BLOB_MAIN_PREFIX = "/zynthium/future-meta/blob/main/"
+
+
+def check_markdown(path, root):
     prose = prose_without_fences(path.read_text(), path)
     for match in re.finditer(r"\]\((<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)", prose):
         target = urlsplit(match.group(1).strip("<>"))
-        if target.scheme or target.netloc or not target.path:
+        if target.scheme or target.netloc:
+            if (
+                target.scheme == "https"
+                and target.netloc == "github.com"
+                and target.path.startswith(REPO_BLOB_MAIN_PREFIX)
+            ):
+                rel = unquote(target.path.removeprefix(REPO_BLOB_MAIN_PREFIX))
+                if rel and not (root / rel).exists():
+                    raise ValueError(f"{path}: missing repository link target {rel}")
+            continue
+        if not target.path:
             continue
         if not (path.parent / unquote(target.path)).exists():
             raise ValueError(f"{path}: missing local link target {target.path}")
@@ -66,7 +79,10 @@ def main():
     for name in files:
         path = root / name
         if path.is_file():
-            check_markdown(path)
+            check_markdown(path, root)
+    crate_license = root / "crates/future-meta/LICENSE"
+    if not crate_license.is_file() or crate_license.read_bytes() != (root / "LICENSE").read_bytes():
+        raise ValueError("crates/future-meta/LICENSE must exist and match root LICENSE")
     for path in (root / "skills").glob("*/SKILL.md"):
         check_skill(path)
     print("Markdown file links, code fences and skill metadata are valid")

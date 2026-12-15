@@ -27,10 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - name: Check whether next year's official calendar is missing
@@ -51,7 +51,7 @@ jobs:
           TARGET_YEAR: ${{ inputs.year }}
         run: |
           set -euo pipefail
-          python -m pip install requests
+          python -m pip install --require-hashes -r requirements/calendar.txt
           args=(--github-output "$GITHUB_OUTPUT")
           if [[ -n "$TARGET_YEAR" ]]; then
             args+=(--year "$TARGET_YEAR")

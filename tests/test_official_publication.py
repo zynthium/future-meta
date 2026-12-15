@@ -190,6 +190,40 @@ class PublicationTests(unittest.TestCase):
                 publish.cleanup("repo", "commit", manifest, state)
             gh.assert_not_called()
 
+    def test_download_asset_rejects_non_https_or_untrusted_hosts(self):
+        bad_urls = (
+            "file:///etc/passwd",
+            "http://github.com/zynthium/future-meta/releases/download/tag/latest.fmeta.zst",
+            "https://evil.example/latest.fmeta.zst",
+            "https://user:pass@github.com/zynthium/future-meta/releases/download/tag/latest.fmeta.zst",
+            "https://github.com.evil.example/latest.fmeta.zst",
+        )
+        with patch.object(publish, "urlopen") as mock_open:
+            for url in bad_urls:
+                with self.subTest(url=url), self.assertRaisesRegex(ValueError, "Unsupported asset URL"):
+                    publish.download_asset(url, 1024)
+            mock_open.assert_not_called()
+
+        class DummyResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit):
+                return b"ok"[:limit]
+
+        good_urls = (
+            "https://github.com/zynthium/future-meta/releases/download/tag/latest.fmeta.zst",
+            "https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json",
+        )
+        with patch.object(publish, "urlopen", return_value=DummyResp()) as mock_open:
+            for url in good_urls:
+                with self.subTest(url=url):
+                    self.assertEqual(publish.download_asset(url, 1024), b"ok")
+            self.assertEqual(mock_open.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

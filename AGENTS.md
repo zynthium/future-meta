@@ -86,12 +86,16 @@
 
 ```bash
 cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo test -p future-meta --features download
-cargo test -p future-meta-tools --features sqlite-tools
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo build -p future-meta-py
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
+cargo test -p future-meta --features download --locked
+cargo test -p future-meta-tools --features sqlite-tools --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p future-meta --no-deps --all-features --locked
+cargo deny check
+PATH="$HOME/.cargo/bin:$PATH" cargo +1.89.0 check --workspace --all-targets --locked
+cargo build -p future-meta-py --locked
+python3 scripts/generate_third_party_licenses.py --check
 python3 -m unittest discover -s tests
 ```
 
@@ -124,7 +128,7 @@ Wire Schema 5 archive 需要 SDK `0.10+`（`0.10.x` 为 `1.0` 冻结前试运行
 - 文档、AGENTS、技能说明/提示词、测试、格式和行为不变的重构默认不升级 SDK。普通提交不改版本；正式 SDK 发版时才同步更新 `crates/future-meta/Cargo.toml`、`crates/future-meta-py/Cargo.toml` 和 `Cargo.lock`。
 - SDK 修复/性能/安全交付升补丁版本；`1.x` 起遵循 SemVer 2.0，兼容新增 API 升次版本，破坏公开契约或提升最低 wire schema 升主版本并说明迁移边界。按最新 SDK 标签到待发布提交的累计实际变化判断，不仅看最后一次提交或 commit 类型。
 - 采集器、daemon、规则配置和日历不因自身改动升级 SDK。业务数据变化走独立 `data-*` 发布；无变化只更新状态。
-- `.github/workflows/ci.yml` 对普通 push/PR 做只读离线验证；纯文档走轻量检查。SDK Release 仅由显式推送的 `vX.Y.Z` 标签触发 `release-sdk.yml`，通过版本、main 归属和完整离线检查后构建跨平台 Python Wheel/sdist，并同步发布至 crates.io、PyPI 和 GitHub Release。数据日更保持独立。
+- `.github/workflows/ci.yml` 对普通 push/PR 做只读离线验证（含 Rust `1.89` MSRV、`cargo-deny` 审计、`cargo doc -D warnings`、三方许可校验与 `ci-gate` 汇总检查）；纯文档走轻量检查。SDK Release 仅由显式推送的 `vX.Y.Z` 标签触发 `release-sdk.yml`，通过版本、main 归属、MSRV、依赖审计和完整离线检查后构建跨平台 Python Wheel/sdist（验证 `.dist-info/licenses/` 及原生平台导入烟测、`twine check --strict`），并通过 `release` environment 与 OIDC Trusted Publishing 幂等发布至 crates.io、PyPI，最后以草稿转正式方式发布 GitHub Release（兼容 Immutable Releases）。数据日更保持独立。
 
 ## 更新和发布授权
 
@@ -149,5 +153,5 @@ GitHub raw 存在 CDN 延迟，固定 URL 读回采用有界退避等待，最�
 - `data/`、`public/`、`target/`、`dist/`、`.venv/`、`.env`、`.codex/`、`.mcp.json` 不提交；不得删除本地历史证据作为清理代码的副作用。
 - `config/official-rules.json` 是经审阅的小配置，允许随规则更新提交；大 archive 和原件不进入源码分支。
 - 只 stage 当前任务文件，保留无关脏工作；使用简洁 conventional commit。
-- 不提交 token、Cookie、代理凭据或密钥。数据发布只使用内置 `GITHUB_TOKEN` 的 `contents: write`；SDK 发布通过 GitHub Secrets/Variables 中的 `CARGO_REGISTRY_TOKEN` 与 `PYPI_API_TOKEN` 发布到 crates.io 与 PyPI，checkout 不持久化凭据。
+- 不提交 token、Cookie、代理凭据或密钥。数据发布只使用内置 `GITHUB_TOKEN` 的 `contents: write`；SDK 发布通过 `release` environment 与 OIDC Trusted Publishing（`rust-lang/crates-io-auth-action` 与 `pypa/gh-action-pypi-publish`，`id-token: write`）免长期令牌发布到 crates.io 与 PyPI，checkout 不持久化凭据。
 - 已执行 SDK/数据发布或线上数据发布验证的最终报告包含实际验证命令和对应 Actions run URL；仅本地改动不要求制造线上运行。未经过授权实际跑完的官方采集，不得冒称已验证。

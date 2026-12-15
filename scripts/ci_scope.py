@@ -11,7 +11,7 @@ def documentation_only(paths):
     def is_documentation(path):
         value = PurePosixPath(path)
         return (
-            path in {"README.md", "AGENTS.md", "LICENSE", "scripts/README.md"}
+            path in {"README.md", "AGENTS.md", "LICENSE", "SECURITY.md", "DATA_LICENSE.md", "scripts/README.md"}
             or (value.parts[0] == "docs" and value.suffix == ".md")
             or (
                 value.parts[0] == "skills"

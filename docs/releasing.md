@@ -41,11 +41,11 @@
 
 `.github/workflows/ci.yml` 在 `main` 的 push 和面向 `main` 的 pull request 上运行，只有读取仓库的权限（要求 Rust MSRV `1.89`）：
 
-- Markdown 文件链接、代码块及技能 YAML/元数据检查始终运行，不访问外部链接。
-- 所有工作流使用 actionlint 检查语法。
+- Markdown 文件链接（含 `blob/main` 绝对仓内链接）、`crates/future-meta/LICENSE` 一致性、代码块及技能 YAML/元数据检查始终运行，不访问外部链接。
+- 所有工作流使用 actionlint 检查语法；所有第三方 Action 与 Python 工具依赖均锁定 SHA/哈希。
 - CI 范围判定和发版前检查的回归测试始终运行。
-- 完整变更范围仅包含已识别文档路径时，跳过 Rust、Node 和采集器测试。重命名同时检查原路径；混合改动、程序输入、工作流和未知路径运行完整离线套件。
-- 完整套件包括 Cloudflare cron/dispatcher 单测、Rust 格式、工作区与 `--features download` 构建/测试、严格 Clippy、`cargo build -p future-meta-py`，以及 Python `unittest`。安装测试依赖不启动采集器或浏览器，不读取线上数据。
+- 完整变更范围仅包含已识别文档路径时，跳过 Rust、Node、MSRV、审计和采集器测试，`ci-gate` 汇总门禁仍照常通过。混合改动、程序输入、工作流和未知路径运行完整离线套件。
+- 完整套件包括 Cloudflare cron/dispatcher 单测、Rust 格式、工作区与 `--features download` / `--features sqlite-tools` 构建与测试、严格 Clippy、`cargo doc -D warnings`、`cargo build -p future-meta-py`、三方许可校验、Rust `1.89` MSRV 检查、`cargo-deny` 依赖审计，以及 Python `unittest`。安装测试依赖不启动采集器或浏览器，不读取线上数据。
 
 这里的离线验证指测试不访问交易所或生产数据；工具链和依赖安装仍会访问各自分发站。
 
@@ -67,8 +67,8 @@ SDK 通过 Git 标签触发 `.github/workflows/release-sdk.yml`，自动同步�
 1. 明确决定发布 SDK，检查自上一 SDK 标签以来的用户可见变化并选择版本。
 2. 更新 `crates/future-meta/Cargo.toml`、`crates/future-meta-py/Cargo.toml` 和 `Cargo.lock`，完成必要的代码、文档、技能与迁移说明；验证后提交推送到 `main`。
 3. 创建稳定版本的 annotated tag，先在本地检查，再推送该标签。推送 SDK 版本标签就是正式发版指令。
-4. 工作流校验稳定 `vX.Y.Z` 格式、Cargo 与锁文件版本（含 `future-meta` 与 `future-meta-py`）、标签与 checkout 一致、提交已进入 `main`、版本递增，再执行完整离线检查、`cargo package` 校验并构建跨平台 Python Wheel（`abi3-py310`；Linux `x86_64` 为 manylinux auto、`aarch64` 为 `manylinux_2_28`，另含 macOS `x86_64`/`arm64` 与 Windows `x86_64`）与源码包（使用 `ureq` + `rustls`/`ring`，无 `cmake`/`nasm` 依赖）。
-5. 验证通过后，独立的 `publish` job 使用仓库配置的 `CARGO_REGISTRY_TOKEN` 发布 `future-meta` 到 crates.io，使用 `PYPI_API_TOKEN` 发布 Python Wheel/sdist 到 PyPI，并使用内置 `GITHUB_TOKEN` 创建 SDK GitHub Release、上传 Wheel/sdist 附件并设置 Latest。说明从前一个稳定 SDK 标签生成，排除独立的数据标签比较范围。checkout 不持久化凭据。
+4. 工作流校验稳定 `vX.Y.Z` 格式、Cargo 与锁文件版本（含 `future-meta` 与 `future-meta-py`）、标签与 checkout 一致、提交已进入 `main`、版本递增，再执行完整离线检查、`cargo doc -D warnings`、`cargo-deny` 审计、Rust `1.89` MSRV 检查、`cargo package`（含 `LICENSE` 检查），随后构建跨平台 Python Wheel（`abi3-py310`；Linux `x86_64` 为 manylinux auto、`aarch64` 为 `manylinux_2_28`，另含 macOS `x86_64`/`arm64` 与 Windows `x86_64`）与源码包（使用 `ureq` + `rustls`/`ring`，无 `cmake`/`nasm` 依赖），校验所有 Wheel `.dist-info/licenses/` 含 `LICENSE` 与 `THIRD_PARTY_LICENSES.txt`、在原生平台执行 Wheel 导入烟测，并用 `twine check --strict` 校验产物元数据。
+5. 验证通过并经 `release` environment 审批后，拆分三个幂等发布 job：`publish-crates` 使用 `id-token: write` 与 `rust-lang/crates-io-auth-action` OIDC 临时令牌发布 `future-meta` 到 crates.io；`publish-pypi` 使用 `id-token: write` 与 `pypa/gh-action-pypi-publish`（`skip-existing: true`）发布 Wheel/sdist 到 PyPI；`publish-github-release` 使用内置 `GITHUB_TOKEN` 以草稿创建上传后再公开切换为 Latest（不覆盖已发布资产，兼容 GitHub Immutable Releases）。说明从前一个稳定 SDK 标签生成，排除独立的数据标签比较范围。checkout 不持久化凭据。
 6. 观察 Actions 完成并读回 Release，确认 SDK Latest 和标签 commit。正式发布报告给出 commit、版本、验证命令和 Actions URL。
 
 示例版本仅作演示，需按待交付变化选择：
@@ -86,7 +86,7 @@ gh release view v0.10.0
 
 ## 数据更新与生产验证
 
-生产日更继续使用 `.github/workflows/update-fee-data.yml` 的既有时段、日历、串行采集和原子发布规则，见 [部署说明](deployment.md)。数据 Release 保持 `--latest=false`，与 SDK 版本独立。
+生产日更继续使用 `.github/workflows/update-fee-data.yml` 的既有时段、日历、串行采集和原子发布规则，见 [部署说明](deployment.md)。数据 Release 保持 `--latest=false`，与 SDK 版本独立；自动清理仅保留 `current_release` 与 `previous_release` 并在公开读回一致后删除更早的已退役 `data-*` Release，配合 GitHub 平台 Immutable Releases 防止已发布资产与 Tag 被篡改。
 
 若新数据需要旧 SDK 不支持的 Wire Schema（如从 Schema 4 切换到 Schema 5），必须先完成候选演练与目标 Schema 5 SDK（如首切 `v0.10.0`）在 crates.io / PyPI / GitHub Release 三渠道正式发布，再切换 `data` 分支固定索引，不生成旧客户端兼容包。
 
