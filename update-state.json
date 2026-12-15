@@ -589,17 +589,16 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-15:a4",
-    "started_at": "2026-12-15T16:27:34.535021+00:00",
-    "finished_at": "2026-12-15T16:38:51.025589+00:00",
-    "status": "failed",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49589379905",
-    "run_id": "49589379905",
+    "slot": "2026-12-15:a5",
+    "started_at": "2026-12-15T17:01:33.427375+00:00",
+    "finished_at": null,
+    "status": "running",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49596895660",
+    "run_id": "49596895660",
     "target_through": "2026-12-15",
-    "attempt_number": 4,
+    "attempt_number": 5,
     "workflow_attempt": "1",
-    "source_commit": "930652309705fae202d35d5c2567484843f645f0",
-    "error": "RuntimeError: Official collection incomplete: TransportUnavailable: Official transport unavailable on macos-15-intel: http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList; {\"error_type\": \"HTTPError\", \"http_status\": 522, \"reason\": \"http\"}; ValueError: Incomplete official navigation at depth limit"
+    "source_commit": "1ea0452590a9ae10f6978de73bd46c852e7a44eb"
   },
   "last_success_at": "2026-12-14T10:58:14.760527+00:00",
   "previous_release": "data-20261210T105043Z-052f604f805a",
