@@ -1,6 +1,8 @@
 """Bounded official navigation and per-round attachment caching for new products."""
 
 import hashlib
+import json
+import math
 import re
 from collections import deque
 from datetime import date
@@ -17,6 +19,7 @@ ROOTS = {exchange: "https://www." + domains[0] + "/" for exchange, domains in DO
 # GFEX publishes its reviewed contract originals and working navigation on this
 # origin. Do not disable TLS verification or silently downgrade a failed URL.
 ROOTS["GFEX"] = "http://www.gfex.com.cn/"
+GFEX_CONTRACT_INFO_URL = "http://www.gfex.com.cn/u/interfacesWebTtQueryContractInfo/loadList"
 MAX_DOCUMENTS = 32
 MAX_DEPTH = 4
 
@@ -197,12 +200,19 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
                 continue
             if (code or relevant) and target not in scheduled:
                 candidates.append((2 if label.startswith("__notice_page__:") else int(not code), target, label))
-        if depth >= MAX_DEPTH and candidates:
-            raise ValueError("Incomplete official navigation at depth limit")
+        next_candidates = []
         for _, target, label in sorted(set(candidates)):
+            # Sibling directory pager hops (e.g. list_yw_2.shtml -> list_yw_3.shtml)
+            # keep the same catalog depth; traversal remains bounded by MAX_DOCUMENTS
+            # and publication_date.
+            next_depth = depth if label.startswith("__notice_page__:") else depth + 1
+            if next_depth > MAX_DEPTH:
+                raise ValueError("Incomplete official navigation at depth limit")
+            next_candidates.append((target, next_depth, label))
+        for target, next_depth, label in next_candidates:
             if target not in scheduled:
                 scheduled.add(target)
-                queue.append((target, depth + 1, label))
+                queue.append((target, next_depth, label))
 
 
 def discover(exchange, product, observed, store, entrypoints=None):
@@ -269,9 +279,74 @@ def discover(exchange, product, observed, store, entrypoints=None):
     return result
 
 
+def fetch_gfex_contract_info(product, observed, store):
+    """Fetch official GFEX ContractInfo JSON via the shared RawStore/transport."""
+    from collect_settle_params import require_json_object
+    from official_access import restrict_domains
+
+    with restrict_domains(DOMAINS["GFEX"]):
+        body = store.get(
+            "GFEX",
+            None,
+            GFEX_CONTRACT_INFO_URL,
+            key=f"contract-info-{product.lower()}-{observed}",
+            form={"variety": product.lower(), "trade_type": "0"},
+            body_validator=require_json_object,
+        )
+    return GFEX_CONTRACT_INFO_URL, body
+
+
+def _parse_iso_yyyymmdd(raw):
+    value = str(raw or "").strip()
+    if re.fullmatch(r"\d{8}", value):
+        value = f"{value[:4]}-{value[4:6]}-{value[6:]}"
+    return date.fromisoformat(value).isoformat()
+
+
+def _gfex_contract_info_listing(bundle, contract, observed, store):
+    fetched = fetch_gfex_contract_info(bundle["product"], observed, store)
+    if fetched is None:
+        return None
+    url, body = fetched
+    doc = json.loads(body)
+    if not isinstance(doc, dict) or str(doc.get("code", "")) != "0" or not isinstance(doc.get("data"), list):
+        raise ValueError("Invalid official GFEX contract info response")
+    product = bundle["product"].lower()
+    matches = [
+        row
+        for row in doc["data"]
+        if isinstance(row, dict)
+        and str(row.get("tradeType", "")) == "0"
+        and str(row.get("varietyOrder", "")).lower() == product
+        and str(row.get("contractId", "")).lower() == contract.lower()
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Missing/ambiguous official GFEX contract info: GFEX.{contract}")
+    row = matches[0]
+    unit = float(row["unit"])
+    tick = float(row["tick"])
+    if not (math.isfinite(unit) and math.isfinite(tick)) or (unit, tick) != (bundle["lot_size"], bundle["tick_size"]):
+        raise ValueError("Official product specification changed before new contract listing")
+    listing = _parse_iso_yyyymmdd(row.get("startTradeDate"))
+    expires = _parse_iso_yyyymmdd(row.get("endTradeDate"))
+    if not bundle["launch_date"] <= listing <= observed <= expires:
+        raise ValueError("Official listing date contradicts observation")
+    from incremental_inputs import trading_dates
+
+    if not trading_dates(listing, listing):
+        raise ValueError("Official listing date is not an admitted trading day")
+    if date.fromisoformat(expires).weekday() >= 5:
+        raise ValueError("Official expiry is not a trading day")
+    return listing, expires, official_source("GFEX", url, body)
+
+
 def listing_date(bundle, symbol, observed, store):
     """Require explicit official listing metadata for post-launch contracts."""
     exchange, contract = symbol.split(".")
+    if exchange == "GFEX":
+        gfex_result = _gfex_contract_info_listing(bundle, contract, observed, store)
+        if gfex_result is not None:
+            return gfex_result
     found = []
     for url, body, html, outgoing in walk(exchange, bundle["product"], store, bundle["entrypoints"]):
         try:

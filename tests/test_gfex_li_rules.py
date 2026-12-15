@@ -137,3 +137,74 @@ class GfexLiRulesTests(unittest.TestCase):
                 self.rules["specifications"].pop()
                 with self.assertRaisesRegex(ValueError, "No approved current product rules"):
                     catalog_guard.extract_monitors(evidence, self.rules)
+
+    def test_production_rules_admit_gfex_li2712_without_crawling_when_promoted_from_new_products(self):
+        import collect_settle_params as collector
+        import new_product_admission as admission
+
+        prod_rules = json.loads((ROOT / "config/official-rules.json").read_text())
+        spec = inputs.specification(prod_rules, "GFEX.li2712", "2026-12-15")
+        self.assertEqual((spec["lot_size"], spec["tick_size"]), (1.0, 20.0))
+        self.assertEqual(
+            spec["source_sha256"],
+            "995386ed8e057772f6706869f225fbaba9e12a66de5489b85644c8a0bb96b57b",
+        )
+        listing, expiry, assumption = inputs.new_lifecycle(
+            prod_rules, "GFEX.li2712", "2026-12-15"
+        )
+        self.assertEqual(listing, "2026-12-15")
+        self.assertEqual(expiry, "2027-12-14")
+        self.assertEqual(
+            assumption, prod_rules["lifecycle_calendars"]["2027"]["assumption"]
+        )
+
+        # Even when update-state.json still carries the historical auto-admitted
+        # GFEX.li bundle, static rules take precedence with zero website requests.
+        bundle = {
+            "exchange": "GFEX",
+            "product": "li",
+            "launch_date": "2026-11-26",
+            "launch_symbols": [f"GFEX.li27{m:02d}" for m in range(6, 12)],
+            "delivery_months": list(range(1, 13)),
+            "lot_size": 1.0,
+            "tick_size": 20.0,
+            "expiry_rule": {"kind": "nth_trading_day", "ordinal": 10},
+            "sources": [
+                {"exchange": "GFEX", "url": spec["source_url"], "sha256": spec["source_sha256"]},
+                {"exchange": "GFEX", "url": "http://www.gfex.com.cn/gfex/tzts/202611/95c7d06853534fb1b136fc1111621d1d.shtml", "sha256": "00096a02487b150f1bb9e2ee7323e0ff63c409ccd166ebc221e10ea8e6915c24"},
+            ],
+            "entrypoints": ["http://www.gfex.com.cn/"],
+        }
+        bundle["binding_sha256"] = admission.binding(bundle)
+        archive = {
+            "contracts": [
+                {"id": 1, "symbol": "GFEX.li2706", "listing_date": "2026-11-26", "expiry_date": "2027-06-15"},
+            ],
+            "specs": [
+                {"contract_id": 1, "lot_size": 1.0, "tick_size": 20.0, "trading_date": "2026-11-26", "trading_date_to": None},
+            ],
+        }
+        state = {
+            "checked_through": {"GFEX": "2026-12-14"},
+            "source_versions": {"new_products": {"schema": 1, "products": {"GFEX.li": bundle}}},
+        }
+        records = [
+            {
+                "exchange": "GFEX", "symbol": "li2712", "date": "2026-12-15",
+                "long_margin_ratio": "0.11", "short_margin_ratio": "0.11",
+                "fee_type": "rate_per_10k", "open_fee": "1", "offset_fee": "1", "close_today_fee": "0",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            store = collector.RawStore(Path(directory), None, False)
+            with (
+                patch.object(collector, "fetch_with_browser_fallback", side_effect=AssertionError("no crawl")),
+                patch.object(collector, "fetch_with_retry", side_effect=AssertionError("no http")),
+            ):
+                runtime, registry = admission.stage(archive, state, prod_rules, records, {}, store)
+        self.assertEqual(registry["products"]["GFEX.li"], bundle)
+        rows = inputs.normalized_rows(records, archive, runtime, {}, {})
+        self.assertEqual(rows[0]["symbol"], "GFEX.li2712")
+        self.assertEqual(rows[0]["listing_date"], "2026-12-15")
+        self.assertEqual(rows[0]["expiry_date"], "2027-12-14")
+        admission.validate_registry(registry, archive, "2026-12-15", prod_rules)

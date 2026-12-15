@@ -100,7 +100,7 @@ class NewProductReviewTests(unittest.TestCase):
         bundle = self.bundle()
         bundle['entrypoints'] = [HOME]
         with tempfile.TemporaryDirectory() as directory:
-            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]):
+            with patch.object(collector, 'fetch_with_browser_fallback', side_effect=lambda url: site[url]), patch.object(discovery, 'fetch_gfex_contract_info', return_value=None):
                 listing, _, source = discovery.listing_date(bundle, 'GFEX.aa2708', '2026-11-27',
                                                             collector.RawStore(Path(directory), None, False))
         self.assertEqual(listing, '2026-11-27')
@@ -156,7 +156,7 @@ class NewProductReviewTests(unittest.TestCase):
         bundle["entrypoints"] = [HOME]
         with tempfile.TemporaryDirectory() as directory:
             store = collector.RawStore(Path(directory), None, False)
-            with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: site[url]):
+            with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: site[url]), patch.object(discovery, "fetch_gfex_contract_info", return_value=None):
                 with self.assertRaisesRegex(ValueError, "listing table"):
                     discovery.listing_date(bundle, "GFEX.aa2708", "2026-11-27", store)
 
@@ -214,7 +214,7 @@ class NewProductReviewTests(unittest.TestCase):
         bundle["entrypoints"] = [HOME]
         with tempfile.TemporaryDirectory() as directory:
             store = collector.RawStore(Path(directory), None, False)
-            with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: site[url]):
+            with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: site[url]), patch.object(discovery, "fetch_gfex_contract_info", return_value=None):
                 with self.assertRaisesRegex(ValueError, "trading day"):
                     discovery.listing_date(bundle, "GFEX.aa2708", "2026-11-30", store)
 

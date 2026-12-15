@@ -137,7 +137,7 @@ class NewProductPipelineTests(unittest.TestCase):
         self.state["checked_through"] = {ex: "2026-11-26" for ex in branch.EXCHANGES}
         self.store = collector.RawStore(self.work / "new-contract", None, False)
         self.site[PRODUCT] += '<table><tr><th>合约代码</th><th>上市日期</th></tr><tr><td>aa2708</td><td>20261127</td></tr></table>'.encode()
-        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]):
+        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]), patch.object(discovery, "fetch_gfex_contract_info", return_value=None):
             runtime, updated = self.stage([record("aa2708", "2026-11-27"), record(day="2026-11-27")])
         self.assertEqual(inputs.new_lifecycle(runtime, "GFEX.aa2708", "2026-11-27")[0], "2026-11-27")
         self.assertEqual(updated["products"]["GFEX.aa"]["latest_listing_source"]["url"], PRODUCT)
@@ -148,9 +148,64 @@ class NewProductPipelineTests(unittest.TestCase):
             runtime, registry = self.stage()
         self.persist(runtime, registry)
         self.state["checked_through"] = {ex: "2026-11-26" for ex in branch.EXCHANGES}
-        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]):
+        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]), patch.object(discovery, "fetch_gfex_contract_info", return_value=None):
             with self.assertRaisesRegex(ValueError, "official listing date"):
                 self.stage([record("aa2708", "2026-11-27"), record(day="2026-11-27")])
+
+    def test_gfex_post_launch_contract_uses_official_contract_info_api_and_caches(self):
+        import requests as req
+
+        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]):
+            runtime, registry = self.stage()
+        self.persist(runtime, registry)
+        self.state["checked_through"] = {ex: "2026-12-14" for ex in branch.EXCHANGES}
+        payload = json.dumps({
+            "code": "0",
+            "data": [{
+                "tradeType": "0",
+                "varietyOrder": "aa",
+                "contractId": "aa2712",
+                "unit": 1,
+                "tick": 20.0,
+                "startTradeDate": "20261215",
+                "endTradeDate": "20271214",
+            }],
+        }).encode()
+        resp = req.Response()
+        resp.status_code = 200
+        resp._content = payload
+        resp.url = discovery.GFEX_CONTRACT_INFO_URL
+
+        self.store = collector.RawStore(self.work / "gfex-roll", None, False)
+        with (
+            patch.object(official_access, "request", return_value=resp) as http,
+            patch.object(collector, "fetch_with_browser_fallback", side_effect=AssertionError("no html crawl")),
+        ):
+            runtime, updated = self.stage([record("aa2712", "2026-12-15"), record(day="2026-12-15")])
+        http.assert_called_once()
+        self.assertEqual(inputs.new_lifecycle(runtime, "GFEX.aa2712", "2026-12-15"), ("2026-12-15", "2027-12-14", None))
+        self.assertEqual(updated["products"]["GFEX.aa"]["latest_listing_source"]["url"], discovery.GFEX_CONTRACT_INFO_URL)
+        self.assertEqual(updated["products"]["GFEX.aa"]["latest_listing_source"]["sha256"], hashlib.sha256(payload).hexdigest())
+        admission.validate("GFEX.aa", updated["products"]["GFEX.aa"], "2026-12-15")
+
+        # Resumed store reuses cached ContractInfo JSON without another HTTP request.
+        resumed = collector.RawStore(self.work / "gfex-roll", None, False)
+        with patch.object(official_access, "request", side_effect=AssertionError("cached")):
+            listing, expires, _ = discovery.listing_date(registry["products"]["GFEX.aa"], "GFEX.aa2712", "2026-12-15", resumed)
+        self.assertEqual((listing, expires), ("2026-12-15", "2027-12-14"))
+
+        # Conflicting spec or missing contract from ContractInfo API still hard-fails.
+        for bad_data, pattern in [
+            ([{"tradeType": "0", "varietyOrder": "aa", "contractId": "aa2712", "unit": 1, "tick": 50.0, "startTradeDate": "20261215", "endTradeDate": "20271214"}], "specification changed"),
+            ([], "Missing/ambiguous"),
+            ([{"tradeType": "0", "varietyOrder": "aa", "contractId": "aa2712", "unit": 1, "tick": 20.0, "startTradeDate": "20261212", "endTradeDate": "20271214"}], "trading day"),
+        ]:
+            with self.subTest(pattern=pattern):
+                bad_payload = json.dumps({"code": "0", "data": bad_data}).encode()
+                bad_store = collector.RawStore(self.work / ("bad-" + hashlib.sha256(bad_payload).hexdigest()[:8]), None, False)
+                with patch.object(discovery, "fetch_gfex_contract_info", return_value=(discovery.GFEX_CONTRACT_INFO_URL, bad_payload)):
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        discovery.listing_date(registry["products"]["GFEX.aa"], "GFEX.aa2712", "2026-12-15", bad_store)
 
     def test_known_rule_conflicts_and_gaps_never_trigger_discovery(self):
         self.rules["specifications"].extend([
@@ -334,7 +389,7 @@ class NewProductPipelineTests(unittest.TestCase):
         self.persist(runtime, registry)
         self.store = collector.RawStore(self.work / "listing-expiry", None, False)
         self.site[PRODUCT] += '<table><tr><th>合约代码</th><th>上市日期</th><th>最后交易日</th></tr><tr><td>aa2708</td><td>20261127</td><td>20270813</td></tr></table>'.encode()
-        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]):
+        with patch.object(collector, "fetch_with_browser_fallback", side_effect=lambda url: self.site[url]), patch.object(discovery, "fetch_gfex_contract_info", return_value=None):
             admitted, _ = self.stage([record("aa2708", "2026-11-27"), record(day="2026-11-27")])
         self.assertEqual(inputs.new_lifecycle(admitted, "GFEX.aa2708", "2026-11-27"),
                          ("2026-11-27", "2027-08-13", None))

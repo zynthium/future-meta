@@ -91,3 +91,18 @@ class PublicationBindingTests(unittest.TestCase):
         bundle = self.discover()
         self.assertEqual(bundle['sources'][0]['url'], DOC)
         self.assertNotIn(image, self.calls)
+
+    def test_gfex_notice_pagination_past_page_three_does_not_hit_depth_limit(self):
+        fourth = HOME + 'gfex/tzts/list_yw_4.shtml'
+        self.site[CATALOG] = b"<div>2026-11-24<script>createPageHTML('page_div',4,1,'list_yw','shtml',20);</script></div>"
+        self.site[SECOND] = b"<div>2026-11-20<script>createPageHTML('page_div',4,2,'list_yw','shtml',20);</script></div>"
+        self.site[THIRD] = b"<div>2026-11-15<script>createPageHTML('page_div',4,3,'list_yw','shtml',20);</script></div>"
+        self.site[fourth] = (
+            f'<div><div class="item_time"><span class="dd">06</span><span class="yyMM">2026.11</span></div>'
+            f'<a href="{PUBLICATION}">关于发布测试品种期货和期权合约及规则的通知</a>'
+            "<script>createPageHTML('page_div',4,4,'list_yw','shtml',20);</script></div>"
+        ).encode()
+        bundle = self.discover()
+        self.assertEqual(bundle['sources'][0]['url'], DOC)
+        self.assertEqual(bundle['contract_publication']['published_on'], '2026-11-06')
+        self.assertIn(fourth, self.calls)

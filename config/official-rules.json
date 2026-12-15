@@ -1091,6 +1091,23 @@
       "source_sha256": "70bdd29a56cabdadc3b08e38230b2ede80a17e82619adc67c2a9c7a76aa9ce5b"
     },
     {
+      "exchange": "GFEX",
+      "product": "li",
+      "full_symbol": "",
+      "valid_from": "2026-11-26",
+      "valid_to": "",
+      "lot_size": 1.0,
+      "tick_size": 20.0,
+      "valid_from_phase": "date",
+      "valid_to_phase": "date",
+      "valid_from_trade_date": "2026-11-26",
+      "valid_to_trade_date": "",
+      "delivery_month_from": "2027-06",
+      "delivery_month_to": "",
+      "source_url": "http://www.gfex.com.cn/gfex/tzts/202611/5c4fec984c6a4f6b8fb642c071c41915/files/%E5%B9%BF%E6%9C%9F%E6%89%80%E5%85%AC%E5%91%8A%E3%80%942026%E3%80%9566%E5%8F%B7%E9%99%84%E4%BB%B61%EF%BC%9A%E5%B9%BF%E5%B7%9E%E6%9C%9F%E8%B4%A7%E4%BA%A4%E6%98%93%E6%89%80%E6%B0%A2%E6%B0%A7%E5%8C%96%E9%94%82%E6%9C%9F%E8%B4%A7%E5%90%88%E7%BA%A6.docx",
+      "source_sha256": "995386ed8e057772f6706869f225fbaba9e12a66de5489b85644c8a0bb96b57b"
+    },
+    {
       "exchange": "INE",
       "product": "sc",
       "full_symbol": "",
@@ -1829,6 +1846,11 @@
       "exchange": "GFEX",
       "url": "http://www.gfex.com.cn/gfex/tzts/202508/734ea461693a4f8ba4af5caaca609f5e/files/%E9%99%84%E4%BB%B61%EF%BC%9A%E5%B9%BF%E5%B7%9E%E6%9C%9F%E8%B4%A7%E4%BA%A4%E6%98%93%E6%89%80%E9%92%AF%E6%9C%9F%E8%B4%A7%E5%90%88%E7%BA%A6-20251107150649629.docx",
       "sha256": "70bdd29a56cabdadc3b08e38230b2ede80a17e82619adc67c2a9c7a76aa9ce5b"
+    },
+    {
+      "exchange": "GFEX",
+      "url": "http://www.gfex.com.cn/gfex/tzts/202611/5c4fec984c6a4f6b8fb642c071c41915/files/%E5%B9%BF%E6%9C%9F%E6%89%80%E5%85%AC%E5%91%8A%E3%80%942026%E3%80%9566%E5%8F%B7%E9%99%84%E4%BB%B61%EF%BC%9A%E5%B9%BF%E5%B7%9E%E6%9C%9F%E8%B4%A7%E4%BA%A4%E6%98%93%E6%89%80%E6%B0%A2%E6%B0%A7%E5%8C%96%E9%94%82%E6%9C%9F%E8%B4%A7%E5%90%88%E7%BA%A6.docx",
+      "sha256": "995386ed8e057772f6706869f225fbaba9e12a66de5489b85644c8a0bb96b57b"
     },
     {
       "exchange": "INE",
@@ -2801,6 +2823,14 @@
       "product": "pd",
       "approved_documents": [
         "http://www.gfex.com.cn/gfex/tzts/202508/734ea461693a4f8ba4af5caaca609f5e/files/%E9%99%84%E4%BB%B61%EF%BC%9A%E5%B9%BF%E5%B7%9E%E6%9C%9F%E8%B4%A7%E4%BA%A4%E6%98%93%E6%89%80%E9%92%AF%E6%9C%9F%E8%B4%A7%E5%90%88%E7%BA%A6-20251107150649629.docx"
+      ]
+    },
+    {
+      "exchange": "GFEX",
+      "url": "https://www.gfex.com.cn/gfex/sspzli/sspz.shtml",
+      "product": "li",
+      "approved_documents": [
+        "http://www.gfex.com.cn/gfex/tzts/202611/5c4fec984c6a4f6b8fb642c071c41915/files/%E5%B9%BF%E6%9C%9F%E6%89%80%E5%85%AC%E5%91%8A%E3%80%942026%E3%80%9566%E5%8F%B7%E9%99%84%E4%BB%B61%EF%BC%9A%E5%B9%BF%E5%B7%9E%E6%9C%9F%E8%B4%A7%E4%BA%A4%E6%98%93%E6%89%80%E6%B0%A2%E6%B0%A7%E5%8C%96%E9%94%82%E6%9C%9F%E8%B4%A7%E5%90%88%E7%BA%A6.docx"
       ]
     },
     {
