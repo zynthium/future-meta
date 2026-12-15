@@ -78,7 +78,7 @@ Runnable examples:
 
 ### Python (`future_meta`)
 
-`crates/future-meta-py` builds `future_meta` via `PyO3 0.29 + maturin` (`abi3-py310`, Python 3.10+), releasing the GIL (`py.detach`) during I/O and decompression, and shipping PEP 561 stubs ([__init__.pyi](../crates/future-meta-py/python/future_meta/__init__.pyi) and [ops.pyi](../crates/future-meta-py/python/future_meta/ops.pyi)).
+`crates/future-meta-py` builds `future_meta` via `PyO3 0.30 + maturin` (`abi3-py310`, Python 3.10+), releasing the GIL (`py.detach`) during I/O and decompression, and shipping PEP 561 stubs ([__init__.pyi](../crates/future-meta-py/python/future_meta/__init__.pyi) and [ops.pyi](../crates/future-meta-py/python/future_meta/ops.pyi)).
 
 ```python
 import datetime as dt

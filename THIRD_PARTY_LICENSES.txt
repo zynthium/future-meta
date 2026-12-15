@@ -12,23 +12,24 @@ from `Cargo.lock` via `scripts/generate_third_party_licenses.py`.
 | base64 | 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | bincode | 2.0.1 | MIT | https://github.com/bincode-org/bincode |
 | bincode_derive | 2.0.1 | MIT | https://github.com/bincode-org/bincode |
-| block-buffer | 0.10.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| block-buffer | 0.12.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | bytes | 1.11.1 | MIT | https://github.com/tokio-rs/bytes |
 | cc | 1.2.63 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | cfg-if | 1.0.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
-| cpufeatures | 0.2.17 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
+| cpufeatures | 0.3.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast |
-| crypto-common | 0.1.7 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | deranged | 0.5.8 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
-| digest | 0.10.7 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| digest | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
-| generic-array | 0.14.7 | MIT | https://github.com/fizyk20/generic-array.git |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | heck | 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck |
 | http | 1.4.1 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
+| hybrid-array | 0.4.16 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
 | jobserver | 0.1.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/jobserver-rs |
 | libc | 0.2.186 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
@@ -42,33 +43,32 @@ from `Cargo.lock` via `scripts/generate_third_party_licenses.py`.
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | powerfmt | 0.2.0 | MIT OR Apache-2.0 | https://github.com/jhpratt/powerfmt |
 | proc-macro2 | 1.0.106 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
-| pyo3 | 0.29.3 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
-| pyo3-build-config | 0.29.3 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
-| pyo3-ffi | 0.29.3 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
-| pyo3-macros | 0.29.3 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
-| pyo3-macros-backend | 0.29.3 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
+| pyo3 | 0.30.1 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
+| pyo3-build-config | 0.30.1 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
+| pyo3-ffi | 0.30.1 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
+| pyo3-macros | 0.30.1 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
+| pyo3-macros-backend | 0.30.1 | MIT OR Apache-2.0 | https://github.com/pyo3/pyo3 |
 | quote | 1.0.45 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://github.com/r-efi/r-efi |
 | ring | 0.17.14 | Apache-2.0 AND ISC | https://github.com/briansmith/ring |
 | rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
 | rustls-pki-types | 1.14.1 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types |
 | rustls-webpki | 0.103.17 | ISC | https://github.com/rustls/webpki |
-| serde | 1.0.228 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| serde_core | 1.0.228 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| serde_derive | 1.0.228 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
-| sha2 | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | simd-adler32 | 0.3.10 | MIT | https://github.com/mcountryman/simd-adler32 |
 | subtle | 2.6.1 | BSD-3-Clause | https://github.com/dalek-cryptography/subtle |
-| syn | 2.0.117 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | target-lexicon | 0.13.5 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/target-lexicon |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
-| time | 0.3.47 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
-| time-core | 0.1.8 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
-| time-macros | 0.2.27 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
+| time | 0.3.55 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
+| time-core | 0.1.9 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
+| time-macros | 0.2.32 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | untrusted | 0.9.0 | ISC | https://github.com/briansmith/untrusted |
@@ -76,7 +76,6 @@ from `Cargo.lock` via `scripts/generate_third_party_licenses.py`.
 | ureq | 3.6.0 | MIT OR Apache-2.0 | https://github.com/algesten/ureq |
 | ureq-proto | 0.7.2 | MIT OR Apache-2.0 | https://github.com/algesten/ureq-proto |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 | https://github.com/algesten/utf8-zero |
-| version_check | 0.9.5 | MIT/Apache-2.0 | https://github.com/SergioBenitez/version_check |
 | virtue | 0.0.18 | MIT | https://github.com/bincode-org/virtue |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi |
 | wasip2 | 1.0.3+wasi-0.2.9 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi-rs |
@@ -1127,7 +1126,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-### adler2 2.0.1 (LICENSE-MIT), itoa 1.0.18 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), portable-atomic 1.15.0 (LICENSE-MIT), proc-macro2 1.0.106 (LICENSE-MIT), quote 1.0.45 (LICENSE-MIT), serde 1.0.228 (LICENSE-MIT), serde_core 1.0.228 (LICENSE-MIT), serde_derive 1.0.228 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), syn 2.0.117 (LICENSE-MIT), syn 3.0.10 (LICENSE-MIT), thiserror 2.0.21 (LICENSE-MIT), thiserror-impl 2.0.21 (LICENSE-MIT), utf8-zero 0.8.1 (LICENSE-MIT), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT), wasip2 1.0.3+wasi-0.2.9 (LICENSE-MIT), wit-bindgen 0.57.1 (LICENSE-MIT), zmij 1.0.21 (LICENSE-MIT)
+### adler2 2.0.1 (LICENSE-MIT), itoa 1.0.18 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), portable-atomic 1.15.0 (LICENSE-MIT), proc-macro2 1.0.106 (LICENSE-MIT), quote 1.0.45 (LICENSE-MIT), serde 1.0.230 (LICENSE-MIT), serde_core 1.0.230 (LICENSE-MIT), serde_derive 1.0.230 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), syn 3.0.10 (LICENSE-MIT), thiserror 2.0.21 (LICENSE-MIT), thiserror-impl 2.0.21 (LICENSE-MIT), utf8-zero 0.8.1 (LICENSE-MIT), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT), wasip2 1.0.3+wasi-0.2.9 (LICENSE-MIT), wit-bindgen 0.57.1 (LICENSE-MIT), zmij 1.0.21 (LICENSE-MIT)
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1153,7 +1152,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-### base64 0.23.1 (LICENSE-APACHE), cc 1.2.63 (LICENSE-APACHE), cfg-if 1.0.4 (LICENSE-APACHE), find-msvc-tools 0.1.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), heck 0.5.0 (LICENSE-APACHE), httparse 1.10.1 (LICENSE-APACHE), jobserver 0.1.34 (LICENSE-APACHE), log 0.4.31 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), pkg-config 0.3.33 (LICENSE-APACHE), rustls 0.23.49 (LICENSE-APACHE), version_check 0.9.5 (LICENSE-APACHE), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE), wasip2 1.0.3+wasi-0.2.9 (LICENSE-APACHE), wit-bindgen 0.57.1 (LICENSE-APACHE)
+### base64 0.23.1 (LICENSE-APACHE), cc 1.2.63 (LICENSE-APACHE), cfg-if 1.0.4 (LICENSE-APACHE), find-msvc-tools 0.1.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), heck 0.5.0 (LICENSE-APACHE), httparse 1.10.1 (LICENSE-APACHE), jobserver 0.1.34 (LICENSE-APACHE), log 0.4.31 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), pkg-config 0.3.33 (LICENSE-APACHE), rustls 0.23.49 (LICENSE-APACHE), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE), wasip2 1.0.3+wasi-0.2.9 (LICENSE-APACHE), wit-bindgen 0.57.1 (LICENSE-APACHE)
 
 Apache License
                         Version 2.0, January 2004
@@ -1405,7 +1404,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### block-buffer 0.10.4 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE)
+### block-buffer 0.12.2 (LICENSE-APACHE), const-oid 0.10.3 (LICENSE-APACHE), cpufeatures 0.3.2 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), hybrid-array 0.4.16 (LICENSE-APACHE), sha2 0.11.3 (LICENSE-APACHE)
 
 Apache License
                         Version 2.0, January 2004
@@ -1609,9 +1608,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-### block-buffer 0.10.4 (LICENSE-MIT)
+### block-buffer 0.12.2 (LICENSE-MIT)
 
-Copyright (c) 2018-2019 The RustCrypto Project Developers
+Copyright (c) 2018-2025 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1693,9 +1692,9 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-### cpufeatures 0.2.17 (LICENSE-MIT)
+### const-oid 0.10.3 (LICENSE-MIT), cpufeatures 0.3.2 (LICENSE-MIT)
 
-Copyright (c) 2020-2025 The RustCrypto Project Developers
+Copyright (c) 2020-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1949,9 +1948,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### crypto-common 0.1.7 (LICENSE-MIT)
+### crypto-common 0.2.2 (LICENSE-MIT)
 
-Copyright (c) 2021 RustCrypto Developers
+Copyright (c) 2021-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2203,8 +2202,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### digest 0.10.7 (LICENSE-MIT)
+### digest 0.11.3 (LICENSE-MIT)
 
+Copyright (c) 2017-2025 RustCrypto Developers
 Copyright (c) 2017 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -2258,30 +2258,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-### generic-array 0.14.7 (LICENSE)
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Bartłomiej Kamiński
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ### getrandom 0.2.17 (LICENSE-APACHE), getrandom 0.3.4 (LICENSE-APACHE)
 
@@ -2827,7 +2803,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-### itoa 1.0.18 (LICENSE-APACHE), libc 0.2.186 (LICENSE-APACHE), proc-macro2 1.0.106 (LICENSE-APACHE), quote 1.0.45 (LICENSE-APACHE), serde 1.0.228 (LICENSE-APACHE), serde_core 1.0.228 (LICENSE-APACHE), serde_derive 1.0.228 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), syn 2.0.117 (LICENSE-APACHE), syn 3.0.10 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), utf8-zero 0.8.1 (LICENSE-APACHE)
+### hybrid-array 0.4.16 (LICENSE-MIT)
+
+Copyright (c) 2022-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### itoa 1.0.18 (LICENSE-APACHE), libc 0.2.186 (LICENSE-APACHE), proc-macro2 1.0.106 (LICENSE-APACHE), quote 1.0.45 (LICENSE-APACHE), serde 1.0.230 (LICENSE-APACHE), serde_core 1.0.230 (LICENSE-APACHE), serde_derive 1.0.230 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), syn 3.0.10 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), utf8-zero 0.8.1 (LICENSE-APACHE)
 
 Apache License
                         Version 2.0, January 2004
@@ -3120,7 +3124,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### miniz_oxide 0.9.1 (LICENSE-APACHE.md), num-conv 0.2.2 (LICENSE-Apache), portable-atomic 1.15.0 (LICENSE-APACHE), time 0.3.47 (LICENSE-Apache), time-core 0.1.8 (LICENSE-Apache), time-macros 0.2.27 (LICENSE-Apache)
+### miniz_oxide 0.9.1 (LICENSE-APACHE.md), num-conv 0.2.2 (LICENSE-Apache), portable-atomic 1.15.0 (LICENSE-APACHE), time 0.3.55 (LICENSE-Apache), time-core 0.1.9 (LICENSE-Apache), time-macros 0.2.32 (LICENSE-Apache)
 
 Apache License
                            Version 2.0, January 2004
@@ -3619,7 +3623,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### pyo3 0.29.3 (LICENSE-APACHE), pyo3-build-config 0.29.3 (LICENSE-APACHE), pyo3-ffi 0.29.3 (LICENSE-APACHE), pyo3-macros 0.29.3 (LICENSE-APACHE), pyo3-macros-backend 0.29.3 (LICENSE-APACHE)
+### pyo3 0.30.1 (LICENSE-APACHE), pyo3-build-config 0.30.1 (LICENSE-APACHE), pyo3-ffi 0.30.1 (LICENSE-APACHE), pyo3-macros 0.30.1 (LICENSE-APACHE), pyo3-macros-backend 0.30.1 (LICENSE-APACHE)
 
 Copyright (c) 2017-present PyO3 Project and Contributors.  https://github.com/PyO3
 
@@ -3800,7 +3804,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-### pyo3 0.29.3 (LICENSE-MIT), pyo3-build-config 0.29.3 (LICENSE-MIT), pyo3-ffi 0.29.3 (LICENSE-MIT), pyo3-macros 0.29.3 (LICENSE-MIT), pyo3-macros-backend 0.29.3 (LICENSE-MIT)
+### pyo3 0.30.1 (LICENSE-MIT), pyo3-build-config 0.30.1 (LICENSE-MIT), pyo3-ffi 0.30.1 (LICENSE-MIT), pyo3-macros 0.30.1 (LICENSE-MIT), pyo3-macros-backend 0.30.1 (LICENSE-MIT)
 
 Copyright (c) 2023-present PyO3 Project and Contributors.  https://github.com/PyO3
 
@@ -4106,11 +4110,12 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-### sha2 0.10.9 (LICENSE-MIT)
+### sha2 0.11.3 (LICENSE-MIT)
 
-Copyright (c) 2006-2009 Graydon Hoare
-Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4421,7 +4426,7 @@ prospectively choose to deem waived or otherwise exclude such Section(s) of
 the License, but only in their entirety and only with respect to the Combined
 Software.
 
-### time 0.3.47 (LICENSE-MIT), time-core 0.1.8 (LICENSE-MIT), time-macros 0.2.27 (LICENSE-MIT)
+### time 0.3.55 (LICENSE-MIT), time-core 0.1.9 (LICENSE-MIT), time-macros 0.2.32 (LICENSE-MIT)
 
 Copyright (c) Jacob Pratt et al.
 
@@ -5140,28 +5145,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-### version_check 0.9.5 (LICENSE-MIT)
-
-The MIT License (MIT)
-Copyright (c) 2017-2018 Sergio Benitez
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### virtue 0.0.18 (LICENSE.md)
 

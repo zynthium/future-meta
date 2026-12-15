@@ -58,7 +58,7 @@ fn main() -> Result<(), FutureMetaError> {
 - 纯离线加载设置 `default-features = false`（6 个纯 Rust 直接依赖：`bincode`、`serde`、`sha2`、`thiserror`、`time`、`zstd`，前提是已有 `.fmeta.zst` 文件）：`FutureMeta::from_encoded_file("latest.fmeta.zst")?`。
 - 离线解析 `update-state.json` 启用 `update-state` feature（仅额外增加 `serde_json`）。
 
-### Python（`future_meta` + `future_meta.ops`，`PyO3 0.29 + abi3-py310`）
+### Python（`future_meta` + `future_meta.ops`，`PyO3 0.30 + abi3-py310`）
 
 ```python
 import datetime as dt

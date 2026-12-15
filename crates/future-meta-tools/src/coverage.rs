@@ -25,7 +25,7 @@ impl CoverageBoundary {
     ///
     /// Returns an error when either date is malformed or the range is inverted.
     pub fn parse(from: &str, through: &str) -> Result<Self> {
-        let format = time::format_description::parse("[year]-[month]-[day]")?;
+        let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")?;
         let boundary = Self {
             from: Date::parse(from, &format).context("invalid coverage start date")?,
             through: Date::parse(through, &format).context("invalid coverage end date")?,
@@ -696,7 +696,7 @@ fn parse_lifecycle_date(
     } else {
         "[year]-[month]-[day]"
     };
-    let Ok(parsed_format) = time::format_description::parse(format) else {
+    let Ok(parsed_format) = time::format_description::parse_borrowed::<2>(format) else {
         return None;
     };
     if let Ok(date) = Date::parse(value, &parsed_format) {

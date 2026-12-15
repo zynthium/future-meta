@@ -593,7 +593,7 @@ fn fee(row: &Row, key: &str) -> Result<FeeSpec> {
 fn parse_date(value: &str) -> Result<Date> {
     Date::parse(
         value,
-        &time::format_description::parse("[year]-[month]-[day]")?,
+        &time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")?,
     )
     .map_err(Into::into)
 }

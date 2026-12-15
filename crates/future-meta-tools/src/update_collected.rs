@@ -73,7 +73,7 @@ fn merge(seed: &Path, delta: &Path, work: &Path) -> Result<Value> {
     let through = incoming["through"]
         .as_str()
         .context("missing delta through")?;
-    let format = format_description::parse("[year]-[month]-[day]")?;
+    let format = format_description::parse_borrowed::<2>("[year]-[month]-[day]")?;
     let next = Date::parse(&old_through, &format)?
         .next_day()
         .context("coverage overflow")?;
@@ -352,7 +352,7 @@ fn copy_metadata(conn: &Connection) -> Result<()> {
 /// Validate actual retained bytes and the per-exchange trading-day coverage.
 fn validate_delta(conn: &Connection, first: &str, through: &str) -> Result<BTreeSet<String>> {
     use quick_xml::{Reader, events::Event};
-    let format = format_description::parse("[year]-[month]-[day]")?;
+    let format = format_description::parse_borrowed::<2>("[year]-[month]-[day]")?;
     let mut holidays = BTreeSet::new();
     let mut months = BTreeSet::new();
     let documents = conn.prepare("select exchange,trading_date,body_sha256,retained_path from delta.retained_parameter_documents")?

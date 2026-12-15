@@ -6,7 +6,7 @@
 
 - `crates/future-meta`：纯安全 Rust（`#![forbid(unsafe_code)]`）公开模型、`TradingDate`/`Timestamp` 原语、Wire Schema 5 archive 编解码、多代消歧查询、拥有型 `FeeCursors` 及纯同步 `ureq 3`（`rustls` + `ring`）`download` 缓存；archive 不随 crate 分发，故 `download` 默认启用（新用户无 `.fmeta.zst` 时经 `load_default()` 拉取校验），纯离线构建须显式 `default-features = false`（无第三方公开类型泄露）。
 - `crates/future-meta-tools`：默认构建为纯 archive 核心（`inspect-archive` / `update-archive` / `extend-archive`，零内置 SQLite、零网络/HTML/XML/CSV 依赖；对 `future-meta` 显式 `default-features = false` 以免被默认 `download` 拖入 TLS 栈），负责基于 Schema 5 archive 的业务历史增量与到期修订；本地离线 SQLite 工具（`rebuild-collected`、`verify-collected`、`update-collected`、`compact-seed`、`export`、`inspect`、`audit-coverage`）置于可选 `--features sqlite-tools` 之后。
-- `crates/future-meta-py`：基于 `PyO3 0.29 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
+- `crates/future-meta-py`：基于 `PyO3 0.30 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
 - 自动更新只使用上一版客户端 archive、轻量检查点和小规则配置，不使用线上 SQLite 或原件 bootstrap。
 - 客户端文件作为不可变 `data-*` Release 附件；固定索引为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`。
 - 独立 `data` 分支只存 `manifest.json` 与 `update-state.json`。数据 Release 使用 `--latest=false`，不改变 SDK Latest。
