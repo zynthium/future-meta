@@ -360,8 +360,8 @@ class Schema5InputAdaptationTests(unittest.TestCase):
                     "contract_id": 1,
                     "trading_date": "2026-10-29",
                     "trading_date_to": "2027-01-01",
-                    "buy_margin_rate": 12.0,
-                    "sell_margin_rate": 12.0,
+                    "buy_margin_percent": 12.0,
+                    "sell_margin_percent": 12.5,
                     "open_fee": "Zero",
                     "close_yesterday_fee": "Zero",
                     "close_today_fee": {"TurnoverRatePerTenThousand": {"rate": 0.23}},
@@ -371,8 +371,8 @@ class Schema5InputAdaptationTests(unittest.TestCase):
                     "contract_id": 2,
                     "trading_date": "2026-10-29",
                     "trading_date_to": "2027-01-01",
-                    "buy_margin_rate": 12.0,
-                    "sell_margin_rate": 12.0,
+                    "buy_margin_percent": 12.0,
+                    "sell_margin_percent": 12.0,
                     "open_fee": "Zero",
                     "close_yesterday_fee": "Zero",
                     "close_today_fee": "Zero",
@@ -383,6 +383,8 @@ class Schema5InputAdaptationTests(unittest.TestCase):
         rows = inputs.cffex_baseline(archive, "2026-10-30")
         by_sym = {r["symbol"]: r for r in rows}
         self.assertEqual(by_sym["IF2611"]["fee_type"], "rate_per_10k")
+        self.assertEqual(by_sym["IF2611"]["long_margin_ratio"], 12.0)
+        self.assertEqual(by_sym["IF2611"]["short_margin_ratio"], 12.5)
         self.assertEqual(by_sym["IF2611"]["open_fee"], 0.0)
         self.assertEqual(by_sym["IF2611"]["close_today_fee"], 0.23)
         self.assertEqual(by_sym["IC2612"]["fee_type"], "cny_per_lot")
@@ -390,6 +392,61 @@ class Schema5InputAdaptationTests(unittest.TestCase):
         archive["fees"][0]["open_fee"] = {"CnyPerLot": {"amount": 1.0}}
         with self.assertRaisesRegex(ValueError, "mixed nonzero"):
             inputs.cffex_baseline(archive, "2026-10-30")
+
+    def test_cffex_baseline_matches_real_inspect_archive_output(self):
+        import base64
+        import json
+        import subprocess
+        import tempfile
+
+        sample_archive_bytes = base64.b64decode(
+            "KLUv/WAGAd0KAFQRBUZNRVQA/XBPtkTGvd8x+/qI+3qi/AC2lLQDACRAAPA/ABRAJEAFAAAIQAICQAEA4D8CAPA/AgICAAMBFXBlbmRpbmcgZXhjaGFuZ2UgcnVsZQICAQMA4D8BAgUcICgiJEAECgpDWkNFLlNSODAxAfs+hgH7FIkUyKIB+6ClHgpEQ0UubDI2MTFGAftMnwH7SqIjC1NIRkUuY3UyN+qfAAQAABaJ/ADc+bAB/KBLubQBAKKl/ADLmdYB/KDdW9oCTKL8oHwB0gH8oPz11QMC/KDJ0dIAAwD7+ogB+xaJAvtMn/tMogAAAQEARPww0FkAAgIBB/xQbQYAAwMCAQEB+9ifAQEB/KAOutIDoKEy1gAEBAAAAB0Aaxva5Ss8r/LQahA+wBJEIvc8I9gajAJXj2hYIKyEmwcGtoD5wGSWtisQljN7xGqSFueAODgLrIB2rCgGN0AbCMAJ"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive_path = root / "sample.fmeta.zst"
+            inspected_path = root / "archive.json"
+            archive_path.write_bytes(sample_archive_bytes)
+            subprocess.run(
+                [
+                    "cargo",
+                    "run",
+                    "-q",
+                    "-p",
+                    "future-meta-tools",
+                    "--locked",
+                    "--",
+                    "inspect-archive",
+                    "--archive",
+                    str(archive_path),
+                    "--out",
+                    str(inspected_path),
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                check=True,
+            )
+            archive = json.loads(inspected_path.read_text())
+
+        # Keep the real serialized FeeArchive fee records untouched; only relabel one contract as CFFEX.
+        for contract in archive["contracts"]:
+            if contract["id"] == 10:
+                contract["symbol"] = "CFFEX.IF1801"
+                break
+        else:
+            self.fail("Expected contract id 10 in V1_BYTES fixture")
+
+        rows = inputs.cffex_baseline(archive, "2018-01-05")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["symbol"], "IF1801")
+        self.assertEqual(row["fee_type"], "cny_per_lot")
+        self.assertEqual(row["long_margin_ratio"], 7.0)
+        self.assertEqual(row["short_margin_ratio"], 7.0)
+        self.assertEqual(row["open_fee"], 3.0)
+        self.assertEqual(row["offset_fee"], 0.0)
+        self.assertEqual(row["close_today_fee"], 0.0)
+        self.assertIsNone(row["intraday_open_fee"])
 
     def test_multigen_identity_lookup_and_spec_effective_at_gates(self):
         rules = {
