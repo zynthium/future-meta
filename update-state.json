@@ -589,17 +589,16 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-15:a2",
-    "started_at": "2026-12-15T11:25:37.112925+00:00",
-    "finished_at": "2026-12-15T11:29:00.713236+00:00",
-    "status": "failed",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49529039821",
-    "run_id": "49529039821",
+    "slot": "2026-12-15:a3",
+    "started_at": "2026-12-15T14:02:21.156835+00:00",
+    "finished_at": null,
+    "status": "running",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49557816810",
+    "run_id": "49557816810",
     "target_through": "2026-12-15",
-    "attempt_number": 2,
+    "attempt_number": 3,
     "workflow_attempt": "1",
-    "source_commit": "7197585572b482ce8d519e1f0c668c0a59a9c3ca",
-    "error": "RuntimeError: Official collection incomplete: KeyError: 'buy_margin_rate'"
+    "source_commit": "94dbab130930cdea7ccdfcd0c8eb8274e9b79970"
   },
   "last_success_at": "2026-12-14T10:58:14.760527+00:00",
   "previous_release": "data-20261210T105043Z-052f604f805a",
