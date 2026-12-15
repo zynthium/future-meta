@@ -1,14 +1,14 @@
 {
-  "archive_sha256": "fad3de92d1eac5599a4d85ca8f8c6cf26ab35d0754cee1c32b6de088f8ff527e",
+  "archive_sha256": "7296c3ea16a8610fdd5c68902f15d8ee8e98c2e4ffbbc679361a5bf3b2a458ae",
   "checked_through": {
-    "CFFEX": "2026-12-14",
-    "CZCE": "2026-12-14",
-    "DCE": "2026-12-14",
-    "GFEX": "2026-12-14",
-    "INE": "2026-12-14",
-    "SHFE": "2026-12-14"
+    "CFFEX": "2026-12-15",
+    "CZCE": "2026-12-15",
+    "DCE": "2026-12-15",
+    "GFEX": "2026-12-15",
+    "INE": "2026-12-15",
+    "SHFE": "2026-12-15"
   },
-  "current_release": "data-20261214T105037Z-fad3de92d1ea",
+  "current_release": "data-20261215T175847Z-7296c3ea16a8",
   "exceptions": {
     "assumed_expiry": {
       "CFFEX.IC2701@2026-11-23": "calendar-c81a8f124ba4",
@@ -45,6 +45,7 @@
       "CZCE.AP705@2026-05-20": "calendar-c81a8f124ba4",
       "CZCE.AP710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.AP711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.AP712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.CF701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.CF703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.CF705@2026-05-20": "calendar-c81a8f124ba4",
@@ -56,6 +57,7 @@
       "CZCE.CJ705@2026-05-20": "calendar-c81a8f124ba4",
       "CZCE.CJ707@2026-07-15": "calendar-c81a8f124ba4",
       "CZCE.CJ709@2026-09-15": "calendar-c81a8f124ba4",
+      "CZCE.CJ712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.CY701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.CY702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.CY703@2026-03-16": "calendar-c81a8f124ba4",
@@ -67,6 +69,7 @@
       "CZCE.CY709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.CY710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.CY711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.CY712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.FG701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.FG702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.FG703@2026-03-16": "calendar-c81a8f124ba4",
@@ -78,6 +81,7 @@
       "CZCE.FG709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.FG710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.FG711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.FG712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.JR701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.JR703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.JR705@2026-05-20": "calendar-c81a8f124ba4",
@@ -95,6 +99,7 @@
       "CZCE.MA709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.MA710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.MA711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.MA712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.OI701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.OI703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.OI705@2026-05-20": "calendar-c81a8f124ba4",
@@ -112,12 +117,14 @@
       "CZCE.PF709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.PF710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.PF711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.PF712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.PK701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.PK703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.PK704@2026-04-16": "calendar-c81a8f124ba4",
       "CZCE.PK705@2026-05-20": "calendar-c81a8f124ba4",
       "CZCE.PK710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.PK711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.PK712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.PL701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.PL702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.PL703@2026-03-16": "calendar-c81a8f124ba4",
@@ -129,6 +136,7 @@
       "CZCE.PL709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.PL710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.PL711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.PL712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.PM701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.PM703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.PM705@2026-05-20": "calendar-c81a8f124ba4",
@@ -146,6 +154,7 @@
       "CZCE.PR709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.PR710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.PR711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.PR712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.PX701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.PX702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.PX703@2026-03-16": "calendar-c81a8f124ba4",
@@ -157,6 +166,7 @@
       "CZCE.PX709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.PX710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.PX711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.PX712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.RI701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.RI703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.RI705@2026-05-20": "calendar-c81a8f124ba4",
@@ -187,6 +197,7 @@
       "CZCE.SA709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.SA710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.SA711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.SA712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.SF701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.SF702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.SF703@2026-03-16": "calendar-c81a8f124ba4",
@@ -198,6 +209,7 @@
       "CZCE.SF709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.SF710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.SF711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.SF712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.SH701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.SH702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.SH703@2026-03-16": "calendar-c81a8f124ba4",
@@ -209,6 +221,7 @@
       "CZCE.SH709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.SH710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.SH711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.SH712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.SM701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.SM702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.SM703@2026-03-16": "calendar-c81a8f124ba4",
@@ -220,6 +233,7 @@
       "CZCE.SM709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.SM710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.SM711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.SM712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.SO705@2026-11-12": "calendar-c81a8f124ba4",
       "CZCE.SO707@2026-11-12": "calendar-c81a8f124ba4",
       "CZCE.SO709@2026-11-12": "calendar-c81a8f124ba4",
@@ -241,6 +255,7 @@
       "CZCE.TA709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.TA710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.TA711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.TA712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.UR701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.UR702@2026-02-24": "calendar-c81a8f124ba4",
       "CZCE.UR703@2026-03-16": "calendar-c81a8f124ba4",
@@ -252,6 +267,7 @@
       "CZCE.UR709@2026-09-15": "calendar-c81a8f124ba4",
       "CZCE.UR710@2026-10-22": "calendar-c81a8f124ba4",
       "CZCE.UR711@2026-11-16": "calendar-c81a8f124ba4",
+      "CZCE.UR712@2026-12-15": "calendar-c81a8f124ba4",
       "CZCE.WH701@2026-01-19": "calendar-c81a8f124ba4",
       "CZCE.WH703@2026-03-16": "calendar-c81a8f124ba4",
       "CZCE.WH705@2026-05-20": "calendar-c81a8f124ba4",
@@ -287,6 +303,7 @@
       "DCE.b2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.b2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.b2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.b2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.bb2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.bb2703@2026-03-16": "calendar-c81a8f124ba4",
       "DCE.bb2705@2026-05-20": "calendar-c81a8f124ba4",
@@ -349,6 +366,7 @@
       "DCE.fb2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.fb2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.fb2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.fb2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.i2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.i2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.i2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -360,6 +378,7 @@
       "DCE.i2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.i2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.i2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.i2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.j2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.j2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.j2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -371,6 +390,7 @@
       "DCE.j2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.j2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.j2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.j2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.jd2701@2026-01-28": "calendar-c81a8f124ba4",
       "DCE.jd2702@2026-02-25": "calendar-c81a8f124ba4",
       "DCE.jd2703@2026-03-27": "calendar-c81a8f124ba4",
@@ -393,6 +413,7 @@
       "DCE.jm2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.jm2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.jm2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.jm2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.l2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.l2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.l2702F@2026-08-03": "calendar-c81a8f124ba4",
@@ -409,6 +430,7 @@
       "DCE.l2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.l2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.l2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.l2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.lg2701@2026-01-28": "calendar-c81a8f124ba4",
       "DCE.lg2703@2026-03-27": "calendar-c81a8f124ba4",
       "DCE.lg2705@2026-05-27": "calendar-c81a8f124ba4",
@@ -428,6 +450,7 @@
       "DCE.m2708@2026-08-17": "calendar-c81a8f124ba4",
       "DCE.m2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.m2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.m2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.p2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.p2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.p2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -439,6 +462,7 @@
       "DCE.p2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.p2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.p2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.p2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.pg2701@2026-01-28": "calendar-c81a8f124ba4",
       "DCE.pg2702@2026-02-25": "calendar-c81a8f124ba4",
       "DCE.pg2703@2026-03-27": "calendar-c81a8f124ba4",
@@ -466,6 +490,7 @@
       "DCE.pp2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.pp2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.pp2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.pp2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.rr2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.rr2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.rr2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -477,6 +502,7 @@
       "DCE.rr2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.rr2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.rr2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.rr2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.v2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.v2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.v2702F@2026-08-03": "calendar-c81a8f124ba4",
@@ -493,6 +519,7 @@
       "DCE.v2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.v2710@2026-10-22": "calendar-c81a8f124ba4",
       "DCE.v2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.v2712@2026-12-15": "calendar-c81a8f124ba4",
       "DCE.y2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.y2703@2026-03-16": "calendar-c81a8f124ba4",
       "DCE.y2705@2026-05-20": "calendar-c81a8f124ba4",
@@ -500,6 +527,7 @@
       "DCE.y2708@2026-08-17": "calendar-c81a8f124ba4",
       "DCE.y2709@2026-09-15": "calendar-c81a8f124ba4",
       "DCE.y2711@2026-11-16": "calendar-c81a8f124ba4",
+      "DCE.y2712@2026-12-15": "calendar-c81a8f124ba4",
       "GFEX.lc2701@2026-01-19": "calendar-c81a8f124ba4",
       "GFEX.lc2702@2026-02-24": "calendar-c81a8f124ba4",
       "GFEX.lc2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -511,11 +539,14 @@
       "GFEX.lc2709@2026-09-15": "calendar-c81a8f124ba4",
       "GFEX.lc2710@2026-10-22": "calendar-c81a8f124ba4",
       "GFEX.lc2711@2026-11-16": "calendar-c81a8f124ba4",
+      "GFEX.lc2712@2026-12-15": "calendar-c81a8f124ba4",
+      "GFEX.li2712@2026-12-15": "calendar-c81a8f124ba4",
       "GFEX.pd2702@2026-02-24": "calendar-c81a8f124ba4",
       "GFEX.pd2704@2026-04-16": "calendar-c81a8f124ba4",
       "GFEX.pd2706@2026-06-15": "calendar-c81a8f124ba4",
       "GFEX.pd2708@2026-08-17": "calendar-c81a8f124ba4",
       "GFEX.pd2710@2026-10-22": "calendar-c81a8f124ba4",
+      "GFEX.pd2712@2026-12-15": "calendar-c81a8f124ba4",
       "GFEX.ps2701@2026-01-19": "calendar-c81a8f124ba4",
       "GFEX.ps2702@2026-02-24": "calendar-c81a8f124ba4",
       "GFEX.ps2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -527,11 +558,13 @@
       "GFEX.ps2709@2026-09-15": "calendar-c81a8f124ba4",
       "GFEX.ps2710@2026-10-22": "calendar-c81a8f124ba4",
       "GFEX.ps2711@2026-11-16": "calendar-c81a8f124ba4",
+      "GFEX.ps2712@2026-12-15": "calendar-c81a8f124ba4",
       "GFEX.pt2702@2026-02-24": "calendar-c81a8f124ba4",
       "GFEX.pt2704@2026-04-16": "calendar-c81a8f124ba4",
       "GFEX.pt2706@2026-06-15": "calendar-c81a8f124ba4",
       "GFEX.pt2708@2026-08-17": "calendar-c81a8f124ba4",
       "GFEX.pt2710@2026-10-22": "calendar-c81a8f124ba4",
+      "GFEX.pt2712@2026-12-15": "calendar-c81a8f124ba4",
       "GFEX.si2701@2026-01-19": "calendar-c81a8f124ba4",
       "GFEX.si2702@2026-02-24": "calendar-c81a8f124ba4",
       "GFEX.si2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -542,7 +575,8 @@
       "GFEX.si2708@2026-08-17": "calendar-c81a8f124ba4",
       "GFEX.si2709@2026-09-15": "calendar-c81a8f124ba4",
       "GFEX.si2710@2026-10-22": "calendar-c81a8f124ba4",
-      "GFEX.si2711@2026-11-16": "calendar-c81a8f124ba4"
+      "GFEX.si2711@2026-11-16": "calendar-c81a8f124ba4",
+      "GFEX.si2712@2026-12-15": "calendar-c81a8f124ba4"
     },
     "assumptions": {
       "calendar-c81a8f124ba4": {
@@ -589,20 +623,22 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-15:a6",
-    "started_at": "2026-12-15T17:58:47.851528+00:00",
-    "finished_at": null,
-    "status": "running",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49609095337",
-    "run_id": "49609095337",
-    "target_through": "2026-12-15",
     "attempt_number": 6,
-    "workflow_attempt": "1",
-    "source_commit": "fdca9d3327956953a9017146f0b786261383fd8e"
+    "finished_at": "2026-12-15T18:03:18.782725+00:00",
+    "run_id": "49609095337",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49609095337",
+    "slot": "2026-12-15:a6",
+    "source_commit": "fdca9d3327956953a9017146f0b786261383fd8e",
+    "started_at": "2026-12-15T17:58:47.851528+00:00",
+    "status": "changed",
+    "target_through": "2026-12-15",
+    "workflow_attempt": "1"
   },
-  "last_success_at": "2026-12-14T10:58:14.760527+00:00",
-  "previous_release": "data-20261210T105043Z-052f604f805a",
-  "retired_releases": [],
+  "last_success_at": "2026-12-15T18:03:18.782725+00:00",
+  "previous_release": "data-20261214T105037Z-fad3de92d1ea",
+  "retired_releases": [
+    "data-20261210T105043Z-052f604f805a"
+  ],
   "schema": 2,
   "source_versions": {
     "cffex_snapshot": {
@@ -611,11 +647,11 @@
       "url": "http://www.cffex.com.cn/sj/jscs/202612/14/20261214_1.csv"
     },
     "contract_base_info": {
-      "report_date": "2026-12-14",
+      "report_date": "2026-12-15",
       "sources": [
         {
-          "sha256": "235fabd52aefe3484b13a64b7df9d06c18af94931137a191f22d743a06c3db76",
-          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261214.dat"
+          "sha256": "d492c24b1dcaed1d7c74220534fcb3a0c92d91f1351dfaf814a778bae35b124c",
+          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261215.dat"
         }
       ]
     },
@@ -694,7 +730,7 @@
       "approved_through": "2026-11-12",
       "live_check_performed": false,
       "mode": "approved_rules",
-      "rules_sha256": "96f55cd268412d9542503316ff88b782810784b7cf41b71e3ace05c74eba05c8"
+      "rules_sha256": "e38d7bd4f10ad7ad59c8e70d3f7c6d0a2dc9b548a22b7214db2d6c18ff52d374"
     }
   },
   "transport_health": {
@@ -712,17 +748,17 @@
         "host": "cffex.com.cn",
         "runner": "ubuntu-latest",
         "client": "requests",
-        "success": 9,
+        "success": 12,
         "failure": 0,
-        "duration_seconds": 4.68993
+        "duration_seconds": 6.230729
       },
       {
         "host": "czce.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 56,
+        "success": 57,
         "failure": 0,
-        "duration_seconds": 76.394931
+        "duration_seconds": 77.725851
       },
       {
         "host": "czce.com.cn",
@@ -744,9 +780,9 @@
         "host": "dce.com.cn",
         "runner": "ubuntu-latest",
         "client": "chrome",
-        "success": 6,
+        "success": 8,
         "failure": 0,
-        "duration_seconds": 50.755699
+        "duration_seconds": 70.603115
       },
       {
         "host": "gfex.com.cn",
@@ -769,8 +805,8 @@
         "runner": "macos-15-intel",
         "client": "requests",
         "success": 65,
-        "failure": 6,
-        "duration_seconds": 210.756578
+        "failure": 7,
+        "duration_seconds": 216.433443
       },
       {
         "host": "gfex.com.cn",
@@ -784,9 +820,9 @@
         "host": "gfex.com.cn",
         "runner": "ubuntu-latest",
         "client": "requests",
-        "success": 23,
+        "success": 24,
         "failure": 1,
-        "duration_seconds": 86.156346
+        "duration_seconds": 86.70231
       },
       {
         "host": "ine.cn",
@@ -800,9 +836,9 @@
         "host": "ine.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 55,
+        "success": 56,
         "failure": 0,
-        "duration_seconds": 44.73168
+        "duration_seconds": 46.035577
       },
       {
         "host": "ine.cn",
@@ -824,9 +860,9 @@
         "host": "shfe.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 105,
+        "success": 106,
         "failure": 0,
-        "duration_seconds": 74.986315
+        "duration_seconds": 76.130431
       },
       {
         "host": "shfe.com.cn",
@@ -840,9 +876,9 @@
         "host": "shfe.com.cn",
         "runner": "ubuntu-latest",
         "client": "requests",
-        "success": 11,
+        "success": 12,
         "failure": 3,
-        "duration_seconds": 34.614123
+        "duration_seconds": 35.829167
       }
     ]
   }
