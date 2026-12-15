@@ -38,7 +38,6 @@ export default {
             configured_repo: env.GITHUB_REPO || "zynthium/future-meta",
             configured_workflow: env.GITHUB_WORKFLOW || "update-fee-data.yml",
             configured_ref: env.GITHUB_REF || "main",
-            has_token: Boolean(env.GH_TOKEN),
             crons: [
               "50 10 * * MON-FRI (18:50 Asia/Shanghai)",
               "25 11 * * MON-FRI (19:25 Asia/Shanghai)",
@@ -56,42 +55,52 @@ export default {
     }
 
     if (url.pathname === "/dispatch" || url.pathname === "/trigger") {
-      if (env.DISPATCH_SECRET) {
-        const authHeader = request.headers.get("authorization");
-        const querySecret = url.searchParams.get("secret");
-        const authorized =
-          authHeader === `Bearer ${env.DISPATCH_SECRET}` ||
-          querySecret === env.DISPATCH_SECRET;
-        if (!authorized) {
-          return new Response(
-            JSON.stringify({ error: "Unauthorized" }),
-            { status: 401, headers: { "Content-Type": "application/json" } }
-          );
-        }
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method not allowed; use POST" }, 405, {
+          Allow: "POST",
+        });
       }
 
-      let inputs: Record<string, unknown> | undefined;
-      const isSmoke = url.searchParams.get("smoke") === "true";
-      if (isSmoke) {
-        inputs = { offline_smoke: true };
-      } else if (request.method === "POST") {
-        try {
-          const body = await request.json() as Record<string, unknown>;
-          if (body && typeof body.inputs === "object") {
-            inputs = body.inputs as Record<string, unknown>;
-          }
-        } catch {
-          // not json, proceed with empty inputs
-        }
+      const secret = env.DISPATCH_SECRET?.trim();
+      if (!secret) {
+        return jsonResponse(
+          { error: "Worker misconfigured: DISPATCH_SECRET is required" },
+          500
+        );
       }
 
-      const reason = url.searchParams.get("reason") || "Manual HTTP trigger";
-      const result = await dispatchWorkflow(env, { reason, inputs });
+      if (url.searchParams.has("secret")) {
+        return jsonResponse(
+          { error: "Query secret is forbidden; pass Authorization: Bearer header" },
+          400
+        );
+      }
 
-      return new Response(JSON.stringify(result, null, 2), {
-        status: result.success ? 200 : 502,
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-      });
+      const authHeader = request.headers.get("authorization");
+      const providedToken =
+        authHeader !== null && authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : null;
+      if (
+        providedToken === null ||
+        providedToken.length === 0 ||
+        !(await timingSafeEqualStrings(providedToken, secret))
+      ) {
+        return jsonResponse({ error: "Unauthorized" }, 401);
+      }
+
+      const parsed = await parseDispatchInputs(
+        request,
+        url.searchParams.get("smoke") === "true"
+      );
+      if ("error" in parsed) {
+        return jsonResponse({ error: parsed.error }, parsed.status);
+      }
+
+      const reason = (url.searchParams.get("reason") || "Manual HTTP trigger").slice(0, 120);
+      const result = await dispatchWorkflow(env, { reason, inputs: parsed.inputs });
+
+      return jsonResponse(result, result.success ? 200 : 502);
     }
 
     return new Response(JSON.stringify({ error: "Not found" }), {
@@ -100,6 +109,114 @@ export default {
     });
   },
 };
+
+const ALLOWED_HTTP_INPUTS = new Set(["offline_smoke", "health_only"]);
+const PRIVILEGED_HTTP_INPUTS = new Set(["force_retry", "republish_current"]);
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...extraHeaders,
+    },
+  });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(hashA);
+  const bytesB = new Uint8Array(hashB);
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (
+      left: ArrayBufferView | ArrayBuffer,
+      right: ArrayBufferView | ArrayBuffer
+    ) => boolean;
+  };
+  if (typeof subtle.timingSafeEqual === "function") {
+    return subtle.timingSafeEqual(bytesA, bytesB);
+  }
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+async function parseDispatchInputs(
+  request: Request,
+  isSmoke: boolean
+): Promise<{ inputs?: Record<string, unknown> } | { error: string; status: number }> {
+  const rawBody = (await request.text()).trim();
+  let body: Record<string, unknown> | undefined;
+  if (rawBody) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return { error: "Request body must be valid JSON", status: 400 };
+    }
+    if (!isPlainObject(parsed)) {
+      return { error: "Request body must be a JSON object", status: 400 };
+    }
+    body = parsed;
+  }
+
+  if (body !== undefined && body.inputs !== undefined) {
+    if (!isPlainObject(body.inputs)) {
+      return { error: "inputs must be a JSON object", status: 400 };
+    }
+    const rawInputs = body.inputs;
+    const keys = Object.keys(rawInputs);
+    if (isSmoke && keys.length > 0) {
+      return { error: "Cannot combine smoke=true with body.inputs", status: 400 };
+    }
+    for (const key of keys) {
+      if (PRIVILEGED_HTTP_INPUTS.has(key)) {
+        return {
+          error: "Privileged workflow input is not allowed via HTTP",
+          status: 403,
+        };
+      }
+      if (!ALLOWED_HTTP_INPUTS.has(key)) {
+        return { error: `Unsupported workflow input: ${key}`, status: 400 };
+      }
+      if (typeof rawInputs[key] !== "boolean") {
+        return { error: `Workflow input ${key} must be a boolean`, status: 400 };
+      }
+    }
+    if (rawInputs.offline_smoke === true && rawInputs.health_only === true) {
+      return {
+        error: "offline_smoke and health_only are mutually exclusive",
+        status: 400,
+      };
+    }
+    const validated: Record<string, boolean> = {};
+    for (const key of keys) {
+      if (rawInputs[key] === true) {
+        validated[key] = true;
+      }
+    }
+    if (isSmoke) {
+      return { inputs: { offline_smoke: true } };
+    }
+    return Object.keys(validated).length > 0 ? { inputs: validated } : {};
+  }
+
+  return isSmoke ? { inputs: { offline_smoke: true } } : {};
+}
 
 async function dispatchWorkflow(
   env: Env,

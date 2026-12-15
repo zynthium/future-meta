@@ -305,6 +305,63 @@ class RunnerUpdateTests(unittest.TestCase):
         publication.assert_called_once()
         commit.assert_not_called()
 
+    def test_prepare_and_finalize_imports_require_no_third_party_packages(self):
+        import subprocess
+
+        scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+        probe = """
+import json, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+BLOCKED = {"requests", "playwright", "curl_cffi", "pypdf"}
+
+class Blocker:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] in BLOCKED:
+            raise ImportError(f"Blocked third-party import: {fullname}")
+        return None
+
+sys.meta_path.insert(0, Blocker())
+sys.path.insert(0, sys.argv[1])
+
+import collection_transport as transport
+import data_branch as branch
+import new_product_admission as admission
+import runner_smoke as smoke
+import runner_update as ru
+import update_official as uo
+
+assert transport.preferred_runners(None) == ("ubuntu-latest", "macos-15-intel")
+assert transport.read_health(Path("/nonexistent/transport.json")) == {"version": 1, "buckets": []}
+admission.verify_publication(Path("/tmp"), {"specifications": []}, {}, "2026-11-02", lambda *a: None)
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    (work / "transport.json").write_text(json.dumps({
+        "version": 1,
+        "requests": {
+            transport.request_key("GET", smoke.FIRST): {"attempts": [{"client": "requests"}]},
+            transport.request_key("GET", smoke.RECOVERY): {
+                "attempts": [
+                    {"client": "requests", "runner": "ubuntu-latest"},
+                    {"client": "curl_cffi", "runner": "ubuntu-latest"},
+                    {"client": "chrome", "runner": "macos-15-intel"},
+                ]
+            },
+        },
+    }))
+    session = {"parent": "p", "manifest": {"m": 1}, "original_state": {"s": 1}, "backup_runner": "macos-15-intel"}
+    args = type("Args", (), {"repo": "repo", "work_dir": work})()
+    with patch.object(branch, "read", return_value=("p", {"m": 1}, {"s": 1})):
+        res = smoke.verify(args, session, {"offline_smoke": True, "files": 2})
+    assert res["ok"] is True
+
+assert callable(ru.prepare) and callable(ru.finalize) and callable(uo.update)
+"""
+        proc = subprocess.run([sys.executable, "-c", probe, str(scripts_dir)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,19 +24,21 @@ node --experimental-strip-types --test infra/cron-dispatcher/tests/*.test.mjs
 ```bash
 cd infra/cron-dispatcher
 
-# 1. 写入 GitHub Token 密钥 (具有 repo 及 workflow 权限)
+# 1. 写入 GitHub Fine-grained PAT（仅授予 zynthium/future-meta 的 Actions: Read and write，无需 Contents: write）
 echo "<YOUR_GITHUB_TOKEN>" | wrangler secret put GH_TOKEN
 
-# 2. (可选) 写入 HTTP 触发密钥
+# 2. (必需) 写入 HTTP 触发密钥（未配置时 /dispatch 与 /trigger fail-closed 返回 500）
 echo "<CUSTOM_SECRET>" | wrangler secret put DISPATCH_SECRET
 
-# 3. 部署
-wrangler deploy
+# 3. 可复现安装与部署（锁定 wrangler 4.162.0）
+pnpm install --frozen-lockfile
+pnpm exec wrangler deploy
 ```
 
-## HTTP 测试接口
+## HTTP 触发与健康接口
 
-部署完成后，支持通过 HTTP 端点进行状态检查与烟测触发：
+部署完成后，支持通过以下受控 HTTP 端点进行状态检查与有限触发（禁止 `GET`、`?secret=` 查询参数以及 `force_retry` / `republish_current` 等特权输入）：
 
-- `GET /`：查看服务运行状态与定时计划
-- `POST /dispatch?smoke=true` 或 `GET /dispatch?smoke=true`：触发一次离线烟测（合成数据，不触碰交易所）
+- `GET /` 或 `GET /status`：查看服务运行状态与定时计划（不暴露凭据状态）
+- `POST /dispatch?smoke=true`（需 `Authorization: Bearer <CUSTOM_SECRET>`）：触发一次离线烟测（合成数据，不触碰交易所）
+- `POST /dispatch` 或 `POST /trigger`（需 `Authorization: Bearer <CUSTOM_SECRET>`）：可选 JSON 请求体 `{"inputs": {"health_only": true}}` 或 `{"inputs": {"offline_smoke": true}}`（互斥，仅允许这两个布尔白名单字段）

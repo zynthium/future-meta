@@ -12,7 +12,6 @@ from new_product_rules import (NotProductDocument, compact, contract_fields,
                                contract_months, contract_publication, lifecycle_rule, official_source, parse_bundle,
                                specification_values)
 from official_documents import as_html, visible_text
-from official_access import restrict_domains
 
 ROOTS = {exchange: "https://www." + domains[0] + "/" for exchange, domains in DOMAINS.items()}
 # GFEX publishes its reviewed contract originals and working navigation on this
@@ -153,6 +152,8 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
             raise ValueError("New-product official navigation budget exhausted")
         visited.add(url)
         key = "product-document-" + hashlib.sha256(url.encode()).hexdigest()
+        from official_access import restrict_domains
+
         with restrict_domains(DOMAINS[exchange]):
             body = store.get(exchange, None, url, key=key, browser_fallback=True)
         official_source(exchange, url, body)

@@ -372,21 +372,21 @@ fn validate_delta(conn: &Connection, first: &str, through: &str) -> Result<BTree
         let mut title = String::new();
         loop {
             match reader.read_event()? {
-                Event::Start(e) if e.name().as_ref() == b"doc" => {
+                Event::Start(e) if e.name().as_ref() == "doc" => {
                     date.clear();
                     title.clear();
                 }
-                Event::Start(e) if e.name().as_ref() == b"pubdate" => {
-                    xml_text(&mut reader, b"pubdate")?
+                Event::Start(e) if e.name().as_ref() == "pubdate" => {
+                    xml_text(&mut reader, "pubdate")?
                         .trim()
                         .clone_into(&mut date);
                 }
-                Event::Start(e) if e.name().as_ref() == b"title" => {
-                    xml_text(&mut reader, b"title")?
+                Event::Start(e) if e.name().as_ref() == "title" => {
+                    xml_text(&mut reader, "title")?
                         .trim()
                         .clone_into(&mut title);
                 }
-                Event::End(e) if e.name().as_ref() == b"doc" => {
+                Event::End(e) if e.name().as_ref() == "doc" => {
                     let parsed =
                         Date::parse(&date, &format).context("invalid calendar event date")?;
                     months.insert((parsed.year(), parsed.month()));
@@ -515,13 +515,13 @@ fn validate_metadata(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn xml_text(reader: &mut quick_xml::Reader<&[u8]>, tag: &[u8]) -> Result<String> {
+fn xml_text(reader: &mut quick_xml::Reader<&[u8]>, tag: &str) -> Result<String> {
     use quick_xml::events::Event;
     let mut text = String::new();
     loop {
         match reader.read_event()? {
-            Event::Text(value) => text.push_str(&quick_xml::escape::unescape(&value.decode()?)?),
-            Event::CData(value) => text.push_str(&value.decode()?),
+            Event::Text(value) => text.push_str(&quick_xml::escape::unescape(&value)?),
+            Event::CData(value) => text.push_str(&value),
             Event::End(value) if value.name().as_ref() == tag => return Ok(text),
             Event::Eof => anyhow::bail!("unterminated calendar element"),
             _ => {}

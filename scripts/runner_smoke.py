@@ -3,12 +3,8 @@
 import json
 from unittest.mock import patch
 
-import requests
-
 import collection_transport as transport
-import collect_settle_params as collector
 import data_branch as branch
-import official_access
 
 BASE = "https://www.shfe.com.cn/__future_meta_offline_smoke__/"
 FIRST, RECOVERY = BASE + "cached.dat", BASE + "recover.dat"
@@ -16,6 +12,8 @@ BODY = b'{"offline_smoke":true,"value":7}'
 
 
 def response():
+    import requests
+
     result = requests.Response()
     result.status_code = 200
     result._content = BODY
@@ -24,6 +22,10 @@ def response():
 
 def collect(args, session):
     """The primary caches one file, then uses its two failing HTTP choices."""
+    import requests
+    import collect_settle_params as collector
+    import official_access
+
     store = collector.RawStore(args.work_dir / "collected" / "raw", None, False)
     day = session["days"][0]
 

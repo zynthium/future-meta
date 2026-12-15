@@ -442,7 +442,7 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
                     day,
                     state.version_id,
                     input_id,
-                    index + 2,
+                    i64::try_from(index + 2)?,
                     fee_doc,
                     margin_doc
                 ])?;

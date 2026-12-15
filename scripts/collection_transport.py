@@ -17,10 +17,6 @@ import tempfile
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-import requests
-
-import official_access
-
 RUNNERS = ('ubuntu-latest', 'macos-15-intel')
 CLIENTS = ('requests', 'curl_cffi', 'chrome')
 HOSTS = ('shfe.com.cn', 'ine.cn', 'dce.com.cn', 'czce.com.cn', 'gfex.com.cn', 'cffex.com.cn')
@@ -85,6 +81,8 @@ def request_key(method, url, *, data=None, json=None):
 
 
 def _host(url):
+    import official_access
+
     official_access.validate_url(url)
     hostname = urlsplit(url).hostname
     if hostname == 'shfe.cn' or hostname.endswith('.shfe.cn'):
@@ -193,6 +191,8 @@ class Context:
         self.ledger['health'] = _record_metric(self.ledger['health'], host, attempt)
 
     def reserve_dce_session(self):
+        import official_access
+
         official_access.remaining()
         sessions = self.ledger['dce_sessions']
         if len(sessions) >= 2 or (self.stage == 'primary' and any(
@@ -203,6 +203,8 @@ class Context:
 
     @contextmanager
     def attempt(self, method, url, client, *, data=None, json=None):
+        import official_access
+
         host = _host(url)
         official_access.remaining()
         key = request_key(method, url, data=data, json=json)
@@ -242,6 +244,7 @@ class Context:
             CLIENTS.index(client)))
 
     def _chrome(self, method, url, **kwargs):
+        import requests
         from collect_settle_params import fetch_chrome
         response = requests.Response()
         response.status_code = 200
@@ -255,12 +258,17 @@ class Context:
     RETRY_DELAYS = (10.0, 30.0)
 
     def _wait_between_attempts(self, attempts):
+        import official_access
+
         delay = self.RETRY_DELAYS[min(attempts - 1, len(self.RETRY_DELAYS) - 1)]
         seconds = official_access.remaining()
         if seconds is None or seconds > delay:
             time.sleep(delay)
 
     def fetch(self, method, url, body_validator=None, **kwargs):
+        import official_access
+        import requests
+
         host = _host(url)
         key = request_key(method, url, data=kwargs.get('data'), json=kwargs.get('json'))
         attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
