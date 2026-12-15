@@ -589,17 +589,16 @@
     ]
   },
   "last_attempt": {
-    "slot": "2026-12-15:a5",
-    "started_at": "2026-12-15T17:01:33.427375+00:00",
-    "finished_at": "2026-12-15T17:07:02.651985+00:00",
-    "status": "failed",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49596895660",
-    "run_id": "49596895660",
+    "slot": "2026-12-15:a6",
+    "started_at": "2026-12-15T17:58:47.851528+00:00",
+    "finished_at": null,
+    "status": "running",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/49609095337",
+    "run_id": "49609095337",
     "target_through": "2026-12-15",
-    "attempt_number": 5,
+    "attempt_number": 6,
     "workflow_attempt": "1",
-    "source_commit": "1ea0452590a9ae10f6978de73bd46c852e7a44eb",
-    "error": "RuntimeError: Official collection incomplete: TransportUnavailable: Official transport unavailable on ubuntu-latest: http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList; {\"error_type\": \"ConnectionError\", \"reason\": \"invalid_body\"}; TransportUnavailable: Official transport unavailable on macos-15-intel: http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList; {\"error_type\": \"HTTPError\", \"http_status\": 522, \"reason\": \"http\"}"
+    "source_commit": "fdca9d3327956953a9017146f0b786261383fd8e"
   },
   "last_success_at": "2026-12-14T10:58:14.760527+00:00",
   "previous_release": "data-20261210T105043Z-052f604f805a",
