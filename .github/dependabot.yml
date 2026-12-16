@@ -3,10 +3,20 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+      day: 1
+    open-pull-requests-limit: 3
+    groups:
+      actions-patch-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+      day: 1
+    open-pull-requests-limit: 3
+    groups:
+      cargo-patch-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
