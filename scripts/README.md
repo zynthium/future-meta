@@ -64,6 +64,7 @@ python3 scripts/collect_contract_specs.py   --offline   --evidence-dir data/offi
 - 规格清单可用 `delivery_month_from` / `delivery_month_to` 指定包含端点的 `YYYY-MM` 交割月份范围，独立于 `valid_from` / `valid_to` 的生效时间。日期与月份范围必须同时匹配；重叠冲突也同时检查两种范围。范围会写入来源账本。该范围用于四位 YYMM 合约；郑商所三位代码应使用 `full_symbol` 清单明确适用合约。
 - 例如大商所发〔2019〕437号的新纤维板规格仅适用 FB2001 及以后合约：新规格填写 `delivery_month_from=2020-01`；FB1912 及更早合约的旧规格填写 `delivery_month_to=2019-12` 并覆盖至其到期，不能在新规格启用日一起切换。
 - `listing_date` / `expiry_date` 只写官方明确日期。`first_observed_date` / `last_observed_date` 为参数观测范围，不能冒充挂牌或到期日期。
+- `last_delivery_date` 仅来自上期所/上期能源官方 ContractBaseInfo 的 `ENDDELIVDATE`（逐合约字段）；其他交易所日度参数不提供逐合约交割日，当前也不按规则推算，保持为空。该字段只保留在本地元数据输出中，不进入客户端 archive 或日更检查点，也不因此新增官网请求。
 - 经用户明确授权，可执行 `python3 scripts/build_lifecycles.py --assume-2027-holidays`，按用户提供的2027假期区间推算尚未公布的到期日：1月1—3日、2月4—12日、4月3—5日、5月1—5日、6月9日、9月15日、10月1—7日休市，周末不交易。该开关默认关闭，不修改已明确的官方日期；适用规则仍引用交易所原件，假期假设另记为 `calendar_assumption`。
 - 这些日期标记为 `user_assumed_holiday_calendar`，规格范围为 `assumed_lifecycle`；来源账本保留完整假设。报告中的 `assumed_expiry_symbols` 给出数量，`official_only=false` 明确表示含假设日期，不能把 `complete=true` 解释成全部日期均由交易所确认。官方日历公布后，应更新官方日历采集范围、停用该开关并重新生成，以实际官方安排替换推算结果。
 - 未知规格不默认填 `10/1`，不使用硬编码规格表补齐历史，不把当前快照无限向历史回填。

@@ -122,6 +122,14 @@ A concrete `ContractSymbol` can recur across decades (for example, `CZCE.SR801` 
 - `meta.resolve_id(contract_id)` resolves a permanent `ContractId` directly (`Option<ContractHandle>` / `ContractHandle | None`).
 - `get_on(symbol, date)` disambiguates via `resolve_on(symbol, date)`; `get_at(symbol, at)` searches `[effective_from, effective_to)` across generations without converting `Timestamp` to a calendar date.
 
+### Contract Lifecycle Metadata (`listing_date` / `expiry_date`)
+
+- Every `ContractState` and `ContractCandidate` exposes optional `listing_date` (first tradable exchange trading day / listing date) and `expiry_date` (last tradable exchange trading day; the delisting / non-tradable boundary). A contract remains active on `expiry_date` itself; archived fee/spec versions are capped at `expiry_date.next_day()` `21:00:00+08:00`.
+- The lifecycle interval is inclusive `[listing_date, expiry_date]` and drives `resolve_on` and multi-generation disambiguation. Multi-generation symbols have complete disjoint bounds (archive invariant 1), so `resolve(symbol)`'s `AmbiguousContract { candidates }` carries `ContractCandidate { contract_id, listing_date, expiry_date }` for each generation.
+- **How to read them today**: call `get_on` / `get_at` / `history` / `all_on` / `all_at` / `product_on` / `product_at` for a fee-covered date or instant and read `state.listing_date` / `state.expiry_date` (Python: `datetime.date | None`). `resolve_on(symbol, date)` selects the generation active on a date. There is no standalone metadata lookup yet: `ContractHandle` only exposes `contract_id`, `PreparedContract` omits lifecycle dates, and a pending-listing contract with no fee versions (allowed by invariant 13) has an empty `history` and returns `NoVersionAt` from `get_on`.
+- `expiry_date` may be rule-derived rather than observed per contract. Labeled calendar assumptions (for example the authorized 2027 holiday assumption) live in `update-state.json` `exceptions.assumed_expiry` and are surfaced by `CoverageReport.assumed_expiry` through `UpdateState.check`; they are not stored in the archive.
+- **Not included**: delivery dates (first/last delivery day) are neither in Wire Schema 5 nor exposed by the SDK. Locally, `collect_contract_specs.py` records `last_delivery_date` only for SHFE/INE from official ContractBaseInfo `ENDDELIVDATE`; other exchanges have no per-contract official delivery date in the daily parameters and remain empty rather than being inferred.
+
 ### Query Boundary Semantics
 
 | Method (Rust / Python) | Axis | Lower Bound |

@@ -37,6 +37,12 @@ Schema 5 的私有传输规范实现在 `crates/future-meta/src/wire.rs`（`FeeA
 12. 所有版本起始交易日不早于 `listing_date`；已知到期日 `E` 时版本必须同步在 `(E.next_day(), E 21:00:00+08:00)` 封口或提前封口（禁止开放到无穷）；
 13. 所有合约必须有规格；仅允许 `listing_date > last_fee_change_date` 的预上市待观测合约暂时没有 `fees`。
 
+### 合约生命周期字段语义
+
+- `Contract.listing_date` 是挂牌/首个可交易日；`Contract.expiry_date` 是最后可交易日（退市/不可交易边界），该日仍可交易，版本区间最晚封口到 `expiry_date.next_day()` 的 `21:00:00+08:00`。两者构成闭区间 `[listing_date, expiry_date]`，驱动不变量 1/2/12 与 `resolve_on` 选代；`None` 表示该端未限制（仅单代合约在构造时允许，生产快照两端均有值）。
+- Wire Schema 5 的 `Contract` 刻意只保留 `id`、`symbol` 与生命周期边界，不包含交割日期（首个/最后交割日），也不包含可派生的展示字段；如需加入需新的 wire schema 主版本。本地 `collect_contract_specs.py` 仅在 SHFE/INE 的官方 CBI `ENDDELIVDATE` 上保留 `last_delivery_date`，其余交易所保持为空，不按规则推算。
+- 到期日若来自规则与已授权假期假设，假设不写入 archive，而记录在 `update-state.json` 的 `exceptions.assumed_expiry`，由 `CoverageReport.assumed_expiry` 暴露。
+
 ## Schema 5 `manifest.json` 规范
 
 ```json
