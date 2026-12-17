@@ -632,7 +632,11 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                 raise requests.HTTPError(
                     f"Official Chrome HTTP {response.status}: GFEX GET response")
         else:
-            if wait_for_page(page, context) is None:
+            if force_form_fallback:
+                state = page_state(page)
+                if not page_ready(state):
+                    raise requests.ConnectionError("GFEX diagnostic page was not ready for form submission")
+            elif wait_for_page(page, context) is None:
                 raise requests.ConnectionError("GFEX browser page was not ready for form submission")
             form_started = time.monotonic()
             form_log_recorded = False
@@ -777,6 +781,17 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                         if status is not None and status >= 500:
                             raise requests.HTTPError(f"Official Chrome HTTP {status}: GFEX warm-up")
                         logger.info("GFEX browser warm-up: %s (HTTP %s)", warmup, status)
+                        state = page_state(page)
+                        if force_form_fallback and page_ready(state):
+                            warmed = True
+                            if state.get("challenge"):
+                                diagnostics["warmup"] = "challenge_page_used_for_diagnostic"
+                                logger.warning(
+                                    "GFEX read-only diagnostic: submitting from the loaded challenge document"
+                                )
+                            else:
+                                diagnostics["warmup"] = "page_ready"
+                            break
                         if wait_for_page(page, context) is not None:
                             warmed = True
                             break

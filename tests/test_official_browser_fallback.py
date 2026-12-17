@@ -716,6 +716,21 @@ class GfexBrowserSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "read-only diagnostic"):
             self.fetch(force_form_fallback=True)
 
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_diagnostic_can_submit_from_loaded_warmup_challenge_document(self):
+        self.warmup_mode = "stuck_challenge"
+        diagnostics = {}
+        with self.assertLogs("settle_collector", level="WARNING") as logs:
+            self.assertEqual(
+                self.fetch(force_form_fallback=True, diagnostics=diagnostics, timeout=2),
+                GFEX_JSON,
+            )
+        self.assertEqual(diagnostics["warmup"], "challenge_page_used_for_diagnostic")
+        self.assertEqual(diagnostics["top_level_form_status"], 200)
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(len(self.form_posts), 1)
+        self.assertIn("submitting from the loaded challenge document", "\n".join(logs.output))
+
     def test_online_diagnostic_preserves_non_200_form_status_without_checkpoint_side_effects(self):
         with patch.object(
             collector,
