@@ -1,5 +1,5 @@
 {
-  "archive_sha256": "76eaca876289266bdb1a2b042ca4f52087d1a5ab3a349788f5f9ea091113180d",
+  "archive_sha256": "97c1c53e7a61e4e2b2d2933e2b09e379d6f68751224b285d158f5f03f9a2e293",
   "checked_through": {
     "CFFEX": "2026-12-16",
     "CZCE": "2026-12-16",
@@ -8,7 +8,7 @@
     "INE": "2026-12-16",
     "SHFE": "2026-12-16"
   },
-  "current_release": "data-20261216T105035Z-76eaca876289",
+  "current_release": "data-20261217T070239Z-97c1c53e7a61",
   "exceptions": {
     "assumed_expiry": {
       "CFFEX.IC2701@2026-11-23": "calendar-c81a8f124ba4",
@@ -635,8 +635,10 @@
     "workflow_attempt": "1"
   },
   "last_success_at": "2026-12-16T10:54:28.262420+00:00",
-  "previous_release": "data-20261215T175847Z-7296c3ea16a8",
-  "retired_releases": [],
+  "previous_release": "data-20261216T105035Z-76eaca876289",
+  "retired_releases": [
+    "data-20261215T175847Z-7296c3ea16a8"
+  ],
   "schema": 2,
   "source_versions": {
     "cffex_snapshot": {
