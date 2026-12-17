@@ -283,6 +283,14 @@ fn crate_constants_and_time_primitives_match_spec() {
         (max_date.year(), max_date.month(), max_date.day()),
         (9999, 12, 31)
     );
+    // Public epoch-days bridge: Unix epoch = 0, endpoints pinned to the constants above.
+    assert_eq!(TradingDate::parse("1970-01-01").unwrap().epoch_days(), 0);
+    assert_eq!(min_date.epoch_days(), -719_162);
+    assert_eq!(max_date.epoch_days(), 2_932_896);
+    assert_eq!(
+        TradingDate::parse("2026-01-19").unwrap().epoch_days(),
+        20_472
+    );
     assert!(TradingDate::from_ymd(0, 1, 1).is_err());
     assert!(TradingDate::from_ymd(10_000, 1, 1).is_err());
     assert!(TradingDate::parse("2026-02-29").is_err());

@@ -305,8 +305,39 @@ print(report.date_status, report.assumed_expiry, report.without_observations, re
 
 ### Core Primitives & Units
 
-- **`TradingDate`**: `Copy` calendar date (`0001-01-01..=9999-12-31`, `from_ymd`, `parse`, `FromStr`, `year`, `month`, `day`, `next_day() -> Option<TradingDate>`, `prev_day() -> Option<TradingDate>`). Never derived implicitly from `Timestamp`.
+- **`TradingDate`**: `Copy` calendar date (`0001-01-01..=9999-12-31`, `from_ymd`, `parse`, `FromStr`, `year`, `month`, `day`, `epoch_days`, `next_day() -> Option<TradingDate>`, `prev_day() -> Option<TradingDate>`). Never derived implicitly from `Timestamp`.
 - **`Timestamp`**: `#[repr(transparent)]` `Copy` wrapper over signed `i64` Unix nanoseconds (`from_unix_nanos`, `from_unix_secs`, `parse`, `FromStr`, `unix_nanos`, `unix_secs`, `subsec_nanos`, `Display` in fixed `+08:00`). Rejects missing offsets or > 9 fractional digits.
+- **Interop with `chrono` / `time` / `jiff`**: `future-meta` neither depends on nor leaks those crates' types in its public API; convert at your boundary with the integer bridges below (`TradingDate::epoch_days()` is Unix epoch days with `1970-01-01 = 0`). The reverse direction goes through the components (`from_ymd`, needs `chrono::Datelike` for `NaiveDate`) or, for any library, through the ISO string both sides already speak (`TradingDate` `Display`/`FromStr`/`serde` are `YYYY-MM-DD`).
+
+  ```rust
+  use chrono::Datelike;
+  use future_meta::{TradingDate, Timestamp};
+
+  let d = TradingDate::parse("2026-01-19")?;
+
+  // TradingDate -> chrono::NaiveDate (719_163 = CE day count of 1970-01-01)
+  let nd = chrono::NaiveDate::from_num_days_from_ce_opt(d.epoch_days() + 719_163).unwrap();
+  // TradingDate -> time::Date (Julian day number)
+  let td = time::Date::from_julian_day(d.epoch_days() + 2_440_588).unwrap();
+  // TradingDate -> jiff::civil::Date (components; TradingDate ranges make the casts exact)
+  let jd = jiff::civil::Date::new(d.year() as i16, d.month() as i8, d.day() as i8).unwrap();
+
+  // chrono::NaiveDate / time::Date / jiff::civil::Date -> TradingDate
+  let _ = TradingDate::from_ymd(nd.year(), nd.month() as u8, nd.day() as u8)?;
+  let _ = TradingDate::from_ymd(td.year(), td.month() as u8, td.day())?;
+  let _ = TradingDate::from_ymd(jd.year().into(), jd.month() as u8, jd.day() as u8)?;
+
+  // Timestamp <-> common instant types via signed Unix nanoseconds (instant-preserving)
+  let ts = Timestamp::parse("2026-01-19T09:30:00.123456789+08:00")?;
+  let cdt = chrono::DateTime::from_timestamp_nanos(ts.unix_nanos()); // DateTime<Utc>
+  let odt = time::OffsetDateTime::from_unix_timestamp_nanos(ts.unix_nanos() as i128).unwrap();
+  let jt = jiff::Timestamp::from_nanosecond(ts.unix_nanos() as i128).unwrap();
+  let _ = Timestamp::from_unix_nanos(cdt.timestamp_nanos_opt().unwrap());
+  let _ = Timestamp::from_unix_nanos(i64::try_from(odt.unix_timestamp_nanos()).unwrap());
+  let _ = Timestamp::from_unix_nanos(i64::try_from(jt.as_nanosecond()).unwrap());
+  ```
+
+  Note that `Timestamp` displays in fixed `+08:00`: converting to e.g. `chrono::DateTime<Utc>` preserves the instant but changes the displayed wall clock; re-apply the `+08:00` offset in the target library if you need exchange-local time. There is no `TradingDate::weekday()`; obtain weekday/day-of-year from the converted target type (e.g. `Datelike::weekday`, `time::Date::weekday`, `jiff::civil::Date::weekday`).
 - **Concrete Symbols**: `Exchange` (`Exchange::ALL`, `AsRef<str>`), `ContractId` (`From<u32>`, `u32::from`), `ContractSymbol` (`as_str()`, `AsRef<str>`, `Borrow<str>`, `TryFrom<&str>`, `TryFrom<String>`, `is_monthly_average()`), `ProductSymbol`, `NonContractKind`. Uses canonical `EXCHANGE.local` concrete futures codes (preserving exchange casing, 3-digit CZCE months, and uppercase `F` for DCE monthly-average futures such as `DCE.l2611F`, `DCE.pp2611F`, `DCE.v2611F`); exchange option and spread symbols fail with `ParseSymbolError::NotConcreteContract` (`Option` / `Spread`).
 - **Margins**: `ContractState.buy_margin_percent` / `sell_margin_percent` are mandatory non-optional percentages in `0.0..=100.0` (e.g., `12.0` for 12%; unlike fees, margins do not have an `Unknown` sentinel and `FeeArchive::validate()` rejects missing margins). `buy_margin_ratio()` / `sell_margin_ratio()` return decimal ratios (`0.12`). `PreparedContract` stores pre-converted decimal ratios.
 - **Universe Enumeration & Snapshot-Scoped Equality**: `meta.handles()` and `meta.contracts()` enumerate all contracts in the snapshot in ascending `ContractId` order (including not-yet-listed, `NotTrading`, and expired contracts), `meta.contract(target)` reads static `ContractInfo` in O(1), and `meta.validate_handle(handle)` verifies snapshot ownership in O(1). By contrast, `all_on` / `all_at` / `product_on` / `product_at` filter out `NotTrading` and uncovered contracts, while `get_on` / `get_at` return the target contract even if `NotTrading`. Derived equality on `ContractState` and `ContractInfo` (`PartialEq` / `==`) includes `handle` (with its snapshot token); compare `contract_id`, business fields, or `PreparedContract` across snapshots.

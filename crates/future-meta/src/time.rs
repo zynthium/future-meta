@@ -57,7 +57,13 @@ impl TradingDate {
         Ok(Self(days))
     }
 
-    pub(crate) const fn epoch_days(self) -> i32 {
+    /// Unix epoch days (`1970-01-01 = 0`, `0001-01-01 = -719_162`, `9999-12-31 = 2_932_896`).
+    ///
+    /// This is the public bridge to calendar types in common time libraries
+    /// (`chrono`, `time`, `jiff`) whose epoch-day, Julian-day, or
+    /// days-from-CE constructors accept an integer day count.
+    #[must_use]
+    pub const fn epoch_days(self) -> i32 {
         self.0
     }
 
