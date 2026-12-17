@@ -13,12 +13,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use future_meta::{
-    Client as RustClient, ContractHandle as RustContractHandle, ContractState as RustContractState,
-    ContractSymbol, Cursors as RustCursors, DownloadConfig as RustDownloadConfig, Exchange, FeeLeg,
-    FeeSpec as RustFeeSpec, FutureMeta as RustFutureMeta, FutureMetaError as RustError,
-    InvalidArchiveError, NonContractKind, ParseSymbolError,
-    PreparedContract as RustPreparedContract, SCHEMA_VERSION, Timestamp, TradingDate,
-    TradingDayCursors as RustTradingDayCursors, TradingStatus,
+    Client as RustClient, ContractHandle as RustContractHandle, ContractInfo as RustContractInfo,
+    ContractState as RustContractState, ContractSymbol, Cursors as RustCursors,
+    DownloadConfig as RustDownloadConfig, Exchange, FeeLeg, FeeSpec as RustFeeSpec,
+    FutureMeta as RustFutureMeta, FutureMetaError as RustError, InvalidArchiveError,
+    NonContractKind, ParseSymbolError, PreparedContract as RustPreparedContract, SCHEMA_VERSION,
+    Timestamp, TradingDate, TradingDayCursors as RustTradingDayCursors, TradingStatus,
 };
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -855,6 +855,64 @@ impl PreparedContract {
     }
 }
 
+/// Static contract identity and lifecycle metadata.
+#[pyclass(frozen, module = "future_meta", eq, hash, from_py_object)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ContractInfo {
+    inner: RustContractInfo,
+}
+#[pymethods]
+impl ContractInfo {
+    #[getter]
+    pub fn contract_id(&self) -> u32 {
+        self.inner.contract_id.get()
+    }
+    #[getter]
+    pub fn handle(&self) -> ContractHandle {
+        ContractHandle {
+            inner: self.inner.handle,
+        }
+    }
+    #[getter]
+    pub fn exchange(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(exchange_to_py(py, py_types(py)?, self.inner.exchange()))
+    }
+    #[getter]
+    pub fn product(&self) -> String {
+        self.inner.product().to_string()
+    }
+    #[getter]
+    pub fn symbol(&self) -> &str {
+        self.inner.symbol.as_str()
+    }
+    #[getter]
+    pub fn is_monthly_average(&self) -> bool {
+        self.inner.is_monthly_average()
+    }
+    #[getter]
+    pub fn listing_date(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let types = py_types(py)?;
+        self.inner
+            .listing_date
+            .map(|v| trading_date_to_py(py, types, v))
+            .transpose()
+    }
+    #[getter]
+    pub fn expiry_date(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let types = py_types(py)?;
+        self.inner
+            .expiry_date
+            .map(|v| trading_date_to_py(py, types, v))
+            .transpose()
+    }
+    pub fn is_active_on(&self, py: Python<'_>, date: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.inner.is_active_on(day(py, date)?))
+    }
+    fn __repr__(&self) -> String {
+        format!("ContractInfo({:?})", self.inner)
+    }
+}
+
 /// Owned flat contract state.
 #[pyclass(frozen, module = "future_meta", eq, from_py_object)]
 #[derive(Clone, PartialEq, Debug)]
@@ -1423,6 +1481,22 @@ impl FutureMeta {
             .map(|inner| ContractHandle { inner })
             .collect()
     }
+    pub fn contract(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<ContractInfo> {
+        let result = match extract_target_arg(target)? {
+            TargetArg::Handle(h) => self.inner.contract(h),
+            TargetArg::Symbol(v) => self.inner.contract(v),
+        };
+        result
+            .map(|inner| ContractInfo { inner })
+            .map_err(|e| to_py_err(py, e))
+    }
+    pub fn contracts(&self) -> Vec<ContractInfo> {
+        self.inner
+            .contracts()
+            .into_iter()
+            .map(|inner| ContractInfo { inner })
+            .collect()
+    }
     pub fn validate_handle(&self, py: Python<'_>, handle: ContractHandle) -> PyResult<()> {
         self.inner
             .validate_handle(handle.inner)
@@ -1838,6 +1912,7 @@ fn native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validate_archive_file, m)?)?;
     m.add_class::<FeeSpec>()?;
     m.add_class::<ContractHandle>()?;
+    m.add_class::<ContractInfo>()?;
     m.add_class::<ContractState>()?;
     m.add_class::<PreparedContract>()?;
     m.add_class::<Cursors>()?;

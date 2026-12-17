@@ -129,6 +129,63 @@ impl private::ProductSealed for ProductSymbol {
 }
 impl ProductTarget for ProductSymbol {}
 
+/// Static contract identity and lifecycle metadata independent of any fee or specification version.
+///
+/// Derived `PartialEq`, `Eq`, and `Hash` include `handle` (which carries a snapshot-scoped token),
+/// so metadata from two different snapshots compares unequal even for the same contract;
+/// compare `contract_id` or business fields across snapshots.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContractInfo {
+    /// Permanent unique contract identity.
+    pub contract_id: ContractId,
+    /// Snapshot-scoped handle bound to this contract identity.
+    pub handle: ContractHandle,
+    /// Canonical `EXCHANGE.local` concrete futures symbol.
+    pub symbol: ContractSymbol,
+    /// First tradable exchange trading date when known.
+    pub listing_date: Option<TradingDate>,
+    /// Last tradable exchange trading date when known.
+    pub expiry_date: Option<TradingDate>,
+}
+
+impl ContractInfo {
+    /// Owning exchange.
+    #[must_use]
+    pub fn exchange(&self) -> Exchange {
+        self.symbol.exchange()
+    }
+
+    /// Product shared by ordinary and monthly-average contracts.
+    #[must_use]
+    pub fn product(&self) -> ProductSymbol {
+        self.symbol.product()
+    }
+
+    /// Whether this symbol is a DCE monthly-average (`F`) futures contract.
+    #[must_use]
+    pub fn is_monthly_average(&self) -> bool {
+        self.symbol.is_monthly_average()
+    }
+
+    /// Boundary-only lifecycle check: `None` leaves that end unbounded and only excludes dates
+    /// outside known `[listing_date, expiry_date]` bounds.
+    #[must_use]
+    pub fn is_active_on(&self, date: TradingDate) -> bool {
+        self.listing_date.is_none_or(|l| date >= l) && self.expiry_date.is_none_or(|e| date <= e)
+    }
+}
+
+fn contract_info(handle: ContractHandle, contract: &Contract) -> ContractInfo {
+    ContractInfo {
+        contract_id: contract.id,
+        handle,
+        symbol: contract.symbol.clone(),
+        listing_date: contract.listing_date,
+        expiry_date: contract.expiry_date,
+    }
+}
+
 /// Owned contract state at a joint fee and specification interval.
 ///
 /// Derived `PartialEq` includes `handle` (which carries a snapshot-scoped token),
@@ -877,18 +934,63 @@ impl FutureMeta {
         }
     }
 
-    /// Retrieve contract metadata for a handle issued by this snapshot.
+    /// Retrieve internal contract record for a handle or unique symbol.
     ///
     /// # Errors
     ///
     /// Returns [`FutureMetaError::InvalidHandle`] if `handle` does not belong to this snapshot.
-    fn contract(&self, target: impl ContractTarget) -> Result<&Contract, FutureMetaError> {
+    fn contract_record(&self, target: impl ContractTarget) -> Result<&Contract, FutureMetaError> {
         let handle = match target.handle() {
             Some(handle) => handle,
             None => self.resolve(target.symbol())?,
         };
         self.validate_handle(handle)?;
         Ok(&self.storage.archive.contracts[handle.index])
+    }
+
+    /// Query static contract identity and lifecycle metadata without requiring a fee-covered date.
+    ///
+    /// Works for active, pending-listing (no fee versions yet), `NotTrading`, and expired contracts.
+    /// For a multi-generation symbol string, returns [`FutureMetaError::AmbiguousContract`]; pass a
+    /// [`ContractHandle`] resolved via [`Self::resolve_on`] or [`Self::resolve_id`] to select a
+    /// generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FutureMetaError::InvalidHandle`], [`FutureMetaError::ParseSymbol`],
+    /// [`FutureMetaError::UnknownContract`], or [`FutureMetaError::AmbiguousContract`].
+    pub fn contract(&self, target: impl ContractTarget) -> Result<ContractInfo, FutureMetaError> {
+        let handle = match target.handle() {
+            Some(handle) => {
+                self.validate_handle(handle)?;
+                handle
+            }
+            None => self.resolve(target.symbol())?,
+        };
+        Ok(contract_info(
+            handle,
+            &self.storage.archive.contracts[handle.index],
+        ))
+    }
+
+    /// Return static metadata for all contracts in this snapshot in ascending [`ContractId`] order,
+    /// including contracts that are not yet listed, suspended, or expired on any given date.
+    #[must_use]
+    pub fn contracts(&self) -> Vec<ContractInfo> {
+        self.storage
+            .archive
+            .contracts
+            .iter()
+            .enumerate()
+            .map(|(index, c)| {
+                let handle = ContractHandle {
+                    token: self.token,
+                    index,
+                    contract_id: c.id,
+                };
+                contract_info(handle, c)
+            })
+            .collect()
     }
 
     /// Earliest fee trading date retained in the archive.
@@ -931,7 +1033,7 @@ impl FutureMeta {
             Some(handle) => handle,
             None => self.resolve_on(target.symbol(), date)?,
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         self.check_date_lower_bound(date)?;
         let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
         find_on(&self.storage.fee_keys[start..end], date)
@@ -958,7 +1060,7 @@ impl FutureMeta {
         let Some(handle) = target.handle() else {
             return self.fee_at_symbol(target.symbol(), at);
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         self.check_instant_lower_bound(at)?;
         let (start, end) = self.storage.fee_ranges_by_contract[handle.index];
         find_at(&self.storage.fee_keys[start..end], at)
@@ -1035,7 +1137,7 @@ impl FutureMeta {
                 at,
             );
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         self.check_instant_lower_bound(at)?;
         let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
         find_at(&self.storage.spec_keys[start..end], at)
@@ -1063,7 +1165,7 @@ impl FutureMeta {
             Some(handle) => handle,
             None => self.resolve_on(target.symbol(), date)?,
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         self.check_date_lower_bound(date)?;
         let (start, end) = self.storage.spec_ranges_by_contract[handle.index];
         find_on(&self.storage.spec_keys[start..end], date)
@@ -1154,7 +1256,7 @@ impl FutureMeta {
             Some(handle) => handle,
             None => self.resolve_on(target.symbol(), date)?,
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         self.check_date_lower_bound(date)?;
         Ok(contract_state(
             handle,
@@ -1179,7 +1281,7 @@ impl FutureMeta {
             let fee = self.fee_at_symbol(target.symbol(), at)?;
             self.handle_for_id(fee.contract_id)
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         self.check_instant_lower_bound(at)?;
         Ok(contract_state(
             handle,
@@ -1214,7 +1316,7 @@ impl FutureMeta {
             Some(h) => h,
             None => self.resolve(target.symbol())?,
         };
-        let contract = self.contract(handle)?;
+        let contract = self.contract_record(handle)?;
         let fees = self.fee_history(handle)?;
         let specs = self.spec_history(handle)?;
         let (mut f, mut s) = (0, 0);
@@ -1349,10 +1451,10 @@ impl FutureMeta {
         date: TradingDate,
     ) -> Result<&Contract, FutureMetaError> {
         if let Some(h) = target.handle() {
-            return self.contract(h);
+            return self.contract_record(h);
         }
         match self.storage.handles_by_symbol.get(target.symbol()) {
-            Some(SymbolHandles::Single(h)) => self.contract(*h),
+            Some(SymbolHandles::Single(h)) => self.contract_record(*h),
             Some(SymbolHandles::Multi(list)) => list
                 .iter()
                 .find(|h| self.storage.archive.contracts[h.index].is_active_on(date))

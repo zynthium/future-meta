@@ -1,8 +1,9 @@
 use future_meta::authoring::{Contract, ContractFee, ContractSpec};
 
 use future_meta::{
-    ContractId, ContractSymbol, FeeArchive, FeeLeg, FeeSpec, FutureMeta, FutureMetaError,
-    PreparedContract, ProductSymbol, TemporalQuery, Timestamp, TradingDate, TradingStatus,
+    ContractId, ContractInfo, ContractSymbol, FeeArchive, FeeLeg, FeeSpec, FutureMeta,
+    FutureMetaError, PreparedContract, ProductSymbol, TemporalQuery, Timestamp, TradingDate,
+    TradingStatus,
 };
 
 fn td(s: &str) -> TradingDate {
@@ -823,4 +824,136 @@ fn checkpoint_parsing_coverage_and_invalid_formats() {
             "{pointer}"
         );
     }
+}
+
+#[test]
+fn contract_metadata_lookup_and_lifecycle() {
+    use future_meta::prelude::ContractInfo as PreludeContractInfo;
+
+    let bytes = rich_archive().encode().unwrap();
+    let meta = FutureMeta::from_encoded_bytes(&bytes).unwrap();
+
+    // Unique symbol lookup via &str, &String, &ContractSymbol, ContractHandle, &ContractHandle.
+    let cu_handle = meta.resolve("SHFE.cu2701").unwrap();
+    let cu_handle_ref = &cu_handle;
+    let cu_info: PreludeContractInfo = meta.contract("SHFE.cu2701").unwrap();
+    let cu_string = String::from("SHFE.cu2701");
+    let cu_sym = csym("SHFE.cu2701");
+    assert_eq!(cu_info, meta.contract(&cu_string).unwrap());
+    assert_eq!(cu_info, meta.contract(&cu_sym).unwrap());
+    assert_eq!(cu_info, meta.contract(cu_handle).unwrap());
+    assert_eq!(cu_info, meta.contract(cu_handle_ref).unwrap());
+    assert_eq!(cu_info.contract_id, ContractId::new(50));
+    assert_eq!(cu_info.handle, cu_handle);
+    assert_eq!(cu_info.symbol, cu_sym);
+    assert_eq!(cu_info.exchange(), future_meta::Exchange::SHFE);
+    assert_eq!(cu_info.product(), psym("SHFE.cu"));
+    assert!(!cu_info.is_monthly_average());
+    assert_eq!(cu_info.listing_date, Some(td("2026-01-16")));
+    assert_eq!(cu_info.expiry_date, None);
+    assert!(!cu_info.is_active_on(td("2026-01-15")));
+    assert!(cu_info.is_active_on(td("2026-01-16")));
+    assert!(cu_info.is_active_on(td("2099-12-31")));
+
+    // DCE monthly-average F contract metadata.
+    let f_info = meta.contract("DCE.l2602F").unwrap();
+    assert_eq!(f_info.contract_id, ContractId::new(30));
+    assert_eq!(f_info.exchange(), future_meta::Exchange::DCE);
+    assert_eq!(f_info.product(), psym("DCE.l"));
+    assert!(f_info.is_monthly_average());
+    assert_eq!(f_info.listing_date, Some(td("2025-10-29")));
+    assert_eq!(f_info.expiry_date, Some(td("2026-02-13")));
+    assert!(!f_info.is_active_on(td("2025-10-28")));
+    assert!(f_info.is_active_on(td("2025-10-29")));
+    assert!(f_info.is_active_on(td("2026-02-13")));
+    assert!(!f_info.is_active_on(td("2026-02-14")));
+
+    // Pending-listing contract (empty fee history, unreachable via get_on/history/all_on).
+    let pending_handle = meta.resolve_id(ContractId::new(20)).unwrap();
+    assert_eq!(meta.history(pending_handle).unwrap().len(), 0);
+    assert!(matches!(
+        meta.get_on(pending_handle, td("2027-01-18")),
+        Err(FutureMetaError::NoVersionAt { .. })
+    ));
+    let pending_info = meta.contract(pending_handle).unwrap();
+    assert_eq!(pending_info.contract_id, ContractId::new(20));
+    assert_eq!(pending_info.handle, pending_handle);
+    assert_eq!(pending_info.symbol, csym("CZCE.SR801"));
+    assert_eq!(pending_info.exchange(), future_meta::Exchange::CZCE);
+    assert_eq!(pending_info.product(), psym("CZCE.SR"));
+    assert!(!pending_info.is_monthly_average());
+    assert_eq!(pending_info.listing_date, Some(td("2027-01-18")));
+    assert_eq!(pending_info.expiry_date, Some(td("2028-01-17")));
+    assert!(!pending_info.is_active_on(td("2027-01-17")));
+    assert!(pending_info.is_active_on(td("2027-01-18")));
+    assert!(pending_info.is_active_on(td("2028-01-17")));
+    assert!(!pending_info.is_active_on(td("2028-01-18")));
+}
+
+#[test]
+fn contracts_universe_disambiguation_and_errors() {
+    use std::collections::HashSet;
+
+    let bytes = rich_archive().encode().unwrap();
+    let meta = FutureMeta::from_encoded_bytes(&bytes).unwrap();
+    let other_meta = FutureMeta::from_encoded_bytes(&bytes).unwrap();
+    let cu_handle = meta.resolve("SHFE.cu2701").unwrap();
+    let cu_info = meta.contract(cu_handle).unwrap();
+
+    // Multi-generation symbol string returns AmbiguousContract; resolved handle disambiguates.
+    match meta.contract("CZCE.SR801") {
+        Err(FutureMetaError::AmbiguousContract { symbol, candidates }) => {
+            assert_eq!(symbol, csym("CZCE.SR801"));
+            assert_eq!(candidates.len(), 2);
+            assert_eq!(candidates[0].contract_id, ContractId::new(10));
+            assert_eq!(candidates[1].contract_id, ContractId::new(20));
+        }
+        other => panic!("expected AmbiguousContract, got {other:?}"),
+    }
+    let gen1_handle = meta.resolve_on("CZCE.SR801", td("2018-01-02")).unwrap();
+    let gen1_info = meta.contract(gen1_handle).unwrap();
+    assert_eq!(gen1_info.contract_id, ContractId::new(10));
+    assert_eq!(gen1_info.listing_date, Some(td("2017-01-17")));
+    assert_eq!(gen1_info.expiry_date, Some(td("2018-01-15")));
+
+    // Error cases: ParseSymbol, UnknownContract, InvalidHandle.
+    assert_eq!(
+        meta.contract("SHFE.au2004C308").unwrap_err().code(),
+        future_meta::ErrorCode::ParseSymbol
+    );
+    assert_eq!(
+        meta.contract("SHFE.cu2999").unwrap_err().code(),
+        future_meta::ErrorCode::UnknownContract
+    );
+    assert_eq!(
+        other_meta.contract(cu_handle).unwrap_err().code(),
+        future_meta::ErrorCode::InvalidHandle
+    );
+
+    // contracts() enumerates the full universe in ascending ContractId order matching handles().
+    let all_infos: Vec<ContractInfo> = meta.contracts();
+    let all_handles = meta.handles();
+    assert_eq!(all_infos.len(), all_handles.len());
+    assert_eq!(all_infos.len(), meta.diagnostics().contract_count);
+    for (info, handle) in all_infos.iter().zip(&all_handles) {
+        assert_eq!(info.handle, *handle);
+        assert_eq!(info.contract_id, handle.contract_id());
+        assert_eq!(*info, meta.contract(*handle).unwrap());
+    }
+    assert!(
+        all_infos
+            .iter()
+            .any(|c| c.contract_id == ContractId::new(20))
+    );
+
+    // Same-snapshot hashing and cross-snapshot inequality (handle carries snapshot token).
+    let mut set = HashSet::new();
+    assert!(set.insert(cu_info.clone()));
+    assert!(!set.insert(meta.contract(cu_handle).unwrap()));
+    let other_cu_info = other_meta.contract("SHFE.cu2701").unwrap();
+    assert_eq!(cu_info.contract_id, other_cu_info.contract_id);
+    assert_eq!(cu_info.symbol, other_cu_info.symbol);
+    assert_eq!(cu_info.listing_date, other_cu_info.listing_date);
+    assert_eq!(cu_info.expiry_date, other_cu_info.expiry_date);
+    assert_ne!(cu_info, other_cu_info);
 }

@@ -251,6 +251,7 @@ __version__ = _native.__version__
 SCHEMA_VERSION = _native.SCHEMA_VERSION
 FeeSpec = _native.FeeSpec
 ContractHandle = _native.ContractHandle
+ContractInfo = _native.ContractInfo
 ContractState = _native.ContractState
 PreparedContract = _native.PreparedContract
 Cursors = _native.Cursors
@@ -266,4 +267,4 @@ product_symbol = _native.product_symbol
 
 from . import ops
 
-__all__ = ['SCHEMA_VERSION', 'Exchange', 'TradingStatus', 'FeeKind', 'FeeLeg', 'ErrorCode', 'FutureMetaError', 'FeeSpec', 'ContractHandle', 'ContractState', 'PreparedContract', 'Cursors', 'TradingDayCursors', 'UnmappedSlot', 'RebindOutcome', 'FutureMeta', 'DownloadConfig', 'Client', 'load', 'parse_contract_symbol', 'product_symbol']
+__all__ = ['SCHEMA_VERSION', 'Exchange', 'TradingStatus', 'FeeKind', 'FeeLeg', 'ErrorCode', 'FutureMetaError', 'FeeSpec', 'ContractHandle', 'ContractInfo', 'ContractState', 'PreparedContract', 'Cursors', 'TradingDayCursors', 'UnmappedSlot', 'RebindOutcome', 'FutureMeta', 'DownloadConfig', 'Client', 'load', 'parse_contract_symbol', 'product_symbol']

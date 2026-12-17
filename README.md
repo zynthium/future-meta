@@ -241,7 +241,8 @@ print(report.date_status, report.assumed_expiry, report.is_fully_verified)
 | `get_on` / `get_at` | L1 | 单合约按交易日或精确时刻查询扁平 `ContractState`（内置算费/算保证金方法） |
 | `all_on` / `all_at` / `product_on` / `product_at` | L1 | 全市场或按品种截面查询（Python 合并为 `all_on(date, product=None)` / `all_at(at, product=None)`） |
 | `history(target)` | L1 | 返回单合约按费率与规格联合切分点展开的全部 `ContractState` 历史切片 |
-| `resolve` / `resolve_on` / `resolve_id` / `handles` | L1 | 解析具体合约或枚举全库句柄；同名多代时 `resolve` 返回带 `candidates` 的 `AmbiguousContract` |
+| `contract(target)` / `contracts()` | L1 | O(1) 读取单合约或枚举全库静态身份与生命周期元数据 `ContractInfo`（含预上市、停牌与已到期合约） |
+| `resolve` / `resolve_on` / `resolve_id` / `handles` | L1 | 解析具体合约或枚举全库句柄；同名多代时 `resolve` / `contract` 返回带 `candidates` 的 `AmbiguousContract` |
 | `cursors` / `trading_day_cursors` | L2 | 构建支持 `Option<ContractHandle>` 槽位的 `Cursors` / `TradingDayCursors` |
 | `Cursors::get_or_peek` / `rebind_to` | L2 | 乱序单次回溯查询；快照热切换后保留全部槽位下标的原子迁移 |
 | `Client::refresh_snapshot` / `remap_handles` | L2 | 长驻服务条件刷新与等长句柄重映射 |

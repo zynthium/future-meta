@@ -46,6 +46,11 @@
 //! ```
 //!
 //! ```compile_fail
+//! use future_meta::{ContractInfo, FutureMeta};
+//! fn copy_info(info: ContractInfo) -> ContractInfo { ContractInfo { ..info } }
+//! ```
+//!
+//! ```compile_fail
 //! use future_meta::Contract;
 //! ```
 //!
@@ -75,8 +80,8 @@ pub use crate::error::{
 };
 pub use crate::model::{FeeArchive, FeeLeg, FeeSpec, TradingStatus};
 pub use crate::query::{
-    ContractHandle, ContractState, ContractTarget, Cursors, FutureMeta, PreparedContract,
-    ProductTarget, RebindOutcome, TradingDayCursors, UnmappedSlot,
+    ContractHandle, ContractInfo, ContractState, ContractTarget, Cursors, FutureMeta,
+    PreparedContract, ProductTarget, RebindOutcome, TradingDayCursors, UnmappedSlot,
 };
 pub use crate::symbol::{ContractId, ContractSymbol, Exchange, NonContractKind, ProductSymbol};
 pub use crate::time::{Timestamp, TradingDate};
@@ -92,8 +97,9 @@ pub mod prelude {
     #[cfg(feature = "download")]
     pub use crate::download::{Client, DownloadConfig, load, load_default};
     pub use crate::{
-        ContractHandle, ContractId, ContractState, ContractSymbol, ErrorCode, Exchange, FeeLeg,
-        FeeSpec, FutureMeta, FutureMetaError, ProductSymbol, Timestamp, TradingDate, TradingStatus,
+        ContractHandle, ContractId, ContractInfo, ContractState, ContractSymbol, ErrorCode,
+        Exchange, FeeLeg, FeeSpec, FutureMeta, FutureMetaError, ProductSymbol, Timestamp,
+        TradingDate, TradingStatus,
     };
 }
 

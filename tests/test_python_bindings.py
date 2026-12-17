@@ -127,11 +127,11 @@ class PythonBindingsTests(unittest.TestCase):
         return json.dumps(data).encode()
 
     def test_exports_stubs_and_enums(self):
-        expected = "SCHEMA_VERSION Exchange TradingStatus FeeKind FeeLeg ErrorCode FutureMetaError FeeSpec ContractHandle ContractState PreparedContract Cursors TradingDayCursors UnmappedSlot RebindOutcome FutureMeta DownloadConfig Client load parse_contract_symbol product_symbol".split()
+        expected = "SCHEMA_VERSION Exchange TradingStatus FeeKind FeeLeg ErrorCode FutureMetaError FeeSpec ContractHandle ContractInfo ContractState PreparedContract Cursors TradingDayCursors UnmappedSlot RebindOutcome FutureMeta DownloadConfig Client load parse_contract_symbol product_symbol".split()
         self.assertEqual(future_meta.__all__, expected)
         for name in "Contract ContractFee ContractSpec PreparedFee FeeCursors UpdateState SnapshotDiagnostics ArchiveSummary ContractCandidate CoverageReport".split():
             self.assertFalse(hasattr(future_meta, name), name)
-        for name in "contract contracts fee_on fee_at spec_on spec_at fee_history spec_history fees_on handles_on prepare_fees prepare_fees_partial".split():
+        for name in "fee_on fee_at spec_on spec_at fee_history spec_history fees_on handles_on prepare_fees prepare_fees_partial".split():
             self.assertFalse(hasattr(future_meta.FutureMeta, name), name)
         self.assertEqual(len(future_meta.ErrorCode), 23)
         import re
@@ -149,7 +149,7 @@ class PythonBindingsTests(unittest.TestCase):
                     native = getattr(module, node.name)
                     with self.assertRaises(TypeError):
                         type("Sub", (native,), {})
-                    expected_day = {"FutureMeta": {"resolve_on", "get_on", "all_on", "trading_day_cursors"}, "TradingDayCursors": {"advance_to", "advance_and_get", "advance_and_get_all"}, "UpdateState": {"is_date_covered", "check"}}.get(node.name,set())
+                    expected_day = {"ContractInfo": {"is_active_on"}, "FutureMeta": {"resolve_on", "get_on", "all_on", "trading_day_cursors"}, "TradingDayCursors": {"advance_to", "advance_and_get", "advance_and_get_all"}, "UpdateState": {"is_date_covered", "check"}}.get(node.name,set())
                     for name in expected_day:
                         declarations=[m for m in node.body if isinstance(m,ast.FunctionDef) and m.name==name]
                         self.assertEqual(len(declarations),2)
@@ -209,6 +209,77 @@ class PythonBindingsTests(unittest.TestCase):
         self.error("BEFORE_HISTORY",lambda:self.meta2.all_on("2010-01-01"))
         self.error("BEFORE_HISTORY",lambda:self.meta2.all_at("2010-01-01T00:00:00+08:00"))
         self.assertEqual(self.meta2.get_at(h,"2026-12-10T13:00:00Z").lot_size,10)
+
+    def test_contract_metadata_and_universe(self):
+        h = self.meta.resolve("SHFE.cu2701")
+        info = self.meta.contract("SHFE.cu2701")
+        self.assertIsInstance(info, future_meta.ContractInfo)
+        self.assertEqual(info, self.meta.contract(h))
+        self.assertEqual(hash(info), hash(self.meta.contract(h)))
+        self.assertIn("ContractInfo", repr(info))
+        self.assertEqual(info.contract_id, h.contract_id)
+        self.assertEqual(info.handle, h)
+        self.assertIs(info.exchange, future_meta.Exchange.SHFE)
+        self.assertEqual(info.product, "SHFE.cu")
+        self.assertEqual(info.symbol, "SHFE.cu2701")
+        self.assertFalse(info.is_monthly_average)
+        self.assertEqual(info.listing_date, dt.date(2026, 1, 16))
+        self.assertIsNone(info.expiry_date)
+        self.assertFalse(info.is_active_on("2026-01-15"))
+        self.assertTrue(info.is_active_on(dt.date(2026, 1, 16)))
+        self.assertTrue(info.is_active_on("2099-12-31"))
+
+        # DCE monthly-average F contract
+        f_info = self.meta.contract("DCE.l2611F")
+        self.assertIs(f_info.exchange, future_meta.Exchange.DCE)
+        self.assertEqual(f_info.product, "DCE.l")
+        self.assertTrue(f_info.is_monthly_average)
+        self.assertIsNotNone(f_info.listing_date)
+        self.assertIsNotNone(f_info.expiry_date)
+        self.assertTrue(f_info.is_active_on(f_info.listing_date))
+        self.assertTrue(f_info.is_active_on(f_info.expiry_date))
+        self.assertFalse(f_info.is_active_on(f_info.listing_date - dt.timedelta(days=1)))
+        self.assertFalse(f_info.is_active_on(f_info.expiry_date + dt.timedelta(days=1)))
+
+        # Pending-listing contract (empty fee history) is still inspectable via contract() and contracts()
+        pending = self.meta.resolve_id(20)
+        self.assertIsNotNone(pending)
+        self.assertEqual(self.meta.history(pending), [])
+        pending_info = self.meta.contract(pending)
+        self.assertEqual(pending_info.contract_id, 20)
+        self.assertEqual(pending_info.handle, pending)
+        self.assertEqual(pending_info.symbol, "CZCE.SR801")
+        self.assertIs(pending_info.exchange, future_meta.Exchange.CZCE)
+        self.assertEqual(pending_info.product, "CZCE.SR")
+        self.assertFalse(pending_info.is_monthly_average)
+        self.assertIsNotNone(pending_info.listing_date)
+        self.assertIsNotNone(pending_info.expiry_date)
+        self.assertTrue(pending_info.is_active_on(pending_info.listing_date))
+        self.assertFalse(pending_info.is_active_on(pending_info.listing_date - dt.timedelta(days=1)))
+
+        # Multi-generation symbol string raises AMBIGUOUS_CONTRACT; handle disambiguates
+        err = self.error("AMBIGUOUS_CONTRACT", lambda: self.meta.contract("CZCE.SR801"))
+        self.assertEqual(len(err.candidates or ()), 2)
+        gen1 = self.meta.resolve_on("CZCE.SR801", "2018-01-02")
+        self.assertEqual(self.meta.contract(gen1).symbol, "CZCE.SR801")
+        self.assertNotEqual(self.meta.contract(gen1).contract_id, pending_info.contract_id)
+
+        # Error paths and cross-snapshot inequality
+        self.error("PARSE_SYMBOL", lambda: self.meta.contract("SHFE.au2004C308"))
+        self.error("UNKNOWN_CONTRACT", lambda: self.meta.contract("SHFE.cu2999"))
+        self.error("INVALID_HANDLE", lambda: self.meta2.contract(h))
+        self.error("INVALID_TRADING_DATE", lambda: info.is_active_on("2026-02-30"))
+        with self.assertRaises(TypeError):
+            info.is_active_on(dt.datetime(2026, 12, 10, tzinfo=TZ8))
+        self.assertNotEqual(info, self.meta2.contract("SHFE.cu2701"))
+
+        # Universe enumeration matches handles() 1:1 in ascending contract_id order
+        all_infos = self.meta.contracts()
+        all_handles = self.meta.handles()
+        self.assertEqual(len(all_infos), len(all_handles))
+        self.assertEqual([c.handle for c in all_infos], all_handles)
+        self.assertEqual([c.contract_id for c in all_infos], sorted(c.contract_id for c in all_infos))
+        self.assertIn(pending_info, all_infos)
 
     def test_errors_and_symbols(self):
         err=self.error("AMBIGUOUS_CONTRACT",lambda:self.meta.resolve("CZCE.SR801"))

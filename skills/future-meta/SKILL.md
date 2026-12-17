@@ -14,6 +14,7 @@ description: 当用户询问或实现中国期货手续费、保证金与合约�
 | 一次性加载并查单合约全量状态与算费 | L1 | `load_default()` + `get_on(sym, day)` + `state.open_amount(...)` | `load()` + `get_on(sym, day)` + `state.open_amount(...)` |
 | 按精确时刻查单合约全量状态 | L1 | `get_at(target, at)` | `meta.get_at(target, aware_dt_or_rfc3339_or_nanos)` |
 | 全市场或按品种截面查询 | L1 | `all_on(day)` / `all_at(at)` / `product_on(prod, day)` / `product_at(prod, at)` | `all_on(day, product=None)` / `all_at(at, product=None)` |
+| 查单合约或全库静态身份与生命周期（`listing_date` / `expiry_date`） | L1 | `contract(target)` / `contracts()` 返回 `ContractInfo`（含预上市无费率合约） | `meta.contract(target)` / `meta.contracts()` |
 | 查单合约历史参数调整时间线 | L1 | `history(target)` | `meta.history(target)` |
 | 同名跨年代合约消歧（如 `CZCE.SR801`） | L1 | `resolve_on(symbol, date)` / `get_on` / `get_at`（`resolve` 返回带 `candidates` 的 `AmbiguousContract`） | 同左 |
 | 高频 tick / 跨日热路径 | L2 | `meta.cursors` / `trading_day_cursors` + `PreparedContract` | `meta.cursors` / `trading_day_cursors` + `advance_and_get_all`（返回 `tuple`） |
@@ -137,7 +138,7 @@ for unix_nanos, slot, price, lots in ticks:
 
 ## 字段语义、边界与 `ops::UpdateState`
 
-- **保证金与手续费**：`buy_margin_percent` / `sell_margin_percent` 为必填非可选百分点（`12.0` = 12%，不适用 `Unknown` 哨兵），`buy_margin_ratio` / `sell_margin_ratio`（Rust 为方法、Python 为属性）为小数比例（`0.12`；注意作者层 `ContractFee::buy_margin_ratio()` 返回 `Option<f64>`，勿混用）；`open_fee` / `close_yesterday_fee` / `close_today_fee` 为规范化 `FeeSpec`，`intraday_open_fee` 为 `Option<FeeSpec>`（仅 DCE/GFEX 独立公布，SHFE/INE/CZCE/CFFEX 为 `None`；`effective_intraday_open_amount` 未公布时回落 `open_amount`）；`FeeSpec::Zero` 对任意有限输入返回精确 `+0.0`。全集枚举可用 `meta.handles()`（含未上市/停牌合约）。
+- **保证金与手续费**：`buy_margin_percent` / `sell_margin_percent` 为必填非可选百分点（`12.0` = 12%，不适用 `Unknown` 哨兵），`buy_margin_ratio` / `sell_margin_ratio`（Rust 为方法、Python 为属性）为小数比例（`0.12`；注意作者层 `ContractFee::buy_margin_ratio()` 返回 `Option<f64>`，勿混用）；`open_fee` / `close_yesterday_fee` / `close_today_fee` 为规范化 `FeeSpec`，`intraday_open_fee` 为 `Option<FeeSpec>`（仅 DCE/GFEX 独立公布，SHFE/INE/CZCE/CFFEX 为 `None`；`effective_intraday_open_amount` 未公布时回落 `open_amount`）；`FeeSpec::Zero` 对任意有限输入返回精确 `+0.0`。全集枚举可用 `meta.handles()` 或 `meta.contracts()`（含预上市/停牌/已到期合约），单合约 O(1) 生命周期元数据可用 `meta.contract(target)` 返回 `ContractInfo`。
 - **估算与清结算边界**：`*_amount` 为 IEEE 754 `f64` 估算算术，不含交易所/期货公司分位舍入；盘后对账请读取 `ContractState` 原始字段并用定点小数库计算。
 - **交易状态**：当前六所日度结算参数表不提供统一停牌列，官方日更归档中 `trading_status` 默认为 `TradingStatus::Unknown`，不能当作开市判断。
 - **时间与夜盘集合竞价**：相邻工作日（含周五→周一）于 `T 21:00:00+08:00` 切换，跨工作日休市于 `D 00:00:00+08:00` 切换，到期日 `E` 在 `E 21:00:00+08:00` / `E.next_day()` 封口。夜盘集合竞价 `20:55–20:59` 需按归属交易日计费请用 `trading_day_cursors` 或 `get_on` / `all_on`。
