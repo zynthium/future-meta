@@ -129,6 +129,7 @@ USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36
 # origin). Warm up and submit over the working HTTP origin first, keeping
 # HTTPS only as a fallback until GFEX fixes its TLS deployment.
 GFEX_WARMUP_URLS = ("http://www.gfex.com.cn/", "https://www.gfex.com.cn/")
+GFEX_REFERER_URL = "http://www.gfex.com.cn/gfex/rjycs/ywcs.shtml"
 GFEX_CHALLENGE_MARKERS = ("TEOJsChallengeSdk", "solveChallenge", "EO-Bot-Js-Token")
 
 
@@ -396,16 +397,16 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
     browser and keeps its cookies. The data request itself goes through the
     browser context's Playwright request client, which shares those cookies but
     does not trigger the challenge that a top-level document navigation does.
-    If the WAF still answers with a challenge or HTML, the target is submitted
-    once as a top-level form, and the same form is replayed once after the
-    token; that handshake is one logical attempt. A 5xx response from the
-    request context (such as 522/524/566) is reported as an HTTP transport
-    failure immediately rather than spending the form fallback on the same
-    unreachable origin. The target data API remains HTTP because GFEX's HTTPS
-    endpoint is currently broken; see ``GFEX_WARMUP_URLS``.
+    If the request context returns a challenge, HTML, or 5xx, the target is
+    also tried as a top-level form in the same logical attempt. A challenge
+    form is replayed once after its token. Request-path diagnostics contain
+    only status, timing, response type, server and EdgeOne log UUID; bodies
+    and cookies are never logged. The target data API remains HTTP because
+    GFEX's HTTPS endpoint is currently broken; see ``GFEX_WARMUP_URLS``.
     """
     from official_access import AccessWindowClosed, remaining, validate_url
     from playwright.sync_api import Error as BrowserError, sync_playwright
+    import json as jsonlib
 
     validate_url(url)
     if not _is_gfex_url(url):
@@ -423,6 +424,19 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
     parsed = urllib.parse.urlsplit(url)
     target_origin = f"{parsed.scheme}://{parsed.netloc}/"
     form_status = None
+
+    def log_response_path(path, started, status, response_headers, content_type=None):
+        headers_lower = {str(key).lower(): str(value) for key, value in response_headers.items()}
+        logger.info("GFEX response path: %s", jsonlib.dumps({
+            "path": path,
+            "method": method,
+            "url_path": parsed.path,
+            "status": status,
+            "duration_seconds": round(time.monotonic() - started, 3),
+            "content_type": (content_type or headers_lower.get("content-type", ""))[:100],
+            "server": headers_lower.get("server", "")[:100],
+            "eo_log_uuid": headers_lower.get("eo-log-uuid", "")[:100],
+        }, sort_keys=True, ensure_ascii=False))
 
     def budget():
         seconds = remaining()
@@ -502,38 +516,43 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                            if key.lower() not in ("accept-encoding", "content-type", "content-length")}
         request_headers.setdefault("User-Agent", USER_AGENT)
         request_headers.setdefault("Accept", "application/json, text/javascript, */*; q=0.01")
+        request_headers.setdefault("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        request_headers.setdefault("Origin", target_origin.rstrip("/"))
         request_headers.setdefault("X-Requested-With", "XMLHttpRequest")
-        request_headers.setdefault("Referer", target_origin)
+        request_headers.setdefault("Referer", GFEX_REFERER_URL)
         options = dict(headers=request_headers, timeout=budget(),
                        max_redirects=0, fail_on_status_code=False)
+        started = time.monotonic()
         try:
             response = (context.request.post(url, form=data or {}, **options)
                         if method == "POST" else context.request.get(url, **options))
         except Exception as error:
-            logger.warning("GFEX request context failed: %s", error)
+            logger.warning("GFEX request context failed: %s", type(error).__name__)
+            log_response_path("request_context", started, None, {})
             return None
         try:
+            response_headers = response.headers
+            log_response_path("request_context", started, response.status, response_headers)
             if response.status >= 500:
-                raise requests.HTTPError(
-                    f"Official Chrome HTTP {response.status}: GFEX request context"
-                )
+                logger.warning("GFEX request context returned HTTP %s; trying top-level form", response.status)
+                return None
             if response.status != 200:
                 logger.info("GFEX request context HTTP %s", response.status)
                 return None
             try:
                 body = response.body()
             except Exception as error:
-                logger.warning("GFEX request context body failed: %s", error)
+                logger.warning("GFEX request context body failed: %s", type(error).__name__)
                 return None
+            if not body.lstrip().startswith((b"{", b"[")):
+                logger.info("GFEX request context returned non-JSON content; trying top-level form")
+                return None
+            return body
         finally:
             try:
                 response.dispose()
             except Exception:
                 pass
-        if not body.lstrip().startswith((b"{", b"[")):
-            logger.info("GFEX request context returned a non-JSON body")
-            return None
-        return body
 
     def navigate(page, target):
         # A challenge page may still be auto-reloading when the session returns
@@ -584,12 +603,29 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                     return state
                 raise requests.ConnectionError(
                     f"GFEX browser GET navigation failed: {error}") from error
+            if response is not None:
+                log_response_path("top_level_document", time.monotonic(), response.status, response.headers)
             if response is not None and response.status != 200:
                 raise requests.HTTPError(
                     f"Official Chrome HTTP {response.status}: GFEX GET response")
         else:
             if wait_for_page(page, context) is None:
                 raise requests.ConnectionError("GFEX browser page was not ready for form submission")
+            form_started = time.monotonic()
+            form_log_recorded = False
+
+            def record_form_response(response):
+                nonlocal form_status, form_log_recorded
+                try:
+                    if response.request.method == method and response.url == url:
+                        form_status = response.status
+                        log_response_path("top_level_form", form_started, response.status, response.headers,
+                                          response.header_value("content-type") or "")
+                        form_log_recorded = True
+                except Exception:
+                    pass
+
+            page.on("response", record_form_response)
             try:
                 with page.expect_navigation(wait_until="domcontentloaded", timeout=budget()) as navigation:
                     try:
@@ -600,6 +636,10 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                 navigation_response = navigation.value
                 if navigation_response is not None:
                     form_status = navigation_response.status
+                    if not form_log_recorded:
+                        log_response_path("top_level_form", form_started, navigation_response.status,
+                                          navigation_response.headers,
+                                          navigation_response.header_value("content-type") or "")
             except BrowserError as error:
                 logger.warning("GFEX browser POST navigation error: %s", error)
                 if form_status is not None and form_status != 200:
@@ -610,6 +650,11 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                     return state
                 raise requests.ConnectionError(
                     f"GFEX browser POST navigation failed: {error}") from error
+            finally:
+                try:
+                    page.remove_listener("response", record_form_response)
+                except Exception:
+                    pass
             if form_status is not None and form_status != 200:
                 raise requests.HTTPError(
                     f"Official Chrome HTTP {form_status}: GFEX form response")
@@ -773,6 +818,14 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                 browser.close()
     except AccessWindowClosed:
         raise
+    except requests.HTTPError as error:
+        status = getattr(getattr(error, "response", None), "status", None)
+        match = re.search(r"Official Chrome HTTP (\d{3})\b", str(error))
+        if status is None and match:
+            status = int(match.group(1))
+        raise requests.HTTPError(
+            f"Official Chrome HTTP {status}: GFEX top-level response"
+        ) from error
     except BrowserError as error:
         remaining()
         if _browser_transport_error(error):

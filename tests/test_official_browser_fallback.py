@@ -527,6 +527,7 @@ class GfexBrowserSessionTests(unittest.TestCase):
 
     def setUp(self):
         self.context_posts = []
+        self.context_headers = []
         self.form_posts = []
         self.gets = []
         self.challenges = 1
@@ -535,8 +536,8 @@ class GfexBrowserSessionTests(unittest.TestCase):
         self.form_mode = "json"
         self.warmup_mode = "plain"
         self.warmup_gets = 0
-        context_posts, form_posts, gets, state = (
-            self.context_posts, self.form_posts, self.gets, self)
+        context_posts, context_headers, form_posts, gets, state = (
+            self.context_posts, self.context_headers, self.form_posts, self.gets, self)
 
         class Fixture(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -545,6 +546,7 @@ class GfexBrowserSessionTests(unittest.TestCase):
             def send_body(self, status, content_type, body):
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
+                self.send_header("EO-LOG-UUID", "fixture-eo-id")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -573,6 +575,7 @@ class GfexBrowserSessionTests(unittest.TestCase):
                 cookie = self.headers.get("Cookie") or ""
                 if self.headers.get("X-Requested-With") == "XMLHttpRequest":
                     context_posts.append((self.path, payload, cookie))
+                    context_headers.append({key.lower(): value for key, value in self.headers.items()})
                     if state.context_mode == "json":
                         self.send_body(200, "application/json", GFEX_JSON)
                     elif state.context_mode == "challenge":
@@ -661,18 +664,28 @@ class GfexBrowserSessionTests(unittest.TestCase):
             ("http://www.gfex.com.cn/", "https://www.gfex.com.cn/"),
         )
 
-    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
-    def test_request_context_522_fails_as_http_without_spending_the_form_fallback(self):
-        self.context_mode = "522"
-        with self.assertRaises(requests.HTTPError) as error:
-            self.fetch()
-        self.assertRegex(str(error.exception), r"^Official Chrome HTTP 522:")
-        self.assertEqual(len(self.context_posts), 1)
-        self.assertEqual(self.form_posts, [])
+    def test_gfex_request_profile_uses_the_public_business_page_context(self):
         self.assertEqual(
-            transport.failure_details(error.exception),
-            {"error_type": "HTTPError", "http_status": 522, "reason": "http"},
+            collector.GFEX_REFERER_URL,
+            "http://www.gfex.com.cn/gfex/rjycs/ywcs.shtml",
         )
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_request_context_522_falls_back_to_form_and_logs_bounded_path_facts(self):
+        self.context_mode = "522"
+        with self.assertLogs("settle_collector", level="INFO") as logs:
+            self.assertEqual(self.fetch(), GFEX_JSON)
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(len(self.form_posts), 2)
+        request_headers = self.context_headers[0]
+        self.assertEqual(request_headers["origin"], self.origin)
+        self.assertEqual(request_headers["referer"], collector.GFEX_REFERER_URL)
+        self.assertEqual(request_headers["accept-language"], "zh-CN,zh;q=0.9,en;q=0.8")
+        self.assertIn('"path": "request_context"', "\n".join(logs.output))
+        self.assertIn('"status": 522', "\n".join(logs.output))
+        self.assertIn('"path": "top_level_form"', "\n".join(logs.output))
+        self.assertNotIn("origin down", "\n".join(logs.output))
 
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_form_522_is_reported_as_http_without_replaying_the_form(self):
@@ -687,6 +700,18 @@ class GfexBrowserSessionTests(unittest.TestCase):
             transport.failure_details(error.exception),
             {"error_type": "HTTPError", "http_status": 522, "reason": "http"},
         )
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_form_response_diagnostics_include_edgeone_uuid_without_body(self):
+        self.context_mode = "html"
+        with self.assertLogs("settle_collector", level="INFO") as logs:
+            self.assertEqual(self.fetch(), GFEX_JSON)
+        combined = "\n".join(logs.output)
+        self.assertIn('"path": "request_context"', combined)
+        self.assertIn('"path": "top_level_form"', combined)
+        self.assertIn('"eo_log_uuid": "fixture-eo-id"', combined)
+        self.assertNotIn("fixture-token", combined)
+        self.assertNotIn(GFEX_JSON.decode(), combined)
 
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_request_context_returns_json_without_navigating_the_target(self):
