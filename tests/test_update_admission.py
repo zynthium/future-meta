@@ -116,7 +116,7 @@ class AdmissionTests(unittest.TestCase):
             "target_through": "2026-11-03",
             "attempt_number": 1,
             "started_at": "2026-11-03T18:50:00+08:00",
-            "finished_at": "2026-11-03T18:52:00+08:00",
+            "finished_at": "2026-11-03T18:57:27+08:00",
             "status": "failed",
         }
         retried = admission.assess("repo", at("2026-11-03T19:25"))

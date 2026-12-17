@@ -5,12 +5,16 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import time
 from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 
+import requests
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import collect_settle_params as collector
+import collection_transport as transport
 import official_access as access
 
 URL = "https://www.shfe.com.cn/data/busiparamdata/future/Settlement20261103.dat"
@@ -508,6 +512,13 @@ CHALLENGE_HTML = b"""<!doctype html><html><body><script>
 document.cookie = "EO-Bot-Js-Token=fixture-token; path=/";
 setTimeout(function () { location.href = "/api"; }, 50);
 </script>challenge</body></html>"""
+WARMUP_STUCK_CHALLENGE_HTML = b"""<!doctype html><html><body><script>
+document.cookie = "EO-Bot-Js-Token=fixture-token; path=/";
+</script>challenge</body></html>"""
+WARMUP_RELOAD_CHALLENGE_HTML = b"""<!doctype html><html><body><script>
+document.cookie = "EO-Bot-Js-Token=fixture-token; path=/";
+setTimeout(function () { location.href = "/ready"; }, 300);
+</script>challenge</body></html>"""
 GFEX_JSON = b'{"code":"0","msg":"fixture","data":[{"contractId":"li2712"}]}'
 
 
@@ -521,6 +532,9 @@ class GfexBrowserSessionTests(unittest.TestCase):
         self.challenges = 1
         self.always_challenge = False
         self.context_mode = "html"
+        self.form_mode = "json"
+        self.warmup_mode = "plain"
+        self.warmup_gets = 0
         context_posts, form_posts, gets, state = (
             self.context_posts, self.form_posts, self.gets, self)
 
@@ -538,7 +552,18 @@ class GfexBrowserSessionTests(unittest.TestCase):
             def do_GET(self):
                 gets.append(self.path)
                 if self.path == "/":
-                    self.send_body(200, "text/html", b"<!doctype html><title>gfex</title>")
+                    if state.warmup_mode == "stuck_challenge":
+                        self.send_body(200, "text/html", WARMUP_STUCK_CHALLENGE_HTML)
+                    elif state.warmup_mode == "reloading_challenge":
+                        state.warmup_gets += 1
+                        if state.warmup_gets == 1:
+                            self.send_body(200, "text/html", WARMUP_RELOAD_CHALLENGE_HTML)
+                        else:
+                            self.send_body(200, "text/html", b"<!doctype html><title>gfex</title>")
+                    else:
+                        self.send_body(200, "text/html", b"<!doctype html><title>gfex</title>")
+                elif self.path == "/ready":
+                    self.send_body(200, "text/html", b"<!doctype html><title>gfex ready</title>")
                 else:
                     # A challenge auto-reload of the API is not a data response.
                     self.send_body(404, "text/html", b"not found")
@@ -552,10 +577,15 @@ class GfexBrowserSessionTests(unittest.TestCase):
                         self.send_body(200, "application/json", GFEX_JSON)
                     elif state.context_mode == "challenge":
                         self.send_body(200, "text/html", CHALLENGE_HTML)
+                    elif state.context_mode == "522":
+                        self.send_body(522, "text/html", b"origin down")
                     else:
                         self.send_body(200, "text/html", b"<html><body>maintenance</body></html>")
                     return
                 form_posts.append((self.path, payload, cookie))
+                if state.form_mode == "522":
+                    self.send_body(522, "text/html", b"origin down")
+                    return
                 challenged = ("EO-Bot-Js-Token=fixture-token" not in cookie
                               and len(form_posts) <= state.challenges)
                 if state.always_challenge or challenged:
@@ -578,13 +608,85 @@ class GfexBrowserSessionTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def fetch(self, warmups=None):
+    def fetch(self, warmups=None, timeout=15):
         with patch.object(collector, "GFEX_WARMUP_URLS", warmups or (self.origin + "/",)):
             return collector.fetch_gfex_chrome(
                 self.origin + "/api",
                 method="POST",
+                timeout=timeout,
                 data={"trade_date": "20261215", "variety": ""},
             )
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_form_submission_survives_body_disappearing_after_readiness(self):
+        from playwright.sync_api import Page
+
+        evaluate = Page.evaluate
+        removed = []
+
+        def without_body(page, expression, arg=None):
+            if expression.startswith("(args) =>"):
+                evaluate(page, "() => document.body.remove()")
+                removed.append(True)
+            return evaluate(page, expression, arg)
+
+        with patch.object(Page, "evaluate", without_body):
+            self.assertEqual(self.fetch(), GFEX_JSON)
+        self.assertTrue(removed)
+        self.assertEqual(len(self.form_posts), 2)
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_form_evaluate_error_cancels_navigation_wait_immediately(self):
+        from playwright.sync_api import Error, Page
+
+        evaluate = Page.evaluate
+        failed_at = []
+
+        def fail_submission(page, expression, arg=None):
+            if expression.startswith("(args) =>"):
+                failed_at.append(time.monotonic())
+                raise Error("fixture document disappeared")
+            return evaluate(page, expression, arg)
+
+        with patch.object(Page, "evaluate", fail_submission):
+            with self.assertRaisesRegex(requests.ConnectionError, "form submission failed"):
+                self.fetch(timeout=5)
+        self.assertEqual(len(failed_at), 1)
+        self.assertLess(time.monotonic() - failed_at[0], 2)
+        self.assertEqual(self.form_posts, [])
+
+    def test_default_warmup_prefers_http_and_keeps_https_as_fallback(self):
+        self.assertEqual(
+            collector.GFEX_WARMUP_URLS,
+            ("http://www.gfex.com.cn/", "https://www.gfex.com.cn/"),
+        )
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_request_context_522_fails_as_http_without_spending_the_form_fallback(self):
+        self.context_mode = "522"
+        with self.assertRaises(requests.HTTPError) as error:
+            self.fetch()
+        self.assertRegex(str(error.exception), r"^Official Chrome HTTP 522:")
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(self.form_posts, [])
+        self.assertEqual(
+            transport.failure_details(error.exception),
+            {"error_type": "HTTPError", "http_status": 522, "reason": "http"},
+        )
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_form_522_is_reported_as_http_without_replaying_the_form(self):
+        self.context_mode = "html"
+        self.form_mode = "522"
+        with self.assertRaises(requests.HTTPError) as error:
+            self.fetch()
+        self.assertRegex(str(error.exception), r"^Official Chrome HTTP 522:")
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(len(self.form_posts), 1)
+        self.assertEqual(
+            transport.failure_details(error.exception),
+            {"error_type": "HTTPError", "http_status": 522, "reason": "http"},
+        )
 
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_request_context_returns_json_without_navigating_the_target(self):
@@ -624,6 +726,23 @@ class GfexBrowserSessionTests(unittest.TestCase):
         self.assertEqual(self.fetch(warmups), GFEX_JSON)
         self.assertEqual(len(self.form_posts), 2)
         self.assertIn("EO-Bot-Js-Token=fixture-token", self.form_posts[1][2])
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_challenge_warmup_must_finish_reloading_before_it_counts_as_ready(self):
+        self.warmup_mode = "reloading_challenge"
+        self.context_mode = "json"
+        self.assertEqual(self.fetch(), GFEX_JSON)
+        self.assertIn("/ready", self.gets)
+        self.assertEqual(len(self.context_posts), 1)
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_challenge_warmup_that_never_leaves_the_challenge_is_rejected(self):
+        self.warmup_mode = "stuck_challenge"
+        self.context_mode = "json"
+        with self.assertRaisesRegex(requests.ConnectionError, "warm-up failed"):
+            self.fetch(timeout=1)
+        self.assertEqual(self.context_posts, [])
+        self.assertEqual(self.form_posts, [])
 
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_non_json_non_challenge_response_is_not_a_success(self):

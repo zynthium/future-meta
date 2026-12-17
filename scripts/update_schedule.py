@@ -60,11 +60,13 @@ def _attempt_target(attempt):
 
 
 def _attempt_anchor(attempt):
-    raw = (
-        attempt.get('finished_at') or attempt.get('started_at')
-        if attempt.get('status') == 'failed'
-        else attempt.get('started_at')
-    )
+    if attempt.get('status') == 'failed':
+        # Cooldown is measured between attempt starts so a slow ~7 minute run
+        # does not push the next scheduled retry past its fixed slot. Legacy
+        # failed attempts without started_at still fall back to finished_at.
+        raw = attempt.get('started_at') or attempt.get('finished_at')
+    else:
+        raw = attempt.get('started_at')
     if not isinstance(raw, str) or not raw:
         return None
     parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))

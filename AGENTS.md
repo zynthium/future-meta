@@ -72,13 +72,13 @@
 - 五层防重与限流护栏：
   1. 轻量 `admission` 先纯离线计算 `target_through` 并读取 GitHub `update-state.json`；若 `checked_through >= target_through`，直接返回 `already_checked`（零官网请求、零 CI 检查、不装 Chrome/Rust），即使传 `force_retry=true` 也跳过；
   2. 工作流级全局串行锁（`cancel-in-progress: false`）；
-  3. 同一未完成目标发生 `failed` 或异常残留 `running` 后强制进入 30 分钟冷却期（`cooldown_active`），且同一目标自动重试上限为 3 次（`retry_budget_exhausted`，更换到下一交易日目标时自动重置计数）；仅手工排障可显式传入 `force_retry=true` 绕过冷却与次数上限；
+  3. 同一未完成目标发生 `failed` 或异常残留 `running` 后强制进入 30 分钟冷却期（从 `started_at` 起算，旧失败记录缺失时回退 `finished_at`；`cooldown_active`），且同一目标自动重试上限为 3 次（`retry_budget_exhausted`，更换到下一交易日目标时自动重置计数）；仅手工排障可显式传入 `force_retry=true` 绕过冷却与次数上限；
   4. 仍须校验匹配当前执行代码的完整 `verified_ci`，且更新结束后由 `verify` job 二次核验六所均已达到 `target_through`；`health_only` 按交易日 `20:10`（含节前最后交易日）判断漏更；
   5. 单轮设置 `now + 30 分钟` 硬截止（`FUTURE_META_ACCESS_DEADLINE`），每次 HTTP 重定向和浏览器网络请求均复核剩余预算。
 - 生产以一次 workflow 为一轮：主 runner 从 `requests`、`curl_cffi` 中按 `(host, runner, client)` 有界先验健康评分择优尝试，并跳过在同主机上连续零成功（`success == 0` 且 `failure >= 4`）的非首位客户端以留出交接预算；失败后在另一 GitHub 托管 runner 上从 `requests`、`curl_cffi`、`chrome` 中按同一健康评分接续剩余尝试（按当前 runner 去重）；同一方法、URL、表单/JSON 日期跨 runner 共最多三次。未访问文件在备用机仍共用三次预算，不重新计数。默认 Ubuntu 主、`macos-15-intel` 备，积累足够实际成功率/耗时后择优，不额外请求官网探测；不能指定或保证更换公网 IP。本地历史 CLI 保留原有重试行为。
 - 本轮已成功原件及发出前持久化的请求账本通过临时 handoff 接续，绑定 run ID、run attempt、源码/规则 SHA、业务基线及截止时间，禁止跨轮复用（继续校验 `deadline <= started_at + 31m` 与 `days[-1] <= target_through`）。临时 artifact 结束即删，硬中断最多留一天；不写入 `data` 分支、Release 或后续 bootstrap。长期仅保留有界 `transport_health` 汇总。
 - 生产 Chrome 回退默认仅在本地履行的同源空白文档执行受限 fetch（`referrerPolicy: 'no-referrer'`，不发送空白占位路径 `Referer`），禁用 Service Worker；只允许一次目标 GET/POST，阻止跳转、favicon 和其他源站资源。源站响应只读字节，不作为页面执行，可处理 CSV 下载附件。本地历史 CLI 的静态导航路径仍禁用 JavaScript。大商所交互页面正常加载所需资源。
-- GFEX 的 EdgeOne WAF 会对部分数据中心客户端返回 200 HTML JavaScript challenge，普通受限 fetch 无法执行。GFEX 的 Chrome 客户端改用真实页面会话：先 HTTPS 首页（失败回退 HTTP）完成 challenge 并取得 `EO-Bot-*` token；数据请求优先由共享该浏览器 cookie 的 Playwright 请求上下文提交，若仍返回 challenge/HTML/非 200，再以顶层表单提交目标，命中 challenge 时等待 token、回到官方页面并只重放一次同一方法、URL 与表单。challenge 握手和这次重放属于同一逻辑尝试，不增加跨 runner 三次预算。浏览器只允许 GFEX 官方域名与 `captcha.eo.gtimg.com` challenge SDK，其余第三方分析资源全部中止；API 响应不作为页面执行。GFEX 数据 API 的 HTTPS 目前返回 522，故数据请求使用 HTTP，待官方修复后可移除该例外。其他交易所仍走空白文档受限 fetch。
+- GFEX 的 EdgeOne WAF 会对部分数据中心客户端返回 200 HTML JavaScript challenge，普通受限 fetch 无法执行。GFEX 的 Chrome 客户端改用真实页面会话：先 HTTP 首页（失败回退 HTTPS）完成 challenge 并取得 `EO-Bot-*` token；数据请求优先由共享该浏览器 cookie 的 Playwright 请求上下文提交，若返回 5xx 则立即按原 HTTP 状态失败；其他 challenge/HTML/非 200 响应再以顶层表单提交目标，命中 challenge 时等待 token、回到官方页面并只重放一次同一方法、URL 与表单。challenge 握手和这次重放属于同一逻辑尝试，不增加跨 runner 三次预算。浏览器只允许 GFEX 官方域名与 `captcha.eo.gtimg.com` challenge SDK，其余第三方分析资源全部中止；API 响应不作为页面执行。GFEX 数据 API 的 HTTPS 目前返回 522，故数据请求使用 HTTP，待官方修复后可移除该例外。其他交易所仍走空白文档受限 fetch。
 - 大商所主 runner 最多初始化一次，备用接续剩余会话，全轮最多两个会话；导航单阶段上限 30 秒并受剩余 `FUTURE_META_ACCESS_DEADLINE` 约束。初始化成功后复用会话，API 网络/HTTP 失败可在备用机接续未完成日期；反爬正文、日期或字段校验错误硬失败，不重采成功日期。
 - 实际采集包含多份官方文件和浏览器资源，不能把一轮更新说成一个 HTTP 请求。
 - 日更不检查全量规则文档/规格目录；未知品种按需官方接入复用同一每轮截止、RawStore 和跨 runner 预算，后续轮次复用小规则；非首批新合约须有明确官方上市日期，不以首次观测日推算。中金所日度参数目录及基准快照校验仍必需。独立手动规则审阅同样校验批准日历覆盖与单轮 30 分钟截止控制。

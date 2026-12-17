@@ -116,6 +116,26 @@ class OfficialScheduleTests(unittest.TestCase):
             with self.subTest(at=at):
                 self.assertEqual(schedule.collection_target(datetime.fromisoformat(at)), target)
 
+    def test_failed_cooldown_uses_start_time_with_exact_boundary(self):
+        state = {'last_attempt': {
+            'status': 'failed', 'target_through': '2026-12-17',
+            'attempt_number': 1,
+            'started_at': '2026-12-17T18:50:33+08:00',
+            'finished_at': '2026-12-17T18:57:27+08:00',
+        }}
+        for at, allowed in (
+            ('19:20:32', False), ('19:20:33', True), ('19:25:34', True),
+        ):
+            with self.subTest(at=at):
+                result = schedule.evaluate_attempt_guard(
+                    state, '2026-12-17',
+                    datetime.fromisoformat(f'2026-12-17T{at}+08:00'))
+                self.assertEqual(result['allowed'], allowed)
+                if allowed:
+                    self.assertEqual(result['attempt_number'], 2)
+                else:
+                    self.assertEqual(result['cooldown_remaining_seconds'], 1)
+
     def test_attempt_guard_enforces_cooldown_budget_rollover_and_force_retry(self):
         now = datetime.fromisoformat('2026-11-03T19:20:00+08:00')
         self.assertEqual(

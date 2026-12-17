@@ -48,7 +48,7 @@ Settlement 与 CBI 共用 `fetch_with_browser_fallback`：先最多两次 HTTP�
 
 大商所浏览器只对初始化传输/导航失败做一次会话重建，先关闭失败浏览器再等待和重试。导航阶段最多 30 秒，并受剩余窗口约束；成功后复用会话。API、日期和内容校验失败直接停止，不重新请求已完成日期或重跑六所批次。
 
-GFEX 的 Chrome 客户端使用真实页面会话：首页优先 HTTPS、失败回退 HTTP，执行 EdgeOne JavaScript challenge 并取得 `EO-Bot-*` token；数据请求优先由共享浏览器 cookie 的 Playwright 请求上下文提交，若仍返回 challenge/HTML/非 200，再以顶层表单提交目标，命中 challenge 时等待 token 后只重放一次同一方法、URL 与表单。仅允许 GFEX 官方域名和 `captcha.eo.gtimg.com` challenge SDK，第三方分析资源中止；API 响应只读字节，不执行。GFEX 数据 API 的 HTTPS 当前返回 522，因此数据请求走 HTTP。该握手与重放属于同一逻辑尝试，仍受跨 runner 三次预算和 `FUTURE_META_ACCESS_DEADLINE` 约束。
+GFEX 的 Chrome 客户端使用真实页面会话：首页优先 HTTP、失败回退 HTTPS，执行 EdgeOne JavaScript challenge 并取得 `EO-Bot-*` token；数据请求优先由共享浏览器 cookie 的 Playwright 请求上下文提交，若返回 5xx 则立即按原 HTTP 状态失败；其他 challenge/HTML/非 200 响应再以顶层表单提交目标，命中 challenge 时等待 token 后只重放一次同一方法、URL 与表单。仅允许 GFEX 官方域名和 `captcha.eo.gtimg.com` challenge SDK，第三方分析资源中止；API 响应只读字节，不执行。GFEX 数据 API 的 HTTPS 当前返回 522，因此数据请求走 HTTP。该握手与重放属于同一逻辑尝试，仍受跨 runner 三次预算和 `FUTURE_META_ACCESS_DEADLINE` 约束。
 - **CZCE**：旧表没有收取方式列时按官方旧表的绝对额语义解析；新表按“绝对值/比例值”识别，未知类型失败。
 - **CFFEX**：按完整快照进行 forward-fill，不将无变更日期判为缺日。快照必须包含目标区间起点所需的最近一次基准；不能用区间内首次快照向过去回填。
 
@@ -106,7 +106,7 @@ xvfb-run -a python3 scripts/update_official.py \
   --repo zynthium/future-meta --work-dir /tmp/official-daily
 ```
 
-该命令会真实写数据分支和发布数据，必须已有更新/发布授权；工作目录必须不存在。普通运行按北京时间 `18:30` 切日线执行有界补采准入（`18:30` 前目标截断到前一个已完成交易日，`18:30` 起推进到当日若为交易日），先校验离线日历覆盖；`checked_through` 已追平目标时以 `already_checked` 零官网请求短路。同一未完成目标失败后进入冷却并受自动重试上限约束，仅供排障针对冷却拦截的 `--force-retry` 参数可绕过冷却与自动重试上限（不绕过已追平短路）。是否开始采集不设固定窄时段门禁。Linux 需要 `requests`、Playwright Chrome 和 `xvfb-run`。
+该命令会真实写数据分支和发布数据，必须已有更新/发布授权；工作目录必须不存在。普通运行按北京时间 `18:30` 切日线执行有界补采准入（`18:30` 前目标截断到前一个已完成交易日，`18:30` 起推进到当日若为交易日），先校验离线日历覆盖；`checked_through` 已追平目标时以 `already_checked` 零官网请求短路。同一未完成目标失败后进入从 `started_at` 起算的 30 分钟冷却（旧失败记录缺失时回退 `finished_at`）并受自动重试上限约束，仅供排障针对冷却拦截的 `--force-retry` 参数可绕过冷却与自动重试上限（不绕过已追平短路）。是否开始采集不设固定窄时段门禁。Linux 需要 `requests`、Playwright Chrome 和 `xvfb-run`。
 
 `data_branch.py` 原子校验并提交 Schema 5 `manifest` 与 `schema = 2` 状态（校验 `exceptions` 键为 `EXCHANGE.local@YYYY-MM-DD` 格式，拒绝仍带 `fee_effective_from` 的索引），记录尝试、成功和六所检查点。`publish_data.py` 上传并核验不可变附件、公开读回及安全清理。无变化保持原 archive 和 manifest。
 
