@@ -75,9 +75,9 @@ class GfexLiRulesTests(unittest.TestCase):
         records = [
             {
                 "exchange": "GFEX", "symbol": f"li27{month:02d}",
-                "date": "2026-11-26", "long_margin_ratio": "0.11",
-                "short_margin_ratio": "0.11", "fee_type": "rate_per_10k",
-                "open_fee": "1", "offset_fee": "1", "close_today_fee": "0",
+                "date": "2026-11-26", "buy_margin_percent": "0.11",
+                "sell_margin_percent": "0.11", "fee_type": "rate_per_10k",
+                "open_fee": "1", "close_yesterday_fee": "1", "close_today_fee": "0",
             }
             for month in range(6, 12)
         ]
@@ -191,8 +191,8 @@ class GfexLiRulesTests(unittest.TestCase):
         records = [
             {
                 "exchange": "GFEX", "symbol": "li2712", "date": "2026-12-15",
-                "long_margin_ratio": "0.11", "short_margin_ratio": "0.11",
-                "fee_type": "rate_per_10k", "open_fee": "1", "offset_fee": "1", "close_today_fee": "0",
+                "buy_margin_percent": "0.11", "sell_margin_percent": "0.11",
+                "fee_type": "rate_per_10k", "open_fee": "1", "close_yesterday_fee": "1", "close_today_fee": "0",
             },
         ]
         with tempfile.TemporaryDirectory() as directory:

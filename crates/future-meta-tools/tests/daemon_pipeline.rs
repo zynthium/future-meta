@@ -60,8 +60,8 @@ fn create_relaxed_source_kind_tables(conn: &rusqlite::Connection) {
           id integer primary key,
           contract_id integer not null,
           rule_hash text not null check(length(rule_hash) > 0),
-          buy_margin_rate real,
-          sell_margin_rate real,
+          buy_margin_percent real,
+          sell_margin_percent real,
           open_fee_json text not null check(json_valid(open_fee_json)),
           close_yesterday_fee_json text not null check(json_valid(close_yesterday_fee_json)),
           close_today_fee_json text not null check(json_valid(close_today_fee_json)),
@@ -149,11 +149,11 @@ fn schema_initialization_does_not_remove_prelisting_fee_evidence() {
     insert_official_fixture_rows(&mut conn, &[row], "2026-03-20T23:00:00+08:00").unwrap();
     conn.execute(
         "insert into fee_versions(
-           contract_id, rule_hash, buy_margin_rate, sell_margin_rate,
+           contract_id, rule_hash, buy_margin_percent, sell_margin_percent,
            open_fee_json, close_yesterday_fee_json, close_today_fee_json,
            trading_status, is_main_contract, source_kind, source_updated_at,
            valid_from, valid_to, first_seen_at, last_seen_at
-         ) select contract_id, 'prelisting-rule', buy_margin_rate, sell_margin_rate,
+         ) select contract_id, 'prelisting-rule', buy_margin_percent, sell_margin_percent,
            open_fee_json, close_yesterday_fee_json, close_today_fee_json,
            trading_status, is_main_contract, 'official', source_updated_at,
            '2026-03-19T00:00:00+08:00', '2026-03-20T00:00:00+08:00',
@@ -326,7 +326,7 @@ fn schema_rejects_non_official_source_kind_on_fresh_database() {
         .unwrap();
     assert_eq!(spec_source, "official");
     conn.execute(
-        "insert into fee_versions(contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, trading_status, is_main_contract, valid_from, first_seen_at, last_seen_at)
+        "insert into fee_versions(contract_id, rule_hash, buy_margin_percent, sell_margin_percent, open_fee_json, close_yesterday_fee_json, close_today_fee_json, trading_status, is_main_contract, valid_from, first_seen_at, last_seen_at)
          values (?1, 'official-rule', 0.12, 0.12, '\"Zero\"', '\"Zero\"', '\"Zero\"', 'Trading', 1, '2026-06-04T00:00:00+08:00', '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00')",
         [default_contract],
     )
@@ -350,7 +350,7 @@ fn schema_rejects_non_official_source_kind_on_fresh_database() {
 
         let fee_contract = insert_contract(&conn);
         let fee_result = conn.execute(
-            "insert into fee_versions(contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, trading_status, is_main_contract, source_kind, valid_from, first_seen_at, last_seen_at)
+            "insert into fee_versions(contract_id, rule_hash, buy_margin_percent, sell_margin_percent, open_fee_json, close_yesterday_fee_json, close_today_fee_json, trading_status, is_main_contract, source_kind, valid_from, first_seen_at, last_seen_at)
              values (?1, 'bad-rule', 0.12, 0.12, '\"Zero\"', '\"Zero\"', '\"Zero\"', 'Trading', 1, ?2, '2026-06-04T00:00:00+08:00', '2026-06-04T12:00:00+08:00', '2026-06-04T12:00:00+08:00')",
             rusqlite::params![fee_contract, bad_source],
         );
@@ -694,7 +694,7 @@ fn insert_complete_coverage_contract(conn: &rusqlite::Connection) {
     let fee = r#"{"kind":"CnyPerLot","value":5.0,"raw_text":"5元/手"}"#;
     conn.execute(
         "insert into fee_versions(
-           contract_id, rule_hash, buy_margin_rate, sell_margin_rate,
+           contract_id, rule_hash, buy_margin_percent, sell_margin_percent,
            open_fee_json, close_yesterday_fee_json, close_today_fee_json,
            trading_status, is_main_contract, source_kind, source_updated_at,
            valid_from, valid_to, first_seen_at, last_seen_at
@@ -917,7 +917,7 @@ fn coverage_audit_rejects_overlapping_fee_intervals() {
     let fee = r#"{"kind":"CnyPerLot","value":6.0,"raw_text":"6元/手"}"#;
     conn.execute(
         "insert into fee_versions(
-           contract_id, rule_hash, buy_margin_rate, sell_margin_rate,
+           contract_id, rule_hash, buy_margin_percent, sell_margin_percent,
            open_fee_json, close_yesterday_fee_json, close_today_fee_json,
            trading_status, is_main_contract, source_kind, source_updated_at,
            valid_from, valid_to, first_seen_at, last_seen_at
@@ -1026,8 +1026,8 @@ fn official_fixture_rows() -> Vec<AllowedRow> {
         listing_date: Some("20250716".to_owned()),
         expiry_date: Some("20260715".to_owned()),
         trading_status: TradingStatus::Trading,
-        buy_margin_rate: Some(0.12),
-        sell_margin_rate: Some(0.12),
+        buy_margin_percent: Some(0.12),
+        sell_margin_percent: Some(0.12),
         open_fee: fee.clone(),
         close_yesterday_fee: fee.clone(),
         close_today_fee: fee,
@@ -1099,7 +1099,7 @@ fn insert_official_fixture_rows(
             TradingStatus::Unknown => "Unknown",
             other => anyhow::bail!("unsupported trading status {other:?}"),
         };
-        conn.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'official',?11,?12,null,?13,?13)",params![contract,row_rule_hash(row),row.buy_margin_rate,row.sell_margin_rate,serde_json::to_string(&row.open_fee)?,serde_json::to_string(&row.close_yesterday_fee)?,serde_json::to_string(&row.close_today_fee)?,row.intraday_open_fee.as_ref().map(serde_json::to_string).transpose()?,status,i64::from(row.is_main_contract),row.source_updated_at,from,observed])?;
+        conn.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_percent,sell_margin_percent,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'official',?11,?12,null,?13,?13)",params![contract,row_rule_hash(row),row.buy_margin_percent,row.sell_margin_percent,serde_json::to_string(&row.open_fee)?,serde_json::to_string(&row.close_yesterday_fee)?,serde_json::to_string(&row.close_today_fee)?,row.intraday_open_fee.as_ref().map(serde_json::to_string).transpose()?,status,i64::from(row.is_main_contract),row.source_updated_at,from,observed])?;
     }
     Ok(())
 }
@@ -1194,8 +1194,8 @@ fn seed_legacy_compacted_provenance_db(conn: &rusqlite::Connection) {
            id integer primary key,
            contract_id integer not null,
            rule_hash text not null check(length(rule_hash) > 0),
-           buy_margin_rate real,
-           sell_margin_rate real,
+           buy_margin_percent real,
+           sell_margin_percent real,
            open_fee_json text not null check(json_valid(open_fee_json)),
            close_yesterday_fee_json text not null check(json_valid(close_yesterday_fee_json)),
            close_today_fee_json text not null check(json_valid(close_today_fee_json)),
@@ -1229,7 +1229,7 @@ fn seed_legacy_compacted_provenance_db(conn: &rusqlite::Connection) {
            (4541, 4487, 10.0, 1.0, '2026-04-09T21:00:00+08:00', '2026-05-20T00:00:00+08:00', 'official', 'http://www.dce.com.cn/dce/content/clientDf.do?id=8004932', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00'),
            (2100, 2062, 10.0, 1.0, '2017-01-17T00:00:00+08:00', '2018-01-16T00:00:00+08:00', 'official', 'https://www.czce.com.cn/spec', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00');
          insert into rebuild_spec_provenance_parts(spec_id, p0) values (4540, 1), (4541, 1), (2100, 1);
-         insert into fee_versions(id, contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json, trading_status, is_main_contract, source_kind, source_updated_at, valid_from, valid_to, first_seen_at, last_seen_at)
+         insert into fee_versions(id, contract_id, rule_hash, buy_margin_percent, sell_margin_percent, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json, trading_status, is_main_contract, source_kind, source_updated_at, valid_from, valid_to, first_seen_at, last_seen_at)
          values
            (1, 4487, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 10.0, 10.0, '{\"CnyPerLot\":{\"amount\":2.5}}', '{\"CnyPerLot\":{\"amount\":2.5}}', '{\"CnyPerLot\":{\"amount\":2.5}}', null, 'Trading', 0, 'official', null, '2025-05-20T00:00:00+08:00', '2026-05-20T00:00:00+08:00', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00'),
            (2, 2062, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 8.0, 8.0, '{\"CnyPerLot\":{\"amount\":3.0}}', '{\"CnyPerLot\":{\"amount\":3.0}}', '\"Zero\"', null, 'Trading', 0, 'official', null, '2018-01-02T00:00:00+08:00', '2018-01-16T00:00:00+08:00', '2026-10-19T00:00:00+08:00', '2026-10-19T00:00:00+08:00');",
@@ -1286,7 +1286,7 @@ fn multi_gen_sqlite_migration_preserves_rebuild_provenance_and_exports_v5() {
     )
     .unwrap();
     conn.execute(
-        "insert into fee_versions(id, contract_id, rule_hash, buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json, trading_status, is_main_contract, source_kind, source_updated_at, valid_from, valid_to, first_seen_at, last_seen_at)
+        "insert into fee_versions(id, contract_id, rule_hash, buy_margin_percent, sell_margin_percent, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json, trading_status, is_main_contract, source_kind, source_updated_at, valid_from, valid_to, first_seen_at, last_seen_at)
          values (9001, 9001, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 9.0, 9.0, '{\"CnyPerLot\":{\"amount\":3.5}}', '{\"CnyPerLot\":{\"amount\":3.5}}', '\"Zero\"', null, 'Trading', 0, 'official', null, '2027-01-18T00:00:00+08:00', '2028-01-15T00:00:00+08:00', '2026-12-10T00:00:00+08:00', '2026-12-10T00:00:00+08:00')",
         [],
     )

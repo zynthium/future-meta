@@ -178,7 +178,7 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
     }
 
     let mut fee_stmt = conn.prepare(
-        "select contract_id, buy_margin_rate, sell_margin_rate,
+        "select contract_id, buy_margin_percent, sell_margin_percent,
                 open_fee_json, close_yesterday_fee_json, close_today_fee_json,
                 trading_status, valid_from, valid_to, intraday_open_fee_json
          from fee_versions
@@ -227,12 +227,12 @@ fn load_archive(conn: &Connection, generated_at: OffsetDateTime) -> Result<FeeAr
             let (td, eff_from) = sqlite_boundary_to_v5(&valid_from)?;
             let (td_to, eff_to) =
                 convert_interval_end(valid_to.as_deref(), idx + 1 == len, cap_opt)?;
-            let buy_margin_rate = buy_margin.map(|v| if v == 0.0 { 0.0 } else { v });
-            let sell_margin_rate = sell_margin.map(|v| if v == 0.0 { 0.0 } else { v });
+            let buy_margin_percent = buy_margin.map(|v| if v == 0.0 { 0.0 } else { v });
+            let sell_margin_percent = sell_margin.map(|v| if v == 0.0 { 0.0 } else { v });
             fees.push(
                 ContractFee::builder(cid, td, eff_from)
-                    .maybe_buy_margin_percent(buy_margin_rate)
-                    .maybe_sell_margin_percent(sell_margin_rate)
+                    .maybe_buy_margin_percent(buy_margin_percent)
+                    .maybe_sell_margin_percent(sell_margin_percent)
                     .open_fee(canonicalize_fee_spec(&parse_fee_spec_json(&open_json)?)?)
                     .close_yesterday_fee(canonicalize_fee_spec(&parse_fee_spec_json(
                         &close_yest_json,

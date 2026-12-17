@@ -13,9 +13,9 @@ across all 6 Chinese futures exchanges:
 
 Output format (15 columns):
   date, exchange, symbol, variety,
-  long_margin_ratio, short_margin_ratio, hedge_long_margin_ratio, hedge_short_margin_ratio,
+  buy_margin_percent, sell_margin_percent, hedge_buy_margin_percent, hedge_sell_margin_percent,
   settle_price,
-  fee_type, open_fee, offset_fee, close_today_fee, delivery_fee, intraday_open_fee
+  fee_type, open_fee, close_yesterday_fee, close_today_fee, delivery_fee, intraday_open_fee
 """
 
 import argparse
@@ -53,14 +53,14 @@ CSV_COLUMNS = [
     "exchange",
     "symbol",
     "variety",
-    "long_margin_ratio",
-    "short_margin_ratio",
-    "hedge_long_margin_ratio",
-    "hedge_short_margin_ratio",
+    "buy_margin_percent",
+    "sell_margin_percent",
+    "hedge_buy_margin_percent",
+    "hedge_sell_margin_percent",
     "settle_price",
     "fee_type",
     "open_fee",
-    "offset_fee",
+    "close_yesterday_fee",
     "close_today_fee",
     "delivery_fee",
     "intraday_open_fee",
@@ -924,8 +924,8 @@ def validate_records(records: List[dict], exchange: str, day: str,
         if symbol in symbols:
             raise ValueError(f"Duplicate official contract: {exchange} {day} {symbol}")
         symbols.add(symbol)
-        required = ["long_margin_ratio", "short_margin_ratio", "hedge_long_margin_ratio",
-                    "hedge_short_margin_ratio", "open_fee", "offset_fee", "close_today_fee"]
+        required = ["buy_margin_percent", "sell_margin_percent", "hedge_buy_margin_percent",
+                    "hedge_sell_margin_percent", "open_fee", "close_yesterday_fee", "close_today_fee"]
         if exchange in {"DCE", "GFEX"}:
             required.append("intraday_open_fee")
         for field in required:
@@ -1017,7 +1017,7 @@ def fetch_shfe_ine(date_str: str, exchange: str, store: RawStore, *, ine_symbols
             fee_type = ""
             open_fee = None
 
-        offset_fee = open_fee
+        close_yesterday_fee = open_fee
         # Official prmsummary displays DISCOUNTRATE * 100 as a percentage.
         # The raw value is the multiplier, including 0 and values above 1.
         discount = clean_num(fee_item.get("DISCOUNTRATE"))
@@ -1052,14 +1052,14 @@ def fetch_shfe_ine(date_str: str, exchange: str, store: RawStore, *, ine_symbols
             "exchange": exchange,
             "symbol": raw_symbol,
             "variety": variety,
-            "long_margin_ratio": long_ratio,
-            "short_margin_ratio": short_ratio,
-            "hedge_long_margin_ratio": h_long_ratio,
-            "hedge_short_margin_ratio": h_short_ratio,
+            "buy_margin_percent": long_ratio,
+            "sell_margin_percent": short_ratio,
+            "hedge_buy_margin_percent": h_long_ratio,
+            "hedge_sell_margin_percent": h_short_ratio,
             "settle_price": settle,
             "fee_type": fee_type,
             "open_fee": open_fee,
-            "offset_fee": offset_fee,
+            "close_yesterday_fee": close_yesterday_fee,
             "close_today_fee": close_today_fee,
             "delivery_fee": deliv_fee,
         })
@@ -1186,7 +1186,7 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
         else:
             raise ValueError(f"Unknown CZCE fee mode: {style_val!r} on {date_str}")
         open_fee = clean_num(parts[trade_fee_col]) if trade_fee_col is not None and len(parts) > trade_fee_col else None
-        offset_fee = open_fee
+        close_yesterday_fee = open_fee
         close_today_fee = clean_num(parts[close_today_col]) if close_today_col is not None and len(parts) > close_today_col else None
         deliv_fee = clean_num(parts[deliv_col]) if deliv_col is not None and len(parts) > deliv_col else None
 
@@ -1195,14 +1195,14 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
             "exchange": "CZCE",
             "symbol": symbol,
             "variety": variety,
-            "long_margin_ratio": margin_val,
-            "short_margin_ratio": margin_val,
-            "hedge_long_margin_ratio": margin_val,
-            "hedge_short_margin_ratio": margin_val,
+            "buy_margin_percent": margin_val,
+            "sell_margin_percent": margin_val,
+            "hedge_buy_margin_percent": margin_val,
+            "hedge_sell_margin_percent": margin_val,
             "settle_price": settle_val,
             "fee_type": fee_type,
             "open_fee": open_fee,
-            "offset_fee": offset_fee,
+            "close_yesterday_fee": close_yesterday_fee,
             "close_today_fee": close_today_fee,
             "delivery_fee": deliv_fee,
         })
@@ -1328,7 +1328,7 @@ def fetch_cffex_file(date_str: str, file_url: str, store: RawStore) -> List[dict
             fee_type = "rate_per_10k"
             open_fee = clean_num(fee_str)
 
-        offset_fee = open_fee
+        close_yesterday_fee = open_fee
         ratio_pct = clean_num(close_ratio_str.replace("%", ""))
         if ratio_pct is not None and open_fee is not None:
             close_today_fee = 0.0 if ratio_pct == 0.0 else round(open_fee * (ratio_pct / 100.0), 4)
@@ -1342,14 +1342,14 @@ def fetch_cffex_file(date_str: str, file_url: str, store: RawStore) -> List[dict
             "exchange": "CFFEX",
             "symbol": symbol,
             "variety": variety,
-            "long_margin_ratio": long_val,
-            "short_margin_ratio": short_val,
-            "hedge_long_margin_ratio": long_val,
-            "hedge_short_margin_ratio": short_val,
+            "buy_margin_percent": long_val,
+            "sell_margin_percent": short_val,
+            "hedge_buy_margin_percent": long_val,
+            "hedge_sell_margin_percent": short_val,
             "settle_price": None,
             "fee_type": fee_type,
             "open_fee": open_fee,
-            "offset_fee": offset_fee,
+            "close_yesterday_fee": close_yesterday_fee,
             "close_today_fee": close_today_fee,
             "delivery_fee": deliv_fee,
         })
@@ -1418,15 +1418,15 @@ def parse_dce_gfex(data: dict, day: str, exchange: str) -> List[dict]:
             "settle_price": clean_num(item.get("clearPrice")),
             "fee_type": "cny_per_lot" if style == "绝对值" else "rate_per_10k",
             "open_fee": clean_num(item.get("openFee")),
-            "offset_fee": clean_num(item.get("offsetFee")),
+            "close_yesterday_fee": clean_num(item.get("offsetFee")),
             "close_today_fee": clean_num(item.get("shortOffsetFee")),
             "intraday_open_fee": clean_num(item.get("shortOpenFee")),
             "delivery_fee": None,
         }
-        for field, source in [("long_margin_ratio", "specBuyRate"),
-                              ("short_margin_ratio", "specSellRate"),
-                              ("hedge_long_margin_ratio", "hedgeBuyRate"),
-                              ("hedge_short_margin_ratio", "hedgeSellRate")]:
+        for field, source in [("buy_margin_percent", "specBuyRate"),
+                              ("sell_margin_percent", "specSellRate"),
+                              ("hedge_buy_margin_percent", "hedgeBuyRate"),
+                              ("hedge_sell_margin_percent", "hedgeSellRate")]:
             value = clean_num(item.get(source))
             record[field] = round(value * 100, 4) if value is not None else None
         records.append(record)

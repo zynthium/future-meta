@@ -21,9 +21,9 @@ pub struct AllowedRow {
     /// Trading status reported by the source.
     pub trading_status: TradingStatus,
     /// Long-side margin percentage points when known, e.g. `12.0` means 12%.
-    pub buy_margin_rate: Option<f64>,
+    pub buy_margin_percent: Option<f64>,
     /// Short-side margin percentage points when known, e.g. `12.0` means 12%.
-    pub sell_margin_rate: Option<f64>,
+    pub sell_margin_percent: Option<f64>,
     /// Open position fee rule.
     pub open_fee: FeeSpec,
     /// Close-yesterday position fee rule.

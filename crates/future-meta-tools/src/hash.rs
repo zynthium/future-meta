@@ -37,15 +37,15 @@ pub fn row_rule_hash(row: &AllowedRow) -> String {
 pub fn row_state_hash(row: &AllowedRow) -> String {
     let tuple = (
         row_rule_hash(row),
-        row.buy_margin_rate.map(f64::to_bits),
-        row.sell_margin_rate.map(f64::to_bits),
+        row.buy_margin_percent.map(f64::to_bits),
+        row.sell_margin_percent.map(f64::to_bits),
     );
     digest_text(&serde_json::to_string(&tuple).expect("finite state should serialize"))
 }
 
 fn assert_finite_row(row: &AllowedRow) {
-    assert_optional_finite(row.buy_margin_rate, "buy_margin_rate");
-    assert_optional_finite(row.sell_margin_rate, "sell_margin_rate");
+    assert_optional_finite(row.buy_margin_percent, "buy_margin_percent");
+    assert_optional_finite(row.sell_margin_percent, "sell_margin_percent");
     assert_fee_spec_finite(&row.open_fee, "open_fee");
     assert_fee_spec_finite(&row.close_yesterday_fee, "close_yesterday_fee");
     assert_fee_spec_finite(&row.close_today_fee, "close_today_fee");
@@ -128,8 +128,8 @@ mod tests {
             listing_date: Some("2025-07-16".to_owned()),
             expiry_date: Some("2026-07-15".to_owned()),
             trading_status: TradingStatus::Trading,
-            buy_margin_rate: Some(12.0),
-            sell_margin_rate: Some(13.0),
+            buy_margin_percent: Some(12.0),
+            sell_margin_percent: Some(13.0),
             open_fee: FeeSpec::cny_per_lot(0.1).unwrap(),
             close_yesterday_fee: FeeSpec::cny_per_lot(0.2).unwrap(),
             close_today_fee: FeeSpec::turnover_rate_per_ten_thousand(0.51).unwrap(),
@@ -180,11 +180,11 @@ mod tests {
     fn margins_change_state_without_rekeying_fee_evidence() {
         let row = parameter_row();
         let mut changed = row.clone();
-        changed.buy_margin_rate = Some(14.0);
+        changed.buy_margin_percent = Some(14.0);
         assert_eq!(row_rule_hash(&row), row_rule_hash(&changed));
         assert_ne!(row_state_hash(&row), row_state_hash(&changed));
         changed = row.clone();
-        changed.sell_margin_rate = None;
+        changed.sell_margin_percent = None;
         assert_eq!(row_rule_hash(&row), row_rule_hash(&changed));
         assert_ne!(row_state_hash(&row), row_state_hash(&changed));
     }

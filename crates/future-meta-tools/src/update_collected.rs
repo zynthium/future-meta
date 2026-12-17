@@ -208,7 +208,7 @@ fn merge(seed: &Path, delta: &Path, work: &Path) -> Result<Value> {
                         params![boundary, previous],
                     )?;
                 }
-                tx.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) select ?1,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,?2,null,?2,?2 from delta.fee_versions where id=?3", params![contract,boundary,old_version])?;
+                tx.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_percent,sell_margin_percent,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) select ?1,rule_hash,buy_margin_percent,sell_margin_percent,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,?2,null,?2,?2 from delta.fee_versions where id=?3", params![contract,boundary,old_version])?;
                 tx.last_insert_rowid()
             }
         };
@@ -286,12 +286,12 @@ fn same_state(conn: &Connection, current: i64, incoming: i64) -> Result<bool> {
         Option<String>,
     );
     let a: FeeStateRow = conn.query_row(
-        "select buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json from fee_versions where id=?1",
+        "select buy_margin_percent, sell_margin_percent, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json from fee_versions where id=?1",
         params![current],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;
     let b: FeeStateRow = conn.query_row(
-        "select buy_margin_rate, sell_margin_rate, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json from delta.fee_versions where id=?1",
+        "select buy_margin_percent, sell_margin_percent, open_fee_json, close_yesterday_fee_json, close_today_fee_json, intraday_open_fee_json from delta.fee_versions where id=?1",
         params![incoming],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;

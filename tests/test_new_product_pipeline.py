@@ -62,9 +62,9 @@ def website():
 
 def record(symbol="aa2706", day="2026-11-26", exchange="GFEX"):
     return dict(exchange=exchange, symbol=symbol, date=day, variety=symbol.rstrip("0123456789"),
-                fee_type="rate_per_10k", long_margin_ratio=10, short_margin_ratio=10,
-                hedge_long_margin_ratio=10, hedge_short_margin_ratio=10,
-                open_fee=1, offset_fee=1, close_today_fee=0, intraday_open_fee=1)
+                fee_type="rate_per_10k", buy_margin_percent=10, sell_margin_percent=10,
+                hedge_buy_margin_percent=10, hedge_sell_margin_percent=10,
+                open_fee=1, close_yesterday_fee=1, close_today_fee=0, intraday_open_fee=1)
 
 
 class NewProductPipelineTests(unittest.TestCase):

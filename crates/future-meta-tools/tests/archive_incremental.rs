@@ -109,8 +109,8 @@ fn batch(bytes: &[u8], days: &[&str]) -> Value {
                     "expiry_date": "2026-12-31",
                     "lot_size": 10.0,
                     "tick_size": 1.0,
-                    "buy_margin_rate": 10.0,
-                    "sell_margin_rate": 10.0,
+                    "buy_margin_percent": 10.0,
+                    "sell_margin_percent": 10.0,
                     "open_fee": {"CnyPerLot": {"amount": 1.0}},
                     "close_yesterday_fee": {"CnyPerLot": {"amount": 1.0}},
                     "close_today_fee": {"CnyPerLot": {"amount": 1.0}},
@@ -317,7 +317,7 @@ fn incomplete_exchange_or_missing_active_contract_never_publishes() {
 fn invalid_parameters_and_mismatched_baseline_fail_closed() {
     let bytes = baseline().encode().unwrap();
     let mut input = batch(&bytes, &["2026-10-30"]);
-    input["snapshots"][0]["rows"][0]["buy_margin_rate"] = Value::Null;
+    input["snapshots"][0]["rows"][0]["buy_margin_percent"] = Value::Null;
     run(&input, &bytes, false);
     input = batch(&bytes, &["2026-10-30"]);
     input["baseline_sha256"] = json!("0".repeat(64));
@@ -331,7 +331,7 @@ fn specification_and_margin_changes_are_versions_without_renumbering_contracts()
     let row = &mut input["snapshots"][0]["rows"][0];
     row["lot_size"] = json!(20.0);
     row["spec_effective_at"] = json!("2026-10-30T00:00:00+08:00");
-    row["buy_margin_rate"] = json!(12.0);
+    row["buy_margin_percent"] = json!(12.0);
     let (_dir, out) = run(&input, &bytes, true);
     let archive =
         FeeArchive::decode(&std::fs::read(out.join("latest.fmeta.zst")).unwrap()).unwrap();

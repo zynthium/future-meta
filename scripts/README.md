@@ -29,9 +29,9 @@ python3 scripts/collect_settle_params.py   --start-date 2020-01-01 --end-date 20
 |---|---|
 |`date`|参数对应的交易日|
 |`exchange`, `symbol`|实际交易所和本地合约代码|
-|`long_margin_ratio`, `short_margin_ratio`|投机多空保证金率，`10.0` 表示 10%|
-|`hedge_long_margin_ratio`, `hedge_short_margin_ratio`|套保多空保证金率，单位同上|
-|`open_fee`, `offset_fee`, `close_today_fee`|普通开仓、平昨、平今手续费|
+|`buy_margin_percent`, `sell_margin_percent`|投机多空保证金率，`10.0` 表示 10%|
+|`hedge_buy_margin_percent`, `hedge_sell_margin_percent`|套保多空保证金率，单位同上|
+|`open_fee`, `close_yesterday_fee`, `close_today_fee`|普通开仓、平昨、平今手续费|
 |`intraday_open_fee`|日内开仓手续费；不能与平今字段混用|
 |`fee_type`|`cny_per_lot` 为元/手，`rate_per_10k` 为成交额万分比|
 |`settle_price`, `delivery_fee`|原始官方参数的辅助字段，不直接作为客户端 archive 发布字段|

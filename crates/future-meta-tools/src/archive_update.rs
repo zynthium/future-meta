@@ -344,8 +344,8 @@ fn validate_supplement(archive: &FeeArchive, through: TradingDate) -> Result<()>
                 expiry_date: Some(expiry.to_string()),
                 lot_size: spec.lot_size,
                 tick_size: spec.tick_size,
-                buy_margin_rate: fee.buy_margin_percent,
-                sell_margin_rate: fee.sell_margin_percent,
+                buy_margin_percent: fee.buy_margin_percent,
+                sell_margin_percent: fee.sell_margin_percent,
                 open_fee: fee.open_fee.clone(),
                 close_yesterday_fee: fee.close_yesterday_fee.clone(),
                 close_today_fee: fee.close_today_fee.clone(),
@@ -452,7 +452,7 @@ fn validate(row: &AllowedRow, exchange: &str, observed: &str) -> Result<()> {
             && row.tick_size > 0.0,
         "invalid specification"
     );
-    for margin in [row.buy_margin_rate, row.sell_margin_rate] {
+    for margin in [row.buy_margin_percent, row.sell_margin_percent] {
         ensure!(
             margin.is_some_and(|v| {
                 v.is_finite() && (0.0..=100.0).contains(&v) && !(v == 0.0 && v.is_sign_negative())
@@ -497,9 +497,9 @@ fn equal_state(current: &ContractFee, row: &AllowedRow) -> Result<bool> {
             _ => false,
         }
         && canonicalize_margin(current.buy_margin_percent)
-            == canonicalize_margin(row.buy_margin_rate)
+            == canonicalize_margin(row.buy_margin_percent)
         && canonicalize_margin(current.sell_margin_percent)
-            == canonicalize_margin(row.sell_margin_rate)
+            == canonicalize_margin(row.sell_margin_percent)
         && current.trading_status == row.trading_status)
 }
 
@@ -962,8 +962,8 @@ fn apply_snapshot(
             };
             archive.fees.push(
                 ContractFee::builder(id, obs_td, fee_eff_from)
-                    .maybe_buy_margin_percent(canonicalize_margin(row.buy_margin_rate))
-                    .maybe_sell_margin_percent(canonicalize_margin(row.sell_margin_rate))
+                    .maybe_buy_margin_percent(canonicalize_margin(row.buy_margin_percent))
+                    .maybe_sell_margin_percent(canonicalize_margin(row.sell_margin_percent))
                     .open_fee(canonicalize_fee_spec(&row.open_fee)?)
                     .close_yesterday_fee(canonicalize_fee_spec(&row.close_yesterday_fee)?)
                     .close_today_fee(canonicalize_fee_spec(&row.close_today_fee)?)

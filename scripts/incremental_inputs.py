@@ -447,10 +447,10 @@ def normalized_rows(records, archive, rules, lifecycles, exceptions, *, expiry_r
                 "tick_size": spec["tick_size"],
                 "spec_effective_at": spec_effective_at,
                 "spec_trade_date": spec_trade_date,
-                "buy_margin_rate": margin(record["long_margin_ratio"]),
-                "sell_margin_rate": margin(record["short_margin_ratio"]),
+                "buy_margin_percent": margin(record["buy_margin_percent"]),
+                "sell_margin_percent": margin(record["sell_margin_percent"]),
                 "open_fee": fee(record["fee_type"], record["open_fee"]),
-                "close_yesterday_fee": fee(record["fee_type"], record["offset_fee"]),
+                "close_yesterday_fee": fee(record["fee_type"], record["close_yesterday_fee"]),
                 "close_today_fee": fee(record["fee_type"], record["close_today_fee"]),
                 "intraday_open_fee": fee(
                     record["fee_type"], record.get("intraday_open_fee"), optional=True
@@ -548,10 +548,10 @@ def cffex_baseline(archive, previous):
             "exchange": "CFFEX",
             "symbol": contract["symbol"].split(".")[1],
             "fee_type": kind,
-            "long_margin_ratio": record["buy_margin_percent"],
-            "short_margin_ratio": record["sell_margin_percent"],
+            "buy_margin_percent": record["buy_margin_percent"],
+            "sell_margin_percent": record["sell_margin_percent"],
             "open_fee": decoded["open_fee"],
-            "offset_fee": decoded["close_yesterday_fee"],
+            "close_yesterday_fee": decoded["close_yesterday_fee"],
             "close_today_fee": decoded["close_today_fee"],
             "intraday_open_fee": decoded["intraday_open_fee"],
         }

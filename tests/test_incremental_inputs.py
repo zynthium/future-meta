@@ -191,17 +191,17 @@ class NormalizedRecordTests(unittest.TestCase):
             "exchange": "DCE",
             "symbol": "m2701",
             "fee_type": "cny_per_lot",
-            "long_margin_ratio": "10.0",
-            "short_margin_ratio": "11.0",
+            "buy_margin_percent": "10.0",
+            "sell_margin_percent": "11.0",
             "open_fee": "1",
-            "offset_fee": "1",
+            "close_yesterday_fee": "1",
             "close_today_fee": "0",
             "intraday_open_fee": "",
         }
         row = inputs.normalized_rows([record], archive, rules, {}, {})[0]
-        self.assertIsInstance(row["buy_margin_rate"], float)
-        self.assertEqual(row["buy_margin_rate"], 10.0)
-        record["long_margin_ratio"] = ""
+        self.assertIsInstance(row["buy_margin_percent"], float)
+        self.assertEqual(row["buy_margin_percent"], 10.0)
+        record["buy_margin_percent"] = ""
         with self.assertRaisesRegex(ValueError, "margin"):
             inputs.normalized_rows([record], archive, rules, {}, {})
 
@@ -291,10 +291,10 @@ class DatedMetadataCompletenessTests(unittest.TestCase):
             "exchange": "SHFE",
             "symbol": "cu2701",
             "fee_type": "rate_per_10k",
-            "long_margin_ratio": 10.0,
-            "short_margin_ratio": 11.0,
+            "buy_margin_percent": 10.0,
+            "sell_margin_percent": 11.0,
             "open_fee": 0.5,
-            "offset_fee": 0.5,
+            "close_yesterday_fee": 0.5,
             "close_today_fee": 0.5,
         }
         with self.assertRaisesRegex(ValueError, "dated official CBI"):
@@ -383,8 +383,8 @@ class Schema5InputAdaptationTests(unittest.TestCase):
         rows = inputs.cffex_baseline(archive, "2026-10-30")
         by_sym = {r["symbol"]: r for r in rows}
         self.assertEqual(by_sym["IF2611"]["fee_type"], "rate_per_10k")
-        self.assertEqual(by_sym["IF2611"]["long_margin_ratio"], 12.0)
-        self.assertEqual(by_sym["IF2611"]["short_margin_ratio"], 12.5)
+        self.assertEqual(by_sym["IF2611"]["buy_margin_percent"], 12.0)
+        self.assertEqual(by_sym["IF2611"]["sell_margin_percent"], 12.5)
         self.assertEqual(by_sym["IF2611"]["open_fee"], 0.0)
         self.assertEqual(by_sym["IF2611"]["close_today_fee"], 0.23)
         self.assertEqual(by_sym["IC2612"]["fee_type"], "cny_per_lot")
@@ -441,10 +441,10 @@ class Schema5InputAdaptationTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual(row["symbol"], "IF1801")
         self.assertEqual(row["fee_type"], "cny_per_lot")
-        self.assertEqual(row["long_margin_ratio"], 7.0)
-        self.assertEqual(row["short_margin_ratio"], 7.0)
+        self.assertEqual(row["buy_margin_percent"], 7.0)
+        self.assertEqual(row["sell_margin_percent"], 7.0)
         self.assertEqual(row["open_fee"], 3.0)
-        self.assertEqual(row["offset_fee"], 0.0)
+        self.assertEqual(row["close_yesterday_fee"], 0.0)
         self.assertEqual(row["close_today_fee"], 0.0)
         self.assertIsNone(row["intraday_open_fee"])
 
@@ -493,10 +493,10 @@ class Schema5InputAdaptationTests(unittest.TestCase):
             "exchange": "CZCE",
             "symbol": "SR801",
             "fee_type": "cny_per_lot",
-            "long_margin_ratio": 7.0,
-            "short_margin_ratio": 7.0,
+            "buy_margin_percent": 7.0,
+            "sell_margin_percent": 7.0,
             "open_fee": 3.0,
-            "offset_fee": 3.0,
+            "close_yesterday_fee": 3.0,
             "close_today_fee": 0.0,
         }
         exceptions = {}
@@ -564,10 +564,10 @@ class Schema5InputAdaptationTests(unittest.TestCase):
                     "exchange": "CFFEX",
                     "symbol": "IF2701",
                     "fee_type": "rate_per_10k",
-                    "long_margin_ratio": 12.0,
-                    "short_margin_ratio": 12.0,
+                    "buy_margin_percent": 12.0,
+                    "sell_margin_percent": 12.0,
                     "open_fee": 0.23,
-                    "offset_fee": 0.23,
+                    "close_yesterday_fee": 0.23,
                     "close_today_fee": 2.3,
                 }
             ],

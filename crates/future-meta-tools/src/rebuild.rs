@@ -371,10 +371,10 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
                 listing_date: Some(info.listing.clone()),
                 expiry_date: Some(info.expiry.clone()),
                 trading_status: TradingStatus::Unknown,
-                buy_margin_rate: number(&row, "long_margin_ratio")?,
-                sell_margin_rate: number(&row, "short_margin_ratio")?,
+                buy_margin_percent: number(&row, "buy_margin_percent")?,
+                sell_margin_percent: number(&row, "sell_margin_percent")?,
                 open_fee: fee(&row, "open_fee")?,
-                close_yesterday_fee: fee(&row, "offset_fee")?,
+                close_yesterday_fee: fee(&row, "close_yesterday_fee")?,
                 close_today_fee: fee(&row, "close_today_fee")?,
                 intraday_open_fee: number(&row, "intraday_open_fee")?
                     .map(|_| fee(&row, "intraday_open_fee"))
@@ -404,7 +404,7 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
                         ],
                     )?;
                 }
-                tx.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) values(?1,?2,?3,?4,?5,?6,?7,?8,'Unknown',0,'official',null,?9,null,?9,?9)",params![info.id,hash,allowed.buy_margin_rate,allowed.sell_margin_rate,serde_json::to_string(&allowed.open_fee)?,serde_json::to_string(&allowed.close_yesterday_fee)?,serde_json::to_string(&allowed.close_today_fee)?,allowed.intraday_open_fee.as_ref().map(serde_json::to_string).transpose()?,from])?;
+                tx.execute("insert into fee_versions(contract_id,rule_hash,buy_margin_percent,sell_margin_percent,open_fee_json,close_yesterday_fee_json,close_today_fee_json,intraday_open_fee_json,trading_status,is_main_contract,source_kind,source_updated_at,valid_from,valid_to,first_seen_at,last_seen_at) values(?1,?2,?3,?4,?5,?6,?7,?8,'Unknown',0,'official',null,?9,null,?9,?9)",params![info.id,hash,allowed.buy_margin_percent,allowed.sell_margin_percent,serde_json::to_string(&allowed.open_fee)?,serde_json::to_string(&allowed.close_yesterday_fee)?,serde_json::to_string(&allowed.close_today_fee)?,allowed.intraday_open_fee.as_ref().map(serde_json::to_string).transpose()?,from])?;
                 let version_id = tx.last_insert_rowid();
                 for document in [fee_doc, margin_doc] {
                     tx.execute("insert or ignore into fee_version_evidence select ?1,?2,?3,'official_parameter',canonical_url,body_sha256,?4 from retained_parameter_documents where id=?5",params![info.id,from,hash,now,document])?;
@@ -522,7 +522,7 @@ pub fn verify(path: &Path) -> Result<Value> {
         "select count(*) from official_observations o join fee_versions v on v.id=o.version_id
          where o.contract_id != v.contract_id or julianday(o.trade_date)<julianday(substr(v.valid_from,1,10))
          or julianday(o.trade_date)>=julianday(substr(v.valid_to,1,10))
-         or v.buy_margin_rate is null or v.sell_margin_rate is null", [], |r| r.get(0))?;
+         or v.buy_margin_percent is null or v.sell_margin_percent is null", [], |r| r.get(0))?;
     ensure!(invalid == 0, "invalid observed parameter states: {invalid}");
     let nonofficial: i64 = conn.query_row(
         "select count(*) from fee_versions where source_kind != 'official'",

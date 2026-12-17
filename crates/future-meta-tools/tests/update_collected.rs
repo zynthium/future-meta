@@ -134,7 +134,7 @@ fn add_contract(
         params![id, url, sha, from],
     )
     .unwrap();
-    conn.execute("insert into fee_versions(id,contract_id,rule_hash,buy_margin_rate,sell_margin_rate,open_fee_json,close_yesterday_fee_json,close_today_fee_json,trading_status,is_main_contract,source_kind,valid_from,first_seen_at,last_seen_at,intraday_open_fee_json) values(?1,?1,?2,0.1,0.12,?3,?3,?3,'Unknown',0,'official',?4,?4,?5,?6)",params![id,if changed {"changed"}else{"original"},fee,from,format!("{}T00:00:00+08:00",days[days.len()-1]),json!({"kind":"CnyPerLot","value":9.0,"raw_text":null}).to_string()]).unwrap();
+    conn.execute("insert into fee_versions(id,contract_id,rule_hash,buy_margin_percent,sell_margin_percent,open_fee_json,close_yesterday_fee_json,close_today_fee_json,trading_status,is_main_contract,source_kind,valid_from,first_seen_at,last_seen_at,intraday_open_fee_json) values(?1,?1,?2,0.1,0.12,?3,?3,?3,'Unknown',0,'official',?4,?4,?5,?6)",params![id,if changed {"changed"}else{"original"},fee,from,format!("{}T00:00:00+08:00",days[days.len()-1]),json!({"kind":"CnyPerLot","value":9.0,"raw_text":null}).to_string()]).unwrap();
     conn.execute(
         "insert into fee_version_evidence values(?1,?2,?3,'official_parameter',?4,?5,?2)",
         params![
@@ -383,8 +383,8 @@ fn compact_seed_retains_unresolved_candidates_and_snapshots() {
 #[test]
 fn margin_and_intraday_open_changes_remain_separate_from_close_today() {
     for field in [
-        "buy_margin_rate",
-        "sell_margin_rate",
+        "buy_margin_percent",
+        "sell_margin_percent",
         "intraday_open_fee_json",
     ] {
         let t = tempfile::tempdir().unwrap();
