@@ -28,8 +28,8 @@
 | 中国金融期货交易所 | `CFFEX` | `CFFEX.IF2606`、`CFFEX.T2606` | 股指与国债全品种 |
 | 广州期货交易所 | `GFEX` | `GFEX.si2605` | 独立日内开仓费（`intraday_open_fee`） |
 
-- **历史区间**：`2018-01-02` 至今，工作日盘后自动增量核验并发布更新。
-- **单包体积**：全量压缩快照仅约 ~160 KB（zstd），毫秒级加载入内存。
+- **历史区间**：`2016-01-04` 至今，工作日盘后自动增量核验并发布更新。
+- **单包体积**：全量压缩快照仅约 ~190 KB（zstd），毫秒级加载入内存。
 - **合约粒度**：严格采用 `EXCHANGE.local` 具体交割期货合约代码（大写交易所代码 + 交易所官方合约代码，保留大小写、`CZCE` 三位年月及 `DCE` 月均价 `F` 尾缀）；格式与 TqSdk 具体合约代码直接兼容，也可方便对接 CTP、vn.py 等中国期货量化生态。不接受主连/指数等非具体交割合约（需先映射为具体交割合约），交易所期权与价差合约返回 `NotConcreteContract`。
 
 ---
@@ -57,7 +57,7 @@ cargo add future-meta
 
 ```toml
 [dependencies]
-future-meta = "0.12"
+future-meta = "0.13"
 ```
 
 数据 archive 不随源码或二进制分发，因此 `download` 默认启用：新用户无需先持有项目专用 `.fmeta.zst` 即可用 `load_default()` 拉取并校验最新快照。纯离线/嵌入式用户设置 `default-features = false` 退出（仅 6 个纯 Rust 直接依赖），再按需启用 `update-state`。
@@ -286,12 +286,12 @@ flowchart LR
 
 - **固定索引与缓存**：默认索引为 [manifest.json](https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json)，可通过环境变量 `FUTURE_META_CACHE_DIR` 覆盖本地缓存目录。
 - **无 SQLite 在线增量**：每日以北京时间 `18:30` 结算定稿为切日线，直接以既有 Schema 5 客户端 archive 为基线补齐缺失交易日；仅当业务字段变化时发布新的 `data-*` Release 附件，无变化时保持 archive 字节与 SHA-256 不变，仅推进状态检查点。
-- **数据版本保留与不可变语义**：每次生成的 `latest.fmeta.zst` 按 `data-<UTC时间>-<SHA前缀>` Tag 发布，协议上不覆盖既有附件，并配合仓库级 GitHub Immutable Releases 保证平台侧不可篡改；为控制发布体量，自动清理仅保留 `current_release`（当前最新）与 `previous_release`（上一版本），并在公开索引 CDN 读回一致后删除更早的已退役 `data-*` Release（每个归档文件均完整包含 `2018-01-02` 至今的全量历史）。需要长期对特定历史发布字节级复现的用户请在本地归档对应 `.fmeta.zst` 文件。
+- **数据版本保留与不可变语义**：每次生成的 `latest.fmeta.zst` 按 `data-<UTC时间>-<SHA前缀>` Tag 发布，协议上不覆盖既有附件，并配合仓库级 GitHub Immutable Releases 保证平台侧不可篡改；为控制发布体量，自动清理仅保留 `current_release`（当前最新）与 `previous_release`（上一版本），并在公开索引 CDN 读回一致后删除更早的已退役 `data-*` Release（每个归档文件均完整包含 `2016-01-04` 至今的全量历史）。需要长期对特定历史发布字节级复现的用户请在本地归档对应 `.fmeta.zst` 文件。
 - **时间字段区分**：
   - `manifest.generated_at` / `data_version`：当前 archive 生成时间（无损纳秒）；
   - `manifest.history_end` 与 `FutureMeta::last_fee_change_date`：数据包中最后一条费率版本的起始交易日（**不是**核验截止日）；
   - [update-state.json](https://raw.githubusercontent.com/zynthium/future-meta/data/update-state.json)（`schema = 2`）中的 `checked_through` 与 `last_success_at`：六所日度参数完整核验到的交易日与最近成功检查时间。
-- **Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.12.0` 为承载收敛后公开 API 与默认 `download` 的最新试运行版本；旧版 `0.10.0` 对应收敛前 API，`0.9.x` 读取时返回 `UnsupportedSchemaVersion`）。接入 Schema 5 后，日常数据更新无需升级 SDK。
+- **Wire Schema 5 兼容性**：Wire Schema 5 需要 `future-meta` `0.10+` SDK（`0.13.0` 为承载收敛后公开 API、只读 `ContractInfo` 元数据查询与默认 `download` 的最新试运行版本；旧版 `0.10.0` 对应收敛前 API，`0.9.x` 读取时返回 `UnsupportedSchemaVersion`）。接入 Schema 5 后，日常数据更新无需升级 SDK。
 
 ---
 

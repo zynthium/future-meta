@@ -34,10 +34,10 @@ description: 当用户询问或实现中国期货手续费、保证金与合约�
 
 ```toml
 [dependencies]
-future-meta = "0.12"
+future-meta = "0.13"
 ```
 
-注：本文件所述收敛后契约自 `0.11.0` 起发布，`0.12.0` 起默认启用 `download`；更早的 `0.10.0` 为收敛前的旧 API（`PreparedFee`、`fee_on`、`prepare_fees`、根导出的 `Contract`）。
+注：本文件所述收敛后契约自 `0.11.0` 起发布，`0.12.0` 起默认启用 `download`，`0.13.0` 起新增只读 `ContractInfo` 元数据查询（`contract`/`contracts`）与 Rust `TradingDate::epoch_days()`；更早的 `0.10.0` 为收敛前的旧 API（`PreparedFee`、`fee_on`、`prepare_fees`、根导出的 `Contract`）。
 
 ```rust
 use future_meta::prelude::*;

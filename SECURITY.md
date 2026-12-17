@@ -4,7 +4,7 @@
 
 | Component | Version / Branch | Security Updates |
 | --- | --- | --- |
-| `future-meta` (Rust & Python SDK) | `0.10.x` – `0.12.x` / upcoming `1.x` | Supported |
+| `future-meta` (Rust & Python SDK) | `0.10.x` – `0.13.x` / upcoming `1.x` | Supported |
 | `future-meta` (Rust & Python SDK) | `<= 0.9.x` (Wire Schema <= 4) | End of life |
 | Data distribution & updater | `data` branch / `main` workflows | Supported |
 

@@ -1,8 +1,8 @@
-# future-meta Client API（`0.12` 契约，面向 1.0 冻结）
+# future-meta Client API（`0.13` 契约，面向 1.0 冻结）
 
 `future-meta` implements the Wire Schema 5 immutable-snapshot contract, converging the entire reader surface onto two core models—**flat `ContractState`** (L1) and **compact `PreparedContract` + `Cursors`** (L2)—plus dedicated **operational diagnostics & checkpoint verification** (`ops`, L3) and **archive authoring** (`authoring`, L4). Once loaded, all queries and cursor traversals execute locally in memory with zero network access and zero hot-path heap allocations.
 
-For migrating existing `0.9.x`, `0.10.0`, or `0.11.0` codebases, see the [Version Migration Appendix](#8-version-migration-appendix). This document describes the `0.12` contract (`future-meta = "0.12"`): the older `0.10.0` release still shipped the pre-convergence API (`PreparedFee`, `fee_on`, `prepare_fees`, `Contract` re-exported at the crate root), and `0.11.0` did not enable `download` by default. The 1.0 freeze checklist lives in [提交和发布规则](releasing.md#10-冻结判定0x-试运行期间).
+For migrating existing `0.9.x`, `0.10.0`, `0.11.0`, or `0.12.0` codebases, see the [Version Migration Appendix](#8-version-migration-appendix). This document describes the `0.13` contract (`future-meta = "0.13"`): the older `0.10.0` release still shipped the pre-convergence API (`PreparedFee`, `fee_on`, `prepare_fees`, `Contract` re-exported at the crate root), `0.11.0` did not enable `download` by default, and `0.12.0` did not include `ContractInfo` queries or `TradingDate::epoch_days()`. The 1.0 freeze checklist lives in [提交和发布规则](releasing.md#10-冻结判定0x-试运行期间).
 
 ## API Layers & Choose Your Path
 
@@ -389,6 +389,12 @@ use future_meta::{ContractId, ContractSymbol, FeeSpec, Timestamp, TradingDate, T
 
 - **`download` enabled by default**: `default` changes from `[]` to `["download"]`. Downstream crates that relied on the pure-offline default build must set `default-features = false` to keep avoiding the `ureq` / `rustls` / `ring` TLS stack — and add `features = ["update-state"]` if they still need offline `ops::UpdateState` parsing. Wire Schema 5 is unchanged, so snapshots fetched either way decode identically.
 - **Canonical concrete contract symbols only**: removed `NonContractKind::MainContinuous`, `NonContractKind::Index`, and special-case `KQ.*` alias parsing (`KQ.*` now fails with `UnknownExchange` like any other unknown exchange prefix).
+
+### 0.12.0 -> 0.13.0
+
+- **Read-only static metadata queries (Rust & Python)**: added `ContractInfo` and `FutureMeta::contract(target)` / `FutureMeta::contracts()` for O(1) lookup and full-universe enumeration of static contract identity and lifecycle bounds (`listing_date`, `expiry_date`, `is_active_on`), including pre-listed, suspended, and expired contracts without fee versions.
+- **Rust date interop**: added `TradingDate::epoch_days() -> i32` (Unix epoch days with `1970-01-01 = 0`) for zero-dependency conversion with `chrono`, `time`, and `jiff`.
+- **Dependency updates & Wire Schema 5 compatibility**: upgraded internal SDK dependencies (`pyo3 0.30`, `sha2 0.11`, `zstd 0.14.5`) with zero breaking API or wire changes.
 
 ### 0.9.x -> 1.0 Migration Table
 
