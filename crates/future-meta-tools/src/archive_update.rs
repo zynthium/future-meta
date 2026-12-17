@@ -278,6 +278,594 @@ pub fn extend(
     stage(&payload, &bytes, out, checked_through, true)
 }
 
+/// Prepend reviewed, earlier historical records strictly before an approved archive's
+/// `history_start`, supporting both expired historical contracts (including multi-generation
+/// symbols) and cross-boundary surviving contracts.
+///
+/// # Errors
+/// Rejects a changed baseline, empty/invalid supplement, observations on or after
+/// `baseline.history_start`, conflicting specifications, missing/mismatched cross-boundary
+/// contracts, overlapping historical generations, or an existing destination.
+#[allow(clippy::too_many_lines)]
+pub fn prepend(
+    archive: &Path,
+    supplement: &Path,
+    expected_sha256: &str,
+    checked_through: &str,
+    out: &Path,
+) -> Result<Value> {
+    ensure!(!out.exists(), "output already exists: {}", out.display());
+    let original = std::fs::read(archive)?;
+    ensure!(
+        sha256_hex(&original) == expected_sha256,
+        "archive/checkpoint SHA mismatch"
+    );
+    let _through = parse_flexible_trading_date(checked_through)?;
+
+    let mut payload = FeeArchive::decode(&original)?;
+    let additions = FeeArchive::decode(&std::fs::read(supplement)?)?;
+    FutureMeta::from_archive(payload.clone()).context("validate baseline")?;
+    FutureMeta::from_archive(additions.clone()).context("validate supplemental archive")?;
+    ensure!(
+        !additions.contracts.is_empty() && !additions.fees.is_empty(),
+        "empty supplemental archive"
+    );
+
+    let baseline_start = payload.history_start;
+    let baseline_start_instant = payload.history_start_instant;
+    let baseline_last_fee = payload.last_fee_change_date;
+    ensure!(
+        additions.history_start < baseline_start,
+        "supplemental history_start {} is not before baseline history_start {baseline_start}",
+        additions.history_start
+    );
+    for fee in &additions.fees {
+        ensure!(
+            fee.trading_date < baseline_start && fee.effective_from < baseline_start_instant,
+            "supplemental fee ({}, {}) is not strictly before baseline history_start ({baseline_start}, {baseline_start_instant})",
+            fee.trading_date,
+            fee.effective_from
+        );
+    }
+
+    let mut supp_specs_by_id: HashMap<ContractId, Vec<&ContractSpec>> = HashMap::new();
+    for spec in &additions.specs {
+        supp_specs_by_id
+            .entry(spec.contract_id)
+            .or_default()
+            .push(spec);
+    }
+    for specs in supp_specs_by_id.values_mut() {
+        specs.sort_by_key(|s| (s.trading_date, s.effective_from));
+    }
+
+    let mut supp_fees_by_id: HashMap<ContractId, Vec<&ContractFee>> = HashMap::new();
+    for fee in &additions.fees {
+        supp_fees_by_id
+            .entry(fee.contract_id)
+            .or_default()
+            .push(fee);
+    }
+    for fees in supp_fees_by_id.values_mut() {
+        fees.sort_by_key(|f| (f.trading_date, f.effective_from));
+    }
+
+    let mut next_id = payload
+        .contracts
+        .iter()
+        .map(|c| c.id.get())
+        .max()
+        .unwrap_or(0);
+    let mut historical_contracts_added = 0usize;
+    let mut cross_boundary_contracts_merged = 0usize;
+    let mut coalesced_boundary_fees = 0usize;
+    let mut listing_dates_refined = 0usize;
+    let mut baseline_last_fee_anchor_count = payload
+        .fees
+        .iter()
+        .filter(|f| f.trading_date == baseline_last_fee)
+        .count();
+
+    for contract in &additions.contracts {
+        let listing = contract
+            .listing_date
+            .with_context(|| format!("missing supplemental listing for `{}`", contract.symbol))?;
+        let expiry = contract
+            .expiry_date
+            .with_context(|| format!("missing supplemental expiry for `{}`", contract.symbol))?;
+        ensure!(
+            listing <= expiry,
+            "invalid supplemental lifecycle for `{}`: {listing} > {expiry}",
+            contract.symbol
+        );
+        ensure!(
+            listing < baseline_start,
+            "supplemental contract `{}@{listing}` starts on/after baseline history_start {baseline_start}",
+            contract.symbol
+        );
+
+        let supp_specs = supp_specs_by_id
+            .get(&contract.id)
+            .filter(|s| !s.is_empty())
+            .with_context(|| format!("missing supplemental specs for `{}`", contract.symbol))?;
+        let supp_fees = supp_fees_by_id
+            .get(&contract.id)
+            .filter(|f| !f.is_empty())
+            .with_context(|| {
+                format!(
+                    "supplemental contract `{}` has no observed fees",
+                    contract.symbol
+                )
+            })?;
+
+        validate_supplement_contract_fees(contract, listing, expiry, supp_specs, supp_fees)?;
+
+        if expiry < baseline_start {
+            // Class A: historical expired contract.
+            ensure_disjoint_generation(&payload, &contract.symbol, listing, expiry)?;
+            let cap_td = expiry
+                .next_day()
+                .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
+            let cap_inst = exchange_hms_timestamp(expiry, 21, 0, 0)?;
+            let first_spec = supp_specs[0];
+            let last_spec = supp_specs[supp_specs.len() - 1];
+            ensure!(
+                first_spec.trading_date >= listing
+                    && last_spec.trading_date_to == Some(cap_td)
+                    && last_spec.effective_to == Some(cap_inst),
+                "incomplete supplemental specifications for `{}`",
+                contract.symbol
+            );
+
+            next_id = next_id.checked_add(1).context("contract id overflow")?;
+            let allocated = ContractId::new(next_id);
+            let mut new_contract = contract.clone();
+            new_contract.id = allocated;
+            payload.contracts.push(new_contract);
+
+            for spec in supp_specs {
+                let mut new_spec = (*spec).clone();
+                new_spec.contract_id = allocated;
+                payload.specs.push(new_spec);
+            }
+            for fee in supp_fees {
+                let mut new_fee = (*fee).clone();
+                new_fee.contract_id = allocated;
+                canonicalize_contract_fee(&mut new_fee)?;
+                payload.fees.push(new_fee);
+            }
+            historical_contracts_added += 1;
+        } else {
+            // Class B: cross-boundary surviving contract (listing < baseline_start <= expiry).
+            let (base_idx, refined_listing) = if let Some(idx) =
+                find_contract_by_identity(&payload, &contract.symbol, listing)
+            {
+                ensure!(
+                    payload.contracts[idx].expiry_date == Some(expiry),
+                    "cross-boundary contract `{}@{listing}` expiry mismatch: baseline={:?}, supplement={expiry}",
+                    contract.symbol,
+                    payload.contracts[idx].expiry_date
+                );
+                (idx, false)
+            } else {
+                // When the baseline was built without pre-boundary observations, some
+                // long-dated contracts (e.g. 18-month SR/a) recorded a clamped later
+                // listing_date (<= baseline_start) while sharing the exact same expiry_date.
+                let matches: Vec<usize> = payload
+                    .contracts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        (c.symbol == contract.symbol
+                            && c.expiry_date == Some(expiry)
+                            && c.listing_date
+                                .is_some_and(|bl| listing < bl && bl <= baseline_start))
+                        .then_some(i)
+                    })
+                    .collect();
+                ensure!(
+                    matches.len() == 1,
+                    "cross-boundary contract `{}@{listing}` (expiry {expiry}) not uniquely matched in baseline (matches={})",
+                    contract.symbol,
+                    matches.len()
+                );
+                let idx = matches[0];
+                // Verify leftward listing_date extension does not overlap any sibling generation.
+                for (other_idx, other) in payload.contracts.iter().enumerate() {
+                    if other_idx != idx && other.symbol == contract.symbol {
+                        let (Some(ol), Some(oe)) = (other.listing_date, other.expiry_date) else {
+                            bail!(
+                                "cannot refine listing_date for unbounded multi-generation symbol `{}`",
+                                contract.symbol
+                            );
+                        };
+                        ensure!(
+                            oe < listing || expiry < ol,
+                            "refined listing_date {listing} for `{}` overlaps sibling generation {ol}..={oe}",
+                            contract.symbol
+                        );
+                    }
+                }
+                payload.contracts[idx].listing_date = Some(listing);
+                (idx, true)
+            };
+            if refined_listing {
+                listing_dates_refined += 1;
+            }
+            let cid = payload.contracts[base_idx].id;
+
+            merge_cross_boundary_specs(
+                &mut payload.specs,
+                cid,
+                &contract.symbol,
+                supp_specs,
+                baseline_start,
+                baseline_start_instant,
+            )?;
+
+            let coalesced = merge_cross_boundary_fees(
+                &mut payload.fees,
+                cid,
+                &contract.symbol,
+                supp_fees,
+                baseline_start,
+                baseline_start_instant,
+                baseline_last_fee,
+                &mut baseline_last_fee_anchor_count,
+            )?;
+            if coalesced {
+                coalesced_boundary_fees += 1;
+            }
+            cross_boundary_contracts_merged += 1;
+        }
+    }
+
+    recompute_history_bounds(&mut payload)?;
+    ensure!(
+        payload.last_fee_change_date == baseline_last_fee,
+        "prepend altered last_fee_change_date: expected {baseline_last_fee}, got {}",
+        payload.last_fee_change_date
+    );
+    ensure!(
+        payload.history_start == additions.history_start,
+        "prepend history_start mismatch: expected {}, got {}",
+        additions.history_start,
+        payload.history_start
+    );
+
+    let now_nanos = i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos())
+        .context("timestamp nanoseconds out of range")?;
+    payload.generated_at = Timestamp::from_unix_nanos(now_nanos);
+    payload.canonicalize();
+    payload
+        .validate()
+        .context("validate canonical prepended archive")?;
+    FutureMeta::from_archive(payload.clone()).context("validate prepended archive")?;
+    let bytes = payload.encode()?;
+
+    let mut report = stage(&payload, &bytes, out, checked_through, true)?;
+    if let Some(obj) = report.as_object_mut() {
+        obj.insert(
+            "historical_contracts_added".to_owned(),
+            json!(historical_contracts_added),
+        );
+        obj.insert(
+            "cross_boundary_contracts_merged".to_owned(),
+            json!(cross_boundary_contracts_merged),
+        );
+        obj.insert(
+            "coalesced_boundary_fees".to_owned(),
+            json!(coalesced_boundary_fees),
+        );
+        obj.insert(
+            "listing_dates_refined".to_owned(),
+            json!(listing_dates_refined),
+        );
+    }
+    std::fs::write(
+        out.join("update-report.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(report)
+}
+
+fn canonicalize_contract_fee(fee: &mut ContractFee) -> Result<()> {
+    fee.buy_margin_percent = canonicalize_margin(fee.buy_margin_percent);
+    fee.sell_margin_percent = canonicalize_margin(fee.sell_margin_percent);
+    fee.open_fee = canonicalize_fee_spec(&fee.open_fee)?;
+    fee.close_yesterday_fee = canonicalize_fee_spec(&fee.close_yesterday_fee)?;
+    fee.close_today_fee = canonicalize_fee_spec(&fee.close_today_fee)?;
+    fee.intraday_open_fee = fee
+        .intraday_open_fee
+        .as_ref()
+        .map(canonicalize_fee_spec)
+        .transpose()?;
+    Ok(())
+}
+
+fn validate_supplement_contract_fees(
+    contract: &Contract,
+    listing: TradingDate,
+    expiry: TradingDate,
+    supp_specs: &[&ContractSpec],
+    supp_fees: &[&ContractFee],
+) -> Result<()> {
+    for fee in supp_fees {
+        let spec = supp_specs
+            .iter()
+            .find(|s| {
+                s.trading_date <= fee.trading_date
+                    && s.effective_from <= fee.effective_from
+                    && s.effective_to.is_none_or(|e| fee.effective_from < e)
+            })
+            .with_context(|| {
+                format!(
+                    "supplemental fee for `{}` on {} lacks matching spec",
+                    contract.symbol, fee.trading_date
+                )
+            })?;
+        let row = AllowedRow {
+            symbol: contract.symbol.as_str().to_owned(),
+            listing_date: Some(listing.to_string()),
+            expiry_date: Some(expiry.to_string()),
+            lot_size: spec.lot_size,
+            tick_size: spec.tick_size,
+            buy_margin_percent: fee.buy_margin_percent,
+            sell_margin_percent: fee.sell_margin_percent,
+            open_fee: fee.open_fee.clone(),
+            close_yesterday_fee: fee.close_yesterday_fee.clone(),
+            close_today_fee: fee.close_today_fee.clone(),
+            intraday_open_fee: fee.intraday_open_fee.clone(),
+            trading_status: fee.trading_status,
+            is_main_contract: false,
+            source_updated_at: None,
+        };
+        validate(
+            &row,
+            contract.symbol.exchange().as_ref(),
+            &fee.trading_date.to_string(),
+        )?;
+    }
+    Ok(())
+}
+
+fn intervals_overlap_before_date(
+    a_start: TradingDate,
+    a_end: Option<TradingDate>,
+    b_start: TradingDate,
+    b_end: Option<TradingDate>,
+    bound: TradingDate,
+) -> bool {
+    let a_hi = a_end.map_or(bound, |e| e.min(bound));
+    let b_hi = b_end.map_or(bound, |e| e.min(bound));
+    if a_start >= a_hi || b_start >= b_hi {
+        return false;
+    }
+    a_start < b_hi && b_start < a_hi
+}
+
+fn intervals_overlap_before_instant(
+    a_start: Timestamp,
+    a_end: Option<Timestamp>,
+    b_start: Timestamp,
+    b_end: Option<Timestamp>,
+    bound: Timestamp,
+) -> bool {
+    let a_hi = a_end.map_or(bound, |e| e.min(bound));
+    let b_hi = b_end.map_or(bound, |e| e.min(bound));
+    if a_start >= a_hi || b_start >= b_hi {
+        return false;
+    }
+    a_start < b_hi && b_start < a_hi
+}
+
+fn merge_cross_boundary_specs(
+    payload_specs: &mut Vec<ContractSpec>,
+    cid: ContractId,
+    symbol: &ContractSymbol,
+    supp_specs: &[&ContractSpec],
+    baseline_start: TradingDate,
+    baseline_start_instant: Timestamp,
+) -> Result<()> {
+    let mut base_indices: Vec<usize> = payload_specs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s.contract_id == cid).then_some(i))
+        .collect();
+    ensure!(
+        !base_indices.is_empty(),
+        "cross-boundary contract `{symbol}` has no specs in baseline"
+    );
+    base_indices.sort_by_key(|&i| {
+        (
+            payload_specs[i].trading_date,
+            payload_specs[i].effective_from,
+        )
+    });
+
+    // Verify every overlapping interval strictly before baseline_start has identical (lot_size, tick_size).
+    for &s in supp_specs {
+        for &bi in &base_indices {
+            let b = &payload_specs[bi];
+            let date_overlap = intervals_overlap_before_date(
+                s.trading_date,
+                s.trading_date_to,
+                b.trading_date,
+                b.trading_date_to,
+                baseline_start,
+            );
+            let inst_overlap = intervals_overlap_before_instant(
+                s.effective_from,
+                s.effective_to,
+                b.effective_from,
+                b.effective_to,
+                baseline_start_instant,
+            );
+            if date_overlap || inst_overlap {
+                ensure!(
+                    s.lot_size == b.lot_size && s.tick_size == b.tick_size,
+                    "conflicting specification for cross-boundary contract `{symbol}` before {baseline_start}: baseline=({}, {}), supplement=({}, {})",
+                    b.lot_size,
+                    b.tick_size,
+                    s.lot_size,
+                    s.tick_size
+                );
+            }
+        }
+    }
+
+    let first_base_idx = base_indices[0];
+    let b0_td = payload_specs[first_base_idx].trading_date;
+    let b0_inst = payload_specs[first_base_idx].effective_from;
+
+    let mut pre_specs: Vec<ContractSpec> = Vec::new();
+    for &s in supp_specs {
+        if s.trading_date < b0_td || s.effective_from < b0_inst {
+            ensure!(
+                s.trading_date < b0_td && s.effective_from < b0_inst,
+                "misaligned supplemental spec boundary for cross-boundary contract `{symbol}`"
+            );
+            let mut cloned = s.clone();
+            cloned.contract_id = cid;
+            pre_specs.push(cloned);
+        }
+    }
+
+    if let Some(last_pre) = pre_specs.last_mut() {
+        ensure!(
+            last_pre.trading_date_to.is_none_or(|dt| dt >= b0_td)
+                && last_pre.effective_to.is_none_or(|et| et >= b0_inst),
+            "supplemental specs for cross-boundary contract `{symbol}` leave a gap before baseline spec ({b0_td}, {b0_inst})"
+        );
+        last_pre.trading_date_to = Some(b0_td);
+        last_pre.effective_to = Some(b0_inst);
+
+        if last_pre.lot_size == payload_specs[first_base_idx].lot_size
+            && last_pre.tick_size == payload_specs[first_base_idx].tick_size
+        {
+            let coalesced_td = last_pre.trading_date;
+            let coalesced_inst = last_pre.effective_from;
+            payload_specs[first_base_idx].trading_date = coalesced_td;
+            payload_specs[first_base_idx].effective_from = coalesced_inst;
+            pre_specs.pop();
+        }
+        payload_specs.extend(pre_specs);
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_cross_boundary_fees(
+    payload_fees: &mut Vec<ContractFee>,
+    cid: ContractId,
+    symbol: &ContractSymbol,
+    supp_fees: &[&ContractFee],
+    baseline_start: TradingDate,
+    baseline_start_instant: Timestamp,
+    baseline_last_fee: TradingDate,
+    baseline_last_fee_anchor_count: &mut usize,
+) -> Result<bool> {
+    let base_first_idx = payload_fees
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.contract_id == cid)
+        .min_by_key(|(_, f)| (f.trading_date, f.effective_from))
+        .map(|(i, _)| i)
+        .with_context(|| format!("cross-boundary contract `{symbol}` has no fees in baseline"))?;
+
+    let mut canonical_supp: Vec<ContractFee> = Vec::with_capacity(supp_fees.len());
+    for &f in supp_fees {
+        let mut cloned = f.clone();
+        cloned.contract_id = cid;
+        canonicalize_contract_fee(&mut cloned)?;
+        canonical_supp.push(cloned);
+    }
+
+    let base_first_td = payload_fees[base_first_idx].trading_date;
+    let base_first_inst = payload_fees[base_first_idx].effective_from;
+    let last_supp = canonical_supp
+        .last()
+        .context("empty supplemental fees for cross-boundary contract")?;
+    ensure!(
+        last_supp.trading_date < base_first_td && last_supp.effective_from < base_first_inst,
+        "supplemental fee ({}, {}) for cross-boundary contract `{symbol}` does not precede baseline first fee ({base_first_td}, {base_first_inst})",
+        last_supp.trading_date,
+        last_supp.effective_from
+    );
+
+    // Only treat the boundary as contiguous when the baseline contract starts at
+    // `baseline_start` and the supplement's final version reaches or passes that
+    // seam on BOTH trading-date and instant axes. Any earlier end bound is an
+    // explicit pre-boundary gap, and any `base_first_td > baseline_start` has a
+    // baseline-defined post-start gap that must never be filled.
+    let starts_at_baseline = base_first_td == baseline_start;
+    let reaches_td = last_supp
+        .trading_date_to
+        .is_none_or(|td| td >= base_first_td);
+    let reaches_inst = last_supp
+        .effective_to
+        .is_none_or(|inst| inst >= base_first_inst);
+    let contiguous_with_baseline = starts_at_baseline && reaches_td && reaches_inst;
+    let preserves_last_fee_anchor =
+        base_first_td != baseline_last_fee || *baseline_last_fee_anchor_count > 1;
+
+    if contiguous_with_baseline
+        && preserves_last_fee_anchor
+        && equal_fee_state(last_supp, &payload_fees[base_first_idx])?
+    {
+        if base_first_td == baseline_last_fee {
+            *baseline_last_fee_anchor_count -= 1;
+        }
+        let new_td = last_supp.trading_date;
+        let new_inst = last_supp.effective_from;
+        payload_fees[base_first_idx].trading_date = new_td;
+        payload_fees[base_first_idx].effective_from = new_inst;
+        canonical_supp.pop();
+        payload_fees.extend(canonical_supp);
+        Ok(true)
+    } else {
+        // Truncate only downward so explicit gaps on either axis are preserved and
+        // supplemental history never extends into `>= baseline_start` gaps.
+        let (cap_td, cap_inst) = if starts_at_baseline {
+            (base_first_td, base_first_inst)
+        } else {
+            (baseline_start, baseline_start_instant)
+        };
+        let last_mut = canonical_supp
+            .last_mut()
+            .context("empty supplemental fees for cross-boundary contract")?;
+        let new_td_to = last_mut.trading_date_to.map_or(cap_td, |td| td.min(cap_td));
+        let new_eff_to = last_mut
+            .effective_to
+            .map_or(cap_inst, |inst| inst.min(cap_inst));
+        ensure!(
+            last_mut.trading_date < new_td_to && last_mut.effective_from < new_eff_to,
+            "capped supplemental fee end ({new_td_to}, {new_eff_to}) invalid for `{symbol}`"
+        );
+        last_mut.trading_date_to = Some(new_td_to);
+        last_mut.effective_to = Some(new_eff_to);
+        payload_fees.extend(canonical_supp);
+        Ok(false)
+    }
+}
+
+fn equal_fee_state(left: &ContractFee, right: &ContractFee) -> Result<bool> {
+    Ok(equal_canonical_fee(&left.open_fee, &right.open_fee)?
+        && equal_canonical_fee(&left.close_yesterday_fee, &right.close_yesterday_fee)?
+        && equal_canonical_fee(&left.close_today_fee, &right.close_today_fee)?
+        && match (&left.intraday_open_fee, &right.intraday_open_fee) {
+            (None, None) => true,
+            (Some(a), Some(b)) => equal_canonical_fee(a, b)?,
+            _ => false,
+        }
+        && canonicalize_margin(left.buy_margin_percent)
+            == canonicalize_margin(right.buy_margin_percent)
+        && canonicalize_margin(left.sell_margin_percent)
+            == canonicalize_margin(right.sell_margin_percent)
+        && left.trading_status == right.trading_status)
+}
+
 fn ensure_disjoint_generation(
     archive: &FeeArchive,
     symbol: &ContractSymbol,

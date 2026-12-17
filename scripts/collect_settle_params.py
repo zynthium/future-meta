@@ -34,6 +34,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import date, timedelta
+from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
@@ -67,6 +68,59 @@ CSV_COLUMNS = [
 ]
 
 INE_PRODUCTS = frozenset({"sc", "nr", "lu", "bc", "ec"})
+REPO_ROOT = Path(__file__).resolve().parents[1]
+OFFICIAL_RULES_PATH = REPO_ROOT / "config/official-rules.json"
+CZCE_LEGACY_CLOSE_TODAY_PATH = REPO_ROOT / "config/czce-historical-close-today-2016-2017.json"
+CZCE_NUMERIC_CLOSE_TODAY_START = "2017-06-23"
+
+
+@lru_cache(maxsize=4)
+def _approved_historical_closed_weekdays(year: int) -> frozenset:
+    rules = json.loads(OFFICIAL_RULES_PATH.read_text(encoding="utf-8"))
+    entry = (rules.get("lifecycle_calendars") or {}).get(str(year))
+    if not entry or entry.get("assumption") is not None:
+        raise ValueError(f"No verified official historical calendar for year {year}")
+    return frozenset(date.fromisoformat(d) for d in entry["closed_weekdays"])
+
+
+@lru_cache(maxsize=2)
+def _czce_legacy_close_today_rules() -> tuple:
+    payload = json.loads(CZCE_LEGACY_CLOSE_TODAY_PATH.read_text(encoding="utf-8"))
+    return tuple(payload.get("surcharge_rules") or ())
+
+
+def _resolve_czce_legacy_close_today_fee(
+    date_str: str,
+    variety: str,
+    open_fee: Optional[float],
+    fee_type: str,
+    half_flag: str,
+) -> float:
+    flag = half_flag.strip().upper()
+    if flag not in {"Y", "N"}:
+        raise ValueError(f"Invalid CZCE legacy close-today flag {half_flag!r} on {date_str} {variety}")
+    matches = [
+        rule for rule in _czce_legacy_close_today_rules()
+        if rule["product"] == variety
+        and rule["effective_from"] <= date_str < rule["effective_to_exclusive"]
+    ]
+    if len(matches) > 1:
+        raise ValueError(f"Overlapping CZCE legacy close-today rules for {variety} on {date_str}")
+    if flag == "Y":
+        if matches:
+            raise ValueError(f"CZCE legacy flag Y conflicts with surcharge rule for {variety} on {date_str}")
+        return 0.0
+    if matches:
+        rule = matches[0]
+        if rule["fee_type"] != fee_type:
+            raise ValueError(
+                f"CZCE legacy close-today fee_type mismatch for {variety} on {date_str}: "
+                f"table={fee_type!r}, rule={rule['fee_type']!r}"
+            )
+        return float(rule["close_today_fee"])
+    if open_fee is None:
+        raise ValueError(f"Missing CZCE open_fee for {variety} on {date_str}")
+    return open_fee
 
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -884,6 +938,12 @@ def trading_days(start: str, end: str, store: RawStore) -> List[str]:
     month = first.replace(day=1)
     holidays = set()
     while month <= last:
+        if month < date(2017, 1, 1):
+            # CFFEX index_6782.xml begins in 2017-01; pre-2017 months use the
+            # triple-verified official exchange holiday calendars (SHFE/DCE/CZCE).
+            holidays.update(_approved_historical_closed_weekdays(month.year))
+            month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+            continue
         period = month.strftime("%Y-%m")
         url = f"http://www.cffex.com.cn/sj/jyrl/{month:%Y%m}/index_6782.xml"
         body = store.get("CALENDAR", None, url, key=period)
@@ -1116,7 +1176,13 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
     # table. Parse it directly instead of substituting a previously derived CSV.
     if html_url in store.index:
         url = html_url
-    text = store.get("CZCE", date_str, url).decode("utf-8-sig")
+    raw_body = store.get("CZCE", date_str, url)
+    try:
+        text = raw_body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if date_str >= "2018-01-01":
+            raise
+        text = raw_body.decode("gbk")
     source_date = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
     if not source_date or source_date.group(1) != date_str:
         raise ValueError(f"CZCE official table date mismatch: {date_str}")
@@ -1150,21 +1216,33 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
 
     symbol_col = find_col(["合约代码", "品种合约"])
     settle_col = find_col(["当日结算价", "结算价"])
+    buy_margin_col = find_col(["买交易保证金率"])
+    sell_margin_col = find_col(["卖交易保证金率"])
     margin_col = find_col(["交易保证金率", "保证金率"])
     trade_fee_col = find_col(["交易手续费"])
     fee_style_col = find_col(["手续费收取方式"])
-    close_today_col = find_col(["日内平今仓交易手续费", "平今手续费", "平今仓"])
+    close_today_col = find_col(["日内平今仓交易手续费", "平今仓手续费"])
+    half_close_today_col = find_col(["平今手续费减半"])
     deliv_col = find_col(["交割手续费"])
 
-    if any(column is None for column in (symbol_col, margin_col, trade_fee_col, close_today_col)):
+    has_margin = (buy_margin_col is not None and sell_margin_col is not None) or margin_col is not None
+    use_legacy_close_today = (
+        close_today_col is None
+        and half_close_today_col is not None
+        and date_str < CZCE_NUMERIC_CLOSE_TODAY_START
+    )
+    if symbol_col is None or not has_margin or trade_fee_col is None or (close_today_col is None and not use_legacy_close_today):
         raise ValueError(f"CZCE required official columns missing: {date_str}")
 
+    min_row_len = max(
+        c for c in (symbol_col, buy_margin_col, sell_margin_col, margin_col) if c is not None
+    )
     records = []
     for line in lines[header_idx + 1 :]:
         if "小计" in line or "合计" in line or "总计" in line:
             continue
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) <= max(symbol_col, margin_col):
+        if len(parts) <= min_row_len:
             continue
 
         symbol = parts[symbol_col]
@@ -1174,7 +1252,12 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
         variety_match = re.match(r"^([A-Za-z]+)", symbol)
         variety = variety_match.group(1).upper() if variety_match else ""
 
-        margin_val = clean_num(parts[margin_col])
+        if buy_margin_col is not None and sell_margin_col is not None:
+            buy_margin_val = clean_num(parts[buy_margin_col])
+            sell_margin_val = clean_num(parts[sell_margin_col])
+        else:
+            buy_margin_val = clean_num(parts[margin_col])
+            sell_margin_val = buy_margin_val
         settle_val = clean_num(parts[settle_col]) if settle_col is not None else None
 
         style_val = parts[fee_style_col] if fee_style_col is not None and len(parts) > fee_style_col else ""
@@ -1187,7 +1270,13 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
             raise ValueError(f"Unknown CZCE fee mode: {style_val!r} on {date_str}")
         open_fee = clean_num(parts[trade_fee_col]) if trade_fee_col is not None and len(parts) > trade_fee_col else None
         close_yesterday_fee = open_fee
-        close_today_fee = clean_num(parts[close_today_col]) if close_today_col is not None and len(parts) > close_today_col else None
+        if use_legacy_close_today:
+            half_val = parts[half_close_today_col] if len(parts) > half_close_today_col else ""
+            close_today_fee = _resolve_czce_legacy_close_today_fee(
+                date_str, variety, open_fee, fee_type, half_val
+            )
+        else:
+            close_today_fee = clean_num(parts[close_today_col]) if close_today_col is not None and len(parts) > close_today_col else None
         deliv_fee = clean_num(parts[deliv_col]) if deliv_col is not None and len(parts) > deliv_col else None
 
         records.append({
@@ -1195,10 +1284,10 @@ def fetch_czce(date_str: str, store: RawStore) -> List[dict]:
             "exchange": "CZCE",
             "symbol": symbol,
             "variety": variety,
-            "buy_margin_percent": margin_val,
-            "sell_margin_percent": margin_val,
-            "hedge_buy_margin_percent": margin_val,
-            "hedge_sell_margin_percent": margin_val,
+            "buy_margin_percent": buy_margin_val,
+            "sell_margin_percent": sell_margin_val,
+            "hedge_buy_margin_percent": buy_margin_val,
+            "hedge_sell_margin_percent": sell_margin_val,
             "settle_price": settle_val,
             "fee_type": fee_type,
             "open_fee": open_fee,

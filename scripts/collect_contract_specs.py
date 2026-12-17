@@ -562,10 +562,11 @@ def build_contracts_meta(args):
             if exchange == "CFFEX" and m_cffex:
                 deliv_year = 2000 + int(m_cffex.group(2))
             elif exchange == "CZCE" and m_czce:
-                decade = 2020 if last >= "2020" else 2010
-                deliv_year = decade + int(m_czce.group(2))
-                if deliv_year < 2020:
-                    deliv_year += 10
+                obs_year = int(last[:4]) if last else (int(listing[:4]) if listing else 2020)
+                y_digit = int(m_czce.group(2))
+                candidates = [obs_year, obs_year + 1, obs_year - 1, obs_year + 2]
+                matching = [c for c in candidates if c % 10 == y_digit]
+                deliv_year = matching[0] if matching else ((obs_year // 10) * 10 + y_digit)
             elif exchange in ("DCE", "GFEX") and m_other:
                 deliv_year = 2000 + int(m_other.group(2))
 

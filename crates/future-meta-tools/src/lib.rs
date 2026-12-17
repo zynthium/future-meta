@@ -60,6 +60,19 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Prepend reviewed, earlier historical records before an approved archive's `history_start`.
+    PrependArchive {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        supplement: PathBuf,
+        #[arg(long)]
+        baseline_sha256: String,
+        #[arg(long)]
+        checked_through: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     #[cfg(feature = "sqlite-tools")]
     UpdateCollected {
         #[arg(long)]
@@ -140,46 +153,44 @@ pub fn run() -> anyhow::Result<()> {
             archive,
             input,
             out,
-        } => {
-            let report = archive_update::update(&archive, &input, &out)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
-        }
+        } => print_json(&archive_update::update(&archive, &input, &out)?),
         Command::ExtendArchive {
             archive,
             supplement,
             baseline_sha256,
             checked_through,
             out,
-        } => {
-            let report = archive_update::extend(
-                &archive,
-                &supplement,
-                &baseline_sha256,
-                &checked_through,
-                &out,
-            )?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
-        }
+        } => print_json(&archive_update::extend(
+            &archive,
+            &supplement,
+            &baseline_sha256,
+            &checked_through,
+            &out,
+        )?),
+        Command::PrependArchive {
+            archive,
+            supplement,
+            baseline_sha256,
+            checked_through,
+            out,
+        } => print_json(&archive_update::prepend(
+            &archive,
+            &supplement,
+            &baseline_sha256,
+            &checked_through,
+            &out,
+        )?),
         #[cfg(feature = "sqlite-tools")]
         Command::UpdateCollected { db, delta, out } => {
-            let report = update_collected::update_collected(&db, &delta, &out)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
+            print_json(&update_collected::update_collected(&db, &delta, &out)?)
         }
         #[cfg(feature = "sqlite-tools")]
-        Command::CompactSeed { db, out } => {
-            let report = compact::compact_seed(&db, &out)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
-        }
+        Command::CompactSeed { db, out } => print_json(&compact::compact_seed(&db, &out)?),
         #[cfg(feature = "sqlite-tools")]
         Command::VerifyCollected { db, out } => {
             let report = rebuild::verify(&db)?;
             std::fs::write(out, serde_json::to_vec_pretty(&report)?)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(())
+            print_json(&report)
         }
         #[cfg(feature = "sqlite-tools")]
         Command::RebuildCollected {
@@ -187,16 +198,12 @@ pub fn run() -> anyhow::Result<()> {
             settle_dir,
             settlement_sources,
             out,
-        } => {
-            let result = rebuild::rebuild(&rebuild::RebuildOptions {
-                metadata_dir,
-                settle_dir,
-                settlement_sources,
-                out,
-            })?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
-            Ok(())
-        }
+        } => print_json(&rebuild::rebuild(&rebuild::RebuildOptions {
+            metadata_dir,
+            settle_dir,
+            settlement_sources,
+            out,
+        })?),
         #[cfg(feature = "sqlite-tools")]
         Command::Export { db, out } => export::export_archive(&db, &out),
         #[cfg(feature = "sqlite-tools")]
@@ -221,6 +228,11 @@ pub fn run() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+fn print_json<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -310,6 +322,23 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(extend.command, Command::ExtendArchive { .. }));
+
+        let prepend = Cli::try_parse_from([
+            "future-meta-tools",
+            "prepend-archive",
+            "--archive",
+            "/tmp/latest.fmeta.zst",
+            "--supplement",
+            "/tmp/prepend.fmeta.zst",
+            "--baseline-sha256",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--checked-through",
+            "2026-12-10",
+            "--out",
+            "/tmp/prepended",
+        ])
+        .unwrap();
+        assert!(matches!(prepend.command, Command::PrependArchive { .. }));
     }
 
     #[cfg(not(feature = "sqlite-tools"))]

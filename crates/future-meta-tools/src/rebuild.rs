@@ -314,11 +314,16 @@ fn build(options: &RebuildOptions, temporary: &Path) -> Result<Value> {
             exchange.to_lowercase(),
             if exchange == "CFFEX" { "_daily" } else { "" }
         );
+        let path = options.settle_dir.join(&name);
+        let unlaunched = (exchange == "GFEX" && sources.through.as_str() < "2022-12-22")
+            || (exchange == "INE" && sources.through.as_str() < "2018-03-26");
+        if unlaunched && !sources.csv_files.contains_key(&name) && !path.exists() {
+            continue;
+        }
         ensure!(
             sources.csv_files.contains_key(&name),
             "unverified CSV {name}"
         );
-        let path = options.settle_dir.join(name);
         let input_id = retain_input(&tx, &path)?;
         for (index, result) in csv::Reader::from_path(path)?
             .deserialize::<Row>()

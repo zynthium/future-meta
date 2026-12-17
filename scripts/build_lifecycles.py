@@ -33,6 +33,7 @@ ASSUMED_2027_CLOSURES = (
     ("2027-09-15", "2027-09-15"),
     ("2027-10-01", "2027-10-07"),
 )
+OBSERVED_ONLY = False
 ASSUME_2027_HOLIDAYS = False
 CALENDAR_ASSUMPTION = json.dumps({
     "source": "user_provided_holiday_assumptions",
@@ -87,15 +88,27 @@ def load_trading_days():
                         if "休市" in title or "节" in title or "假" in title:
                             cffex_holidays.add(doc.findtext("pubdate").strip())
 
+    # Include verified historical exchange holiday calendars (e.g. 2015-2016)
+    # from config/official-rules.json when assumption is None.
+    min_year = 2017
+    if RULES_PATH.exists():
+        rules_data = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+        for yr_str, cal in (rules_data.get("lifecycle_calendars") or {}).items():
+            if cal.get("assumption") is None and yr_str.isdigit():
+                yr_num = int(yr_str)
+                if yr_num < min_year:
+                    min_year = yr_num
+                cffex_holidays.update(cal.get("closed_weekdays") or ())
+
     days = set()
-    # 2020-01-01 to 2026-10-15 exact settlement observations across all exchanges
+    # Exact settlement observations across all exchanges
     for p in SETTLE_DIR.glob("*_settle_params.csv"):
         with open(p, encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 days.add(r["date"])
 
-    # 2017-01-01 to 2026-12-31 weekdays excluding official exchange holidays
-    cur = date(2017, 1, 1)
+    # min_year-01-01 to 2026-12-31 weekdays excluding official exchange holidays
+    cur = date(min_year, 1, 1)
     end_2026 = date(2026, 12, 31)
     while cur <= end_2026:
         iso = cur.isoformat()
@@ -200,9 +213,9 @@ def build_cffex_lifecycle(observations):
             elif ev == "最后交易日":
                 cal_expiry[sym] = {"date": pdate, "url": url, "sha256": sha, "raw_path": raw_path}
 
-    # Combined set of all observed CFFEX futures and all calendar-stated CFFEX futures
+    # Combined set of all observed CFFEX futures and (unless --observed-only) calendar-stated CFFEX futures
     cffex_observed = {full[6:] for full in observations if full.startswith("CFFEX.")}
-    all_cffex = sorted(all_cal_symbols | cffex_observed)
+    all_cffex = sorted(cffex_observed if OBSERVED_ONLY else (all_cal_symbols | cffex_observed))
 
     rows = []
     for sym in all_cffex:
@@ -211,7 +224,7 @@ def build_cffex_lifecycle(observations):
             continue
         prod, yy, mm = m.group(1), int(m.group(2)), int(m.group(3))
         year = 2000 + yy
-        if year < 2018:
+        if year < 2016:
             continue
         month = mm
         is_bond = prod in ("T", "TF", "TS", "TL")
@@ -332,6 +345,9 @@ def build_cffex_lifecycle(observations):
 
 def build_gfex_lifecycle(observations):
     raw_path = EVIDENCE_DIR / "f58f1b90262132b875cb47fa52163b044b87e63b15bfd78c401169c734685a26.json"
+    if not raw_path.exists() and not any(full.startswith("GFEX.") for full in observations):
+        print("Skipping GFEX lifecycle (no GFEX observations in settle_dir)")
+        return
     data = json.loads(raw_path.read_bytes())
     cal_sha = "f58f1b90262132b875cb47fa52163b044b87e63b15bfd78c401169c734685a26"
     cal_url = "http://www.gfex.com.cn/u/interfacesWebTpTradingCalendar/loadList"
@@ -450,8 +466,18 @@ def build_gfex_lifecycle(observations):
         writer.writerows(rows)
     print(f"Generated {out_path} with {len(rows)} GFEX event rows for {len(all_gfex)} contracts")
 
+def _find_spec_manifest(prefix, default_name):
+    preferred = EVIDENCE_DIR / default_name
+    if preferred.exists():
+        return preferred
+    matches = sorted(EVIDENCE_DIR.glob(f"{prefix}-product-spec-*.tsv"))
+    if not matches:
+        raise FileNotFoundError(f"Missing {prefix} product spec manifest in {EVIDENCE_DIR}")
+    return matches[-1]
+
+
 def build_dce_lifecycle(observations):
-    spec_rows = list(csv.DictReader(open(EVIDENCE_DIR / "dce-product-spec-202001-202610.tsv", encoding="utf-8"), delimiter="\t"))
+    spec_rows = list(csv.DictReader(open(_find_spec_manifest("dce", "dce-product-spec-202001-202610.tsv"), encoding="utf-8"), delimiter="\t"))
     spec_by_prod = {r["product"]: r for r in spec_rows}
 
     special_launch_dates = {
@@ -572,10 +598,16 @@ def build_dce_lifecycle(observations):
         if not spec:
             raise ValueError(f"Missing DCE product spec for {prod}")
 
-        # Expiry date calculation
+        # Expiry date calculation (DCE jd switched from 10th trading day to
+        # 4th-to-last trading day starting from jd1703).
+        def is_4th_to_last(p, y, m):
+            if p == "jd":
+                return (y, m) >= (2017, 3)
+            return p in ("eb", "eg", "pg", "lg", "bz", "lh")
+
         if sym in holiday_adjustments:
             expiry = holiday_adjustments[sym]
-        elif prod in ("eb", "eg", "pg", "lg", "bz", "jd", "lh"):
+        elif is_4th_to_last(prod, year, month):
             expiry = get_4th_to_last_trading_day(year, month)
         else:
             expiry = get_nth_trading_day(year, month, 10)
@@ -589,7 +621,7 @@ def build_dce_lifecycle(observations):
         if prod in special_launch_dates:
             launch_d = special_launch_dates[prod]
             # Prior contract expiry
-            if prod in ("eb", "eg", "pg", "lg", "bz", "jd", "lh"):
+            if is_4th_to_last(prod, year - 1, month):
                 prior_exp = get_4th_to_last_trading_day(year - 1, month)
             else:
                 prior_exp = get_nth_trading_day(year - 1, month, 10)
@@ -600,7 +632,7 @@ def build_dce_lifecycle(observations):
             else:
                 listing = rolling_list
         else:
-            if prod in ("eb", "eg", "pg", "lg", "bz", "jd", "lh"):
+            if is_4th_to_last(prod, year - 1, month):
                 prior_exp = get_4th_to_last_trading_day(year - 1, month)
             else:
                 prior_exp = get_nth_trading_day(year - 1, month, 10)
@@ -690,7 +722,7 @@ def build_dce_lifecycle(observations):
     print(f"Generated {out_path} with {len(rows)} DCE event rows")
 
 def build_czce_lifecycle(observations):
-    spec_rows = list(csv.DictReader(open(EVIDENCE_DIR / "czce-product-spec-202001-202610.tsv", encoding="utf-8"), delimiter="\t"))
+    spec_rows = list(csv.DictReader(open(_find_spec_manifest("czce", "czce-product-spec-202001-202610.tsv"), encoding="utf-8"), delimiter="\t"))
     spec_by_prod = {r["product"]: r for r in spec_rows}
     evidence_files = {p.stem: p.name for p in EVIDENCE_DIR.iterdir() if p.is_file()}
 
@@ -709,70 +741,77 @@ def build_czce_lifecycle(observations):
     }
 
     special_contract_listing_evidence = {
-        "LR011": {
+        ("ZC605", 2016): {
+            "date": "2015-05-18",
+            "url": "https://www.czce.com.cn/cn/rootfiles/2015/05/08/1425547808690959-1425547808761440.pdf",
+            "sha256": "492ed3d98b777e652e49a3a40eade3e0d33eb75fc8f6d19a48854664c7bb1066",
+            "raw_path": "492ed3d98b777e652e49a3a40eade3e0d33eb75fc8f6d19a48854664c7bb1066.pdf",
+            "kind": "official_listing_notice",
+        },
+        ("LR011", 2020): {
             "date": "2020-07-15",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2020/07/1593526781274908.htm",
             "sha256": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006",
             "raw_path": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006.html",
             "kind": "official_listing_notice",
         },
-        "LR101": {
+        ("LR101", 2021): {
             "date": "2020-07-15",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2020/07/1593526781274908.htm",
             "sha256": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006",
             "raw_path": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006.html",
             "kind": "official_listing_notice",
         },
-        "LR103": {
+        ("LR103", 2021): {
             "date": "2020-07-15",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2020/07/1593526781274908.htm",
             "sha256": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006",
             "raw_path": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006.html",
             "kind": "official_listing_notice",
         },
-        "LR105": {
+        ("LR105", 2021): {
             "date": "2020-07-15",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2020/07/1593526781274908.htm",
             "sha256": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006",
             "raw_path": "0fc497e08942d94376d7dd187edc537051af6637d58443b085a7bc53fb830006.html",
             "kind": "official_listing_notice",
         },
-        "RS701": {
+        ("RS701", 2027): {
             "date": "2026-09-16",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/9/5c7915355ee1481fb465afbc67e1b0e1.htm",
             "sha256": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c",
             "raw_path": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c.html",
             "kind": "official_listing_notice",
         },
-        "RS703": {
+        ("RS703", 2027): {
             "date": "2026-09-16",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/9/5c7915355ee1481fb465afbc67e1b0e1.htm",
             "sha256": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c",
             "raw_path": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c.html",
             "kind": "official_listing_notice",
         },
-        "RS706": {
+        ("RS706", 2027): {
             "date": "2026-09-16",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/9/5c7915355ee1481fb465afbc67e1b0e1.htm",
             "sha256": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c",
             "raw_path": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c.html",
             "kind": "official_listing_notice",
         },
-        "RS707": {
+        ("RS707", 2027): {
             "date": "2026-09-16",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/9/5c7915355ee1481fb465afbc67e1b0e1.htm",
             "sha256": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c",
             "raw_path": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c.html",
             "kind": "official_listing_notice",
         },
-        "RS709": {
+        ("RS709", 2027): {
             "date": "2026-09-16",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/9/5c7915355ee1481fb465afbc67e1b0e1.htm",
             "sha256": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c",
             "raw_path": "e1cbd2a2d3a755cac3d85ac6155d59a47c45278368a1ce99ad17c83bee27d28c.html",
             "kind": "official_listing_notice",
         },
-        "PK505": {
+        ("PK505", 2025): {
             "date": "2024-06-03",
             "url": "http://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2024/05/1715233012347150.htm",
             "sha256": "7be9f4ccde6b79f825e124b244a51d20f8e082b1bc59a01f68e5f9cf1c6fbd0d",
@@ -800,8 +839,8 @@ def build_czce_lifecycle(observations):
         if not spec:
             raise ValueError(f"Missing CZCE product spec for {prod}")
 
-        # Expiry date calculation: ZC is 5th trading day, others 10th
-        nth_expiry = 5 if prod == "ZC" else 10
+        # Expiry date calculation: ZC and legacy TC are 5th trading day, others 10th
+        nth_expiry = 5 if prod in ("ZC", "TC") else 10
         expiry = get_nth_trading_day(year, month, nth_expiry)
         if ob["last"] > expiry:
             expiry = ob["last"]
@@ -821,8 +860,9 @@ def build_czce_lifecycle(observations):
         else:
             listing = rolling_list
 
-        if sym in special_contract_listing_evidence:
-            listing = special_contract_listing_evidence[sym]["date"]
+        special_key = (sym, year)
+        if special_key in special_contract_listing_evidence:
+            listing = special_contract_listing_evidence[special_key]["date"]
 
         if ob["first"] < listing:
             listing = ob["first"]
@@ -830,8 +870,8 @@ def build_czce_lifecycle(observations):
             listing = expiry
 
         # Event 1: Listing event
-        if sym in special_contract_listing_evidence:
-            ev = special_contract_listing_evidence[sym]
+        if special_key in special_contract_listing_evidence:
+            ev = special_contract_listing_evidence[special_key]
             l_url = ev["url"]
             l_sha = ev["sha256"]
             l_raw = ev["raw_path"]
@@ -887,17 +927,20 @@ def build_czce_lifecycle(observations):
     print(f"Generated {out_path} with {len(rows)} CZCE event rows")
 
 def main():
-    global EVIDENCE_DIR, SETTLE_DIR, RULES_PATH, ASSUME_2027_HOLIDAYS, TRADING_DAYS, TRADING_DAYS_SET
+    global EVIDENCE_DIR, SETTLE_DIR, RULES_PATH, ASSUME_2027_HOLIDAYS, OBSERVED_ONLY, TRADING_DAYS, TRADING_DAYS_SET
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, default=EVIDENCE_DIR)
     parser.add_argument("--settle-dir", type=Path, default=SETTLE_DIR)
     parser.add_argument("--rules", type=Path, default=RULES_PATH)
+    parser.add_argument("--observed-only", action="store_true",
+                        help="Emit CFFEX lifecycle rows only for contracts observed in settle_dir")
     parser.add_argument("--assume-2027-holidays", action="store_true",
                         help="Use the user-provided provisional 2027 closures; label inferred expiry dates separately")
     args = parser.parse_args()
     EVIDENCE_DIR = args.evidence_dir
     SETTLE_DIR = args.settle_dir
     RULES_PATH = args.rules
+    OBSERVED_ONLY = args.observed_only
     TRADING_DAYS = load_trading_days()
     TRADING_DAYS_SET = set(TRADING_DAYS)
     ASSUME_2027_HOLIDAYS = args.assume_2027_holidays

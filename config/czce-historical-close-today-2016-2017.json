@@ -1,0 +1,152 @@
+{
+  "schema": 1,
+  "scope": {
+    "exchange": "CZCE",
+    "valid_from": "2016-01-04",
+    "valid_to_exclusive": "2017-06-23",
+    "rationale": "Before 2017-06-23, CZCE FutureDataClearParams.txt reported only a boolean column `平今手续费减半` (Y/N) rather than numeric `平今仓手续费`. Verified across the 2017-06-22 -> 2017-06-23 transition: Y denotes close-today exemption (0.0 CNY/lot); N defaults to open_fee unless an official close-today surcharge rule below is active."
+  },
+  "surcharge_rules": [
+    {
+      "product": "FG",
+      "effective_from": "2016-10-27",
+      "effective_to_exclusive": "2016-11-09",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 6.0,
+      "document_no": "郑商发〔2016〕140号",
+      "effective_trigger": "自2016年10月26日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/10/26/1473412753595182-1473412753597131.pdf",
+      "sha256": "a8ba441b7664c91a2f58fa63cbde0c95266696d16df34a8b4b5df87eb96048d5"
+    },
+    {
+      "product": "FG",
+      "effective_from": "2016-11-09",
+      "effective_to_exclusive": "2016-11-14",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 12.0,
+      "document_no": "郑商发〔2016〕146号",
+      "effective_trigger": "自2016年11月8日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/11/08/1473412756937614-1473412756939116.pdf",
+      "sha256": "e45b59c386a3bffd8094c303be68ddb61c92c1f5d41c72513219a4ce82696052"
+    },
+    {
+      "product": "FG",
+      "effective_from": "2016-11-14",
+      "effective_to_exclusive": "2017-06-23",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 24.0,
+      "document_no": "郑商发〔2016〕153号",
+      "effective_trigger": "自2016年11月11日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/11/11/1473412757835606-1473412757837253.pdf",
+      "sha256": "8dd165b4b365d4bf22a45cc852905b1fe3ff34e0ce12e11950d680a13e2bfd67"
+    },
+    {
+      "product": "MA",
+      "effective_from": "2016-11-09",
+      "effective_to_exclusive": "2017-06-23",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 6.0,
+      "document_no": "郑商发〔2016〕146号",
+      "effective_trigger": "自2016年11月8日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/11/08/1473412756937614-1473412756939116.pdf",
+      "sha256": "e45b59c386a3bffd8094c303be68ddb61c92c1f5d41c72513219a4ce82696052"
+    },
+    {
+      "product": "RM",
+      "effective_from": "2016-11-14",
+      "effective_to_exclusive": "2017-03-21",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 6.0,
+      "document_no": "郑商发〔2016〕153号",
+      "effective_trigger": "自2016年11月11日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/11/11/1473412757835606-1473412757837253.pdf",
+      "sha256": "8dd165b4b365d4bf22a45cc852905b1fe3ff34e0ce12e11950d680a13e2bfd67"
+    },
+    {
+      "product": "RM",
+      "effective_from": "2017-03-21",
+      "effective_to_exclusive": "2017-06-23",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 3.0,
+      "document_no": "郑商函〔2017〕74号",
+      "effective_trigger": "自2017年3月20日晚夜盘交易时起",
+      "evidence_kind": "user_authorized_unarchived_member_letter",
+      "canonical_url": null,
+      "sha256": null,
+      "corroborating_official_daily_files": [
+        "https://www.czce.com.cn/cn/DFSStaticFiles/Future/2017/20170321/FutureDataClearParams.txt",
+        "https://www.czce.com.cn/cn/DFSStaticFiles/Future/2017/20170623/FutureDataClearParams.txt"
+      ],
+      "note": "Member-channel letter unarchived on public czce.com.cn; user-authorized exception. Transition date corroborated by RM open_fee 3.00 -> 2.00 on 2017-03-21 official daily table, and close_today_fee 3.00 corroborated on 2017-06-23 official numeric table."
+    },
+    {
+      "product": "SM",
+      "effective_from": "2017-05-31",
+      "effective_to_exclusive": "2017-06-23",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 6.0,
+      "document_no": "郑商发〔2017〕153号",
+      "effective_trigger": "自2017年5月31日起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2017/05/24/1493079734984319-1493079734986288.pdf",
+      "sha256": "373f28acada7feaeef64c056652cd0534b342f96d47d7afc6acb616ed73e7405"
+    },
+    {
+      "product": "ZC",
+      "effective_from": "2016-10-27",
+      "effective_to_exclusive": "2016-11-01",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 12.0,
+      "document_no": "郑商发〔2016〕140号",
+      "effective_trigger": "自2016年10月26日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/10/26/1473412753595182-1473412753597131.pdf",
+      "sha256": "a8ba441b7664c91a2f58fa63cbde0c95266696d16df34a8b4b5df87eb96048d5"
+    },
+    {
+      "product": "ZC",
+      "effective_from": "2016-11-01",
+      "effective_to_exclusive": "2016-11-09",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 24.0,
+      "document_no": "郑商发〔2016〕143号",
+      "effective_trigger": "自2016年10月31日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/10/31/1473412754648981-1473412754650082.pdf",
+      "sha256": "aea8c0a699cbab8d02f9cf9b3708abe40bffd9f48573a5e8b483e89e800d6694"
+    },
+    {
+      "product": "ZC",
+      "effective_from": "2016-11-09",
+      "effective_to_exclusive": "2017-02-24",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 30.0,
+      "document_no": "郑商发〔2016〕146号",
+      "effective_trigger": "自2016年11月8日晚夜盘交易时起",
+      "evidence_kind": "official_exchange_notice",
+      "canonical_url": "https://www.czce.com.cn/cn/rootfiles/2016/11/08/1473412756937614-1473412756939116.pdf",
+      "sha256": "e45b59c386a3bffd8094c303be68ddb61c92c1f5d41c72513219a4ce82696052"
+    },
+    {
+      "product": "ZC",
+      "effective_from": "2017-02-24",
+      "effective_to_exclusive": "2017-06-23",
+      "fee_type": "cny_per_lot",
+      "close_today_fee": 15.0,
+      "document_no": "郑商函〔2017〕54号",
+      "effective_trigger": "自2017年2月23日晚夜盘交易时起",
+      "evidence_kind": "user_authorized_unarchived_member_letter",
+      "canonical_url": null,
+      "sha256": null,
+      "corroborating_official_daily_files": [
+        "https://www.czce.com.cn/cn/DFSStaticFiles/Future/2017/20170623/FutureDataClearParams.txt"
+      ],
+      "note": "Member-channel letter unarchived on public czce.com.cn; user-authorized exception. Close-today fee 15.00 corroborated on 2017-06-23 official numeric table."
+    }
+  ]
+}
