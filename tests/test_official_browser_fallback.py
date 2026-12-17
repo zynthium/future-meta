@@ -611,13 +611,14 @@ class GfexBrowserSessionTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def fetch(self, warmups=None, timeout=15):
+    def fetch(self, warmups=None, timeout=15, **kwargs):
         with patch.object(collector, "GFEX_WARMUP_URLS", warmups or (self.origin + "/",)):
             return collector.fetch_gfex_chrome(
                 self.origin + "/api",
                 method="POST",
                 timeout=timeout,
                 data={"trade_date": "20261215", "variety": ""},
+                **kwargs,
             )
 
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
@@ -674,8 +675,9 @@ class GfexBrowserSessionTests(unittest.TestCase):
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_request_context_522_falls_back_to_form_and_logs_bounded_path_facts(self):
         self.context_mode = "522"
+        diagnostics = {}
         with self.assertLogs("settle_collector", level="INFO") as logs:
-            self.assertEqual(self.fetch(), GFEX_JSON)
+            self.assertEqual(self.fetch(diagnostics=diagnostics), GFEX_JSON)
         self.assertEqual(len(self.context_posts), 1)
         self.assertEqual(len(self.form_posts), 2)
         request_headers = self.context_headers[0]
@@ -686,6 +688,44 @@ class GfexBrowserSessionTests(unittest.TestCase):
         self.assertIn('"status": 522', "\n".join(logs.output))
         self.assertIn('"path": "top_level_form"', "\n".join(logs.output))
         self.assertNotIn("origin down", "\n".join(logs.output))
+        self.assertEqual(diagnostics["fallback_trigger"], "real_http_5xx")
+        self.assertEqual(diagnostics["request_context_status"], 522)
+        self.assertEqual(diagnostics["top_level_form_status"], 200)
+        self.assertEqual(diagnostics["request_context_eo_log_uuid"], "fixture-eo-id")
+        self.assertEqual(diagnostics["top_level_form_eo_log_uuid"], "fixture-eo-id")
+
+    @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
+    def test_read_only_diagnostic_forces_real_form_request_without_claiming_real_522(self):
+        self.context_mode = "json"
+        diagnostics = {}
+        with self.assertLogs("settle_collector", level="INFO") as logs:
+            self.assertEqual(
+                self.fetch(force_form_fallback=True, diagnostics=diagnostics),
+                GFEX_JSON,
+            )
+        self.assertEqual(diagnostics["fallback_trigger"], "diagnostic_forced")
+        self.assertEqual(diagnostics["request_context_status"], 200)
+        self.assertEqual(diagnostics["top_level_form_status"], 200)
+        self.assertEqual(len(self.context_posts), 1)
+        self.assertEqual(len(self.form_posts), 2)
+        combined = "\n".join(logs.output)
+        self.assertIn("forcing top-level form", combined)
+        self.assertNotIn("origin down", combined)
+
+    def test_forced_fallback_requires_diagnostic_marker(self):
+        with self.assertRaisesRegex(ValueError, "read-only diagnostic"):
+            self.fetch(force_form_fallback=True)
+
+    def test_online_diagnostic_preserves_non_200_form_status_without_checkpoint_side_effects(self):
+        with patch.object(
+            collector,
+            "fetch_gfex_chrome",
+            side_effect=requests.HTTPError("Official Chrome HTTP 520: GFEX top-level response"),
+        ):
+            result = collector.run_gfex_online_diagnostic("2026-12-18")
+        self.assertEqual(result["result"], "request_failed")
+        self.assertEqual(result["error_type"], "HTTPError")
+        self.assertEqual(result["top_level_form_status"], 520)
 
     @unittest.skipUnless(collector.get_chrome_path(), "Local Chrome is not installed")
     def test_form_522_is_reported_as_http_without_replaying_the_form(self):

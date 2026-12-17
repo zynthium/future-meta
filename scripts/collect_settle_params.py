@@ -130,6 +130,7 @@ USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36
 # HTTPS only as a fallback until GFEX fixes its TLS deployment.
 GFEX_WARMUP_URLS = ("http://www.gfex.com.cn/", "https://www.gfex.com.cn/")
 GFEX_REFERER_URL = "http://www.gfex.com.cn/gfex/rjycs/ywcs.shtml"
+GFEX_SETTLEMENT_URL = "http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList"
 GFEX_CHALLENGE_MARKERS = ("TEOJsChallengeSdk", "solveChallenge", "EO-Bot-Js-Token")
 
 
@@ -388,7 +389,8 @@ def fetch_chrome(url, *, method="GET", headers=None, timeout=15, data=None, json
         raise
 
 
-def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None, json=None):
+def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None, json=None,
+                      force_form_fallback=False, diagnostics=None):
     """Read one GFEX request through a real browser session.
 
     GFEX's EdgeOne WAF answers some datacenter clients with a 200 HTML
@@ -407,6 +409,7 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
     from official_access import AccessWindowClosed, remaining, validate_url
     from playwright.sync_api import Error as BrowserError, sync_playwright
     import json as jsonlib
+    import time
 
     validate_url(url)
     if not _is_gfex_url(url):
@@ -416,6 +419,8 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
         raise ValueError("Unsupported official Chrome request")
     if json is not None:
         raise ValueError("GFEX browser challenge supports form data only")
+    if force_form_fallback and not isinstance(diagnostics, dict):
+        raise ValueError("Forced GFEX fallback is reserved for the read-only diagnostic entrypoint")
     if method == "GET" and data is not None:
         raise ValueError("GFEX browser GET cannot carry a form body")
     if data is not None and not isinstance(data, dict):
@@ -533,8 +538,14 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
         try:
             response_headers = response.headers
             log_response_path("request_context", started, response.status, response_headers)
+            if diagnostics is not None:
+                diagnostics.update(request_context_status=response.status,
+                                   request_context_eo_log_uuid=str(response_headers.get("eo-log-uuid", ""))[:100])
             if response.status >= 500:
                 logger.warning("GFEX request context returned HTTP %s; trying top-level form", response.status)
+                if diagnostics is not None:
+                    diagnostics.update(request_context_status=response.status,
+                                       fallback_trigger="real_http_5xx")
                 return None
             if response.status != 200:
                 logger.info("GFEX request context HTTP %s", response.status)
@@ -546,6 +557,18 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                 return None
             if not body.lstrip().startswith((b"{", b"[")):
                 logger.info("GFEX request context returned non-JSON content; trying top-level form")
+                if diagnostics is not None:
+                    diagnostics.update(request_context_status=response.status,
+                                       fallback_trigger="non_json_response")
+                return None
+            if diagnostics is not None:
+                diagnostics.update(request_context_status=response.status,
+                                   fallback_trigger="diagnostic_forced" if force_form_fallback else "not_used")
+            if force_form_fallback:
+                logger.warning(
+                    "GFEX read-only diagnostic: forcing top-level form after request-context HTTP %s",
+                    response.status,
+                )
                 return None
             return body
         finally:
@@ -619,6 +642,11 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                 try:
                     if response.request.method == method and response.url == url:
                         form_status = response.status
+                        if diagnostics is not None:
+                            diagnostics.update(
+                                top_level_form_status=response.status,
+                                top_level_form_eo_log_uuid=str(response.headers.get("eo-log-uuid", ""))[:100],
+                            )
                         log_response_path("top_level_form", form_started, response.status, response.headers,
                                           response.header_value("content-type") or "")
                         form_log_recorded = True
@@ -636,6 +664,13 @@ def fetch_gfex_chrome(url, *, method="GET", headers=None, timeout=15, data=None,
                 navigation_response = navigation.value
                 if navigation_response is not None:
                     form_status = navigation_response.status
+                    if diagnostics is not None:
+                        diagnostics.update(
+                            top_level_form_status=navigation_response.status,
+                            top_level_form_eo_log_uuid=str(
+                                navigation_response.headers.get("eo-log-uuid", "")
+                            )[:100],
+                        )
                     if not form_log_recorded:
                         log_response_path("top_level_form", form_started, navigation_response.status,
                                           navigation_response.headers,
@@ -1639,13 +1674,53 @@ def parse_dce_gfex(data: dict, day: str, exchange: str) -> List[dict]:
 
 
 def fetch_gfex_day(day: str, store: RawStore) -> List[dict]:
-    url = "http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList"
+    url = GFEX_SETTLEMENT_URL
     # GFEX intermittently answers 524/566 or a 200 HTML challenge page from
     # datacenter runners. Validate JSON inside the transport attempt so a
     # non-JSON 200 spends the next client instead of being cached as success.
     body = store.get("GFEX", day, url, form={"trade_date": day.replace("-", ""), "variety": ""},
                      body_validator=require_json_object)
     return parse_dce_gfex(json.loads(body), day, "GFEX")
+
+
+def run_gfex_online_diagnostic(day: str, *, force_form_fallback: bool = True) -> dict:
+    """Probe GFEX through the real Chrome session without touching update state."""
+    from datetime import date
+
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError("Diagnostic date must use YYYY-MM-DD")
+    date.fromisoformat(day)
+    day_compact = day.replace("-", "")
+    diagnostics = {}
+    url = GFEX_SETTLEMENT_URL
+    try:
+        body = fetch_gfex_chrome(
+            url,
+            method="POST",
+            timeout=20,
+            data={"trade_date": day_compact, "variety": ""},
+            force_form_fallback=force_form_fallback,
+            diagnostics=diagnostics,
+        )
+    except requests.HTTPError as error:
+        match = re.search(r"HTTP (\d{3})", str(error))
+        if match and "top_level_form_status" not in diagnostics:
+            diagnostics["top_level_form_status"] = int(match.group(1))
+        diagnostics.update(result="request_failed", error_type=type(error).__name__)
+        return diagnostics
+    try:
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("GFEX response is not a JSON object")
+        records = parse_dce_gfex(payload, day, "GFEX")
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        diagnostics["result"] = "invalid_official_response"
+        diagnostics["error_type"] = type(error).__name__
+        return diagnostics
+    diagnostics["result"] = "valid_official_json"
+    diagnostics["records"] = len(records)
+    diagnostics["trade_date"] = day
+    return diagnostics
 
 
 def _open_dce_page(playwright):

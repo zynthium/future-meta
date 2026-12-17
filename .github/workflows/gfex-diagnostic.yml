@@ -1,0 +1,46 @@
+name: gfex-read-only-diagnostic
+on:
+  workflow_dispatch:
+    inputs:
+      trade_date:
+        description: GFEX trade date (YYYY-MM-DD); defaults to current China date
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: future-meta-production-official-update
+  cancel-in-progress: false
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: '3.12'}
+      - name: Install collector and Chrome
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements/collect.txt
+          python -m playwright install --with-deps chrome
+      - name: Probe GFEX with the forced top-level form fallback
+        env:
+          TRADE_DATE: ${{ inputs.trade_date }}
+        run: |
+          set -euo pipefail
+          day="$TRADE_DATE"
+          if [[ -z "$day" ]]; then day="$(TZ=Asia/Shanghai date +%F)"; fi
+          xvfb-run -a python -u scripts/gfex_diagnostic.py --date "$day" 2>&1 | tee gfex-diagnostic.log
+      - name: Retain bounded diagnostic report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gfex-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: gfex-diagnostic.log

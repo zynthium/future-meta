@@ -76,6 +76,13 @@ python3 scripts/audit_official_rules.py \
 
 ## 验证与故障诊断
 
+手动触发独立工作流 `.github/workflows/gfex-diagnostic.yml` 可启动只读诊断。可选 `trade_date=YYYY-MM-DD` 指定交易日（默认中国日期）。该入口不读写 data 分支、不推进检查点、不发布数据；它先记录真实 Playwright request-context 结果，再明确标记 `diagnostic_forced` 并通过 Chrome 向 GFEX 官方 API 发出顶层表单请求。报告会区分真实请求上下文状态与表单状态；若上下文没有真实返回 522，诊断结果不会把强制回退描述为真实 522。
+
+```bash
+gh workflow run gfex-diagnostic.yml --ref main -f trade_date=2026-12-18
+gh run watch <run-id> --exit-status
+```
+
 验证跨 runner 交接与预算（不访问交易所、不写生产状态）：
 
 ```bash
