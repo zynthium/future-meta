@@ -53,6 +53,33 @@ class NewProductReviewTests(unittest.TestCase):
         self.assertEqual(result['launch_date'], '2026-11-26')
         self.assertNotIn(other, calls)
 
+    def test_campaign_directory_does_not_fetch_unrelated_empty_anchor(self):
+        site = website()
+        directory = HOME + "index/othercontents/2026_AA/"
+        product_manual = directory + "manual-AA_f.html"
+        unrelated_dead_link = directory + "manual-BB.pdf"
+        site[HOME] += f'<a href="{directory}">AA</a>'.encode()
+        site[directory] = (
+            f'<div><a href="{product_manual}"></a>'
+            f'<a href="{unrelated_dead_link}"></a></div>'
+        ).encode()
+        site[product_manual] = b"<div></div>"
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return site[url]
+
+        with tempfile.TemporaryDirectory() as directory_path:
+            with patch.object(collector, "fetch_with_browser_fallback", side_effect=fetch):
+                result = discovery.discover(
+                    "GFEX", "aa", "2026-11-26",
+                    collector.RawStore(Path(directory_path), None, False),
+                )
+        self.assertEqual(result["launch_date"], "2026-11-26")
+        self.assertIn(product_manual, calls)
+        self.assertNotIn(unrelated_dead_link, calls)
+
     def test_direct_product_notice_does_not_expand_a_global_catalog_again(self):
         site = website()
         catalog = HOME + 'global-notices.html'

@@ -101,6 +101,24 @@ def links(exchange, url, body):
     return result
 
 
+def product_path(path, product):
+    """Match the product code without promoting every sibling in a numeric directory."""
+    parts = [part for part in path.lower().split("/") if part]
+    if not parts:
+        return False
+    code = re.escape(product.lower())
+    directories = parts if path.endswith("/") else parts[:-1]
+    directory_pattern = r"(?:sspz)?" + code + r"(?:[-_][a-z0-9._-]*)?"
+    if any(re.fullmatch(directory_pattern, part) for part in directories):
+        return True
+    if path.endswith("/"):
+        return False
+    filename = parts[-1]
+    return re.search(
+        r"(?:^|sspz|(?<![a-z0-9]))" + code + r"(?![a-z0-9])", filename
+    ) is not None
+
+
 def option_only(label):
     topic = label.replace("期货交易所", "")
     return "期权合约" in topic and re.search(r"期货(?:合约|和|、|及)", topic) is None
@@ -192,9 +210,8 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
             path = urlparse(target).path.lower()
             if path.endswith((".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp")):
                 continue
-            code = bool(re.search(
-                r"(?:[/_]|sspz)" + re.escape(product.lower()) + r"(?:[/_.]|$)", path
-            ) or re.search(r"(?<![A-Za-z])" + re.escape(product) + r"(?![A-Za-z])", label, re.I))
+            code = bool(product_path(path, product)
+                        or re.search(r"(?<![A-Za-z])" + re.escape(product) + r"(?![A-Za-z])", label, re.I))
             relevant = re.search(r"上市|新品种|交易品种|产品|通知公告|期货合约|发布.*期货.*合约", label) or label.startswith("__notice_page__:")
             if option_only(label):
                 continue
