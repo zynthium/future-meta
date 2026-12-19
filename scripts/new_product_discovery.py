@@ -175,8 +175,6 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
     scheduled = set(entrypoints)
     visited = set()
     names = set()
-    found_contract = False
-    found_launch = False
     direct_launch = False
     deferred = deque()
     publication_date = None
@@ -192,11 +190,8 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
             continue
         if compact(label) == "产品讲堂" or (names and compact(label) in ("上市品种", "交易品种")):
             continue
-        if label.startswith("__notice_page__:"):
-            if launch_only and direct_launch:
-                continue
-            if publication_date and label.split(":", 1)[1] <= publication_date:
-                continue
+        if label.startswith("__notice_page__:") and publication_date and label.split(":", 1)[1] <= publication_date:
+            continue
         if launch_only and compact(label) in ("上市品种", "交易品种", "通知公告", "公告通知", "产品讲堂"):
             if direct_launch:
                 continue
@@ -220,7 +215,6 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
         except NotProductDocument:
             pass
         else:
-            found_contract = True
             name = fields.get("交易品种", fields.get("合约标的物", ""))
             if name:
                 names.add(name)
@@ -229,11 +223,7 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
             raise ValueError("Cached original resolved to another exchange")
         outgoing = links(exchange, resolved, html)
         text = compact(visible_text(html))
-        if any(re.search(re.escape(name) + r"期货(?:合约)?自", text) for name in names):
-            found_launch = True
-            if found_contract or fields or original_links(outgoing):
-                direct_launch = True
-        elif found_contract and found_launch:
+        if any(re.search(re.escape(name) + r"期货(?:合约)?自", text) for name in names) and (fields or original_links(outgoing)):
             direct_launch = True
         if not catalog_page(html):
             for name in names:
