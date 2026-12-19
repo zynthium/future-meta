@@ -625,14 +625,15 @@
   "last_attempt": {
     "slot": "2026-12-18:a5",
     "started_at": "2026-12-19T12:58:37.553623+00:00",
-    "finished_at": null,
-    "status": "running",
+    "finished_at": "2026-12-19T13:03:53.025492+00:00",
+    "status": "failed",
     "run_url": "https://github.com/zynthium/future-meta/actions/runs/50490214416",
     "run_id": "50490214416",
     "target_through": "2026-12-18",
     "attempt_number": 5,
     "workflow_attempt": "1",
-    "source_commit": "274d5913e34a18c3898d000a2250f47de3bb9af4"
+    "source_commit": "274d5913e34a18c3898d000a2250f47de3bb9af4",
+    "error": "RuntimeError: Official collection incomplete: ValueError: Primary handoff is missing; no proof collection never started"
   },
   "last_success_at": "2026-12-17T14:58:14.442888+00:00",
   "previous_release": "data-20261217T070239Z-97c1c53e7a61",
