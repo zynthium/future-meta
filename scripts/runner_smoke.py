@@ -21,7 +21,7 @@ def response():
 
 
 def collect(args, session):
-    """The primary caches one file, then uses its two failing HTTP choices."""
+    """Exercise cached progress and three runner-specific transport attempts."""
     import requests
     import collect_settle_params as collector
     import official_access
@@ -33,13 +33,18 @@ def collect(args, session):
         if args.phase == "primary" and url == FIRST:
             return response()
         if args.phase == "primary" and url == RECOVERY:
-            raise requests.ConnectionError("intentional offline primary transport failure")
-        if args.phase == "backup" and url == RECOVERY:
-            return response()
+            result = response()
+            result.status_code = 522
+            result._content_consumed = True
+            return result
+        if args.phase == "backup" and url == FIRST:
+            raise AssertionError("Offline smoke re-requested a cached official response")
+        if args.phase in ("backup", "tertiary") and url == RECOVERY:
+            raise requests.ConnectionError("intentional offline fallback transport failure")
         raise AssertionError("Offline smoke tried an unexpected or already cached HTTP request")
 
     def chrome(context, method, url, **kwargs):
-        if args.phase == "backup" and url == RECOVERY:
+        if args.phase == "tertiary" and url == RECOVERY:
             return response()
         raise AssertionError("Offline smoke tried an unexpected Chrome request")
 
@@ -62,17 +67,20 @@ def verify(args, session, result):
     ledger = json.loads((args.work_dir / "transport.json").read_text())
     first = ledger["requests"][transport.request_key("GET", FIRST)]["attempts"]
     recovered = ledger["requests"][transport.request_key("GET", RECOVERY)]["attempts"]
-    if len(first) != 1 or not (2 <= len(recovered) <= 3):
+    if len(first) != 1 or len(recovered) != 3:
         raise ValueError("Offline cross-runner request budget was not preserved")
     if any(entry.get("client") not in transport.CLIENTS for entry in recovered):
         raise ValueError("Offline workflow recorded an unknown transport client")
     if len({(entry.get("runner"), entry.get("client")) for entry in recovered}) != len(recovered):
         raise ValueError("Offline workflow repeated a (runner, client) transport attempt")
     primary_runner = session.get("primary_runner")
-    if primary_runner and any(entry.get("runner") != primary_runner for entry in recovered[:-1]):
-        raise ValueError("Offline primary attempts did not match primary runner")
-    if recovered[-1]["runner"] != session["backup_runner"]:
-        raise ValueError("Offline recovery did not switch runners")
+    backup_runner = session.get("backup_runner")
+    if primary_runner and recovered[0].get("runner") != primary_runner:
+        raise ValueError("Offline primary attempt did not match primary runner")
+    if backup_runner and recovered[1].get("runner") != backup_runner:
+        raise ValueError("Offline backup attempt did not match backup runner")
+    if recovered[-1]["runner"] != session["tertiary_runner"]:
+        raise ValueError("Offline recovery did not reach the third runner")
     if not result.get("offline_smoke") or result.get("files") != 2:
         raise ValueError("Incomplete offline runner handoff")
     return {"offline_smoke": True, "ok": True, "actual_exchange_requests": 0,

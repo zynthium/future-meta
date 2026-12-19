@@ -15,7 +15,15 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
   diagnose:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            os: linux
+          - runner: windows-latest
+            os: windows
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
     permissions: {contents: read}
     steps:
@@ -23,24 +31,45 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.12'}
-      - name: Install collector and Chrome
+      - name: Install collector
+        run: |
+          python -m pip install --require-hashes -r requirements/collect.txt
+      - name: Install Chrome on Linux
+        if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          python -m pip install --require-hashes -r requirements/collect.txt
           python -m playwright install --with-deps chrome
+      - name: Install Chrome on Windows
+        if: runner.os == 'Windows'
+        run: python -m playwright install chrome
       - name: Probe GFEX with the forced top-level form fallback
         env:
           TRADE_DATE: ${{ inputs.trade_date }}
+          RUNNER_LABEL: ${{ matrix.runner }}
         run: |
           set -euo pipefail
           day="$TRADE_DATE"
           if [[ -z "$day" ]]; then day="$(TZ=Asia/Shanghai date +%F)"; fi
-          xvfb-run -a python -u scripts/gfex_diagnostic.py --date "$day" 2>&1 | tee gfex-diagnostic.log
+          xvfb-run -a python -u scripts/gfex_diagnostic.py --date "$day" 2>&1 | tee "gfex-diagnostic-${RUNNER_LABEL}.log"
+        if: runner.os == 'Linux'
+      - name: Probe GFEX with the forced top-level form fallback
+        shell: pwsh
+        env:
+          TRADE_DATE: ${{ inputs.trade_date }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          $day = $env:TRADE_DATE
+          if ([string]::IsNullOrWhiteSpace($day)) {
+            $day = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTimeOffset]::UtcNow, 'China Standard Time').ToString('yyyy-MM-dd')
+          }
+          python -u scripts/gfex_diagnostic.py --date $day 2>&1 | Tee-Object -FilePath "gfex-diagnostic-$env:RUNNER_LABEL.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if: runner.os == 'Windows'
       - name: Retain bounded diagnostic report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gfex-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gfex-diagnostic-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 7
           if-no-files-found: warn
-          path: gfex-diagnostic.log
+          path: gfex-diagnostic-${{ matrix.runner }}.log

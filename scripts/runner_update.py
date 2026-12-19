@@ -44,7 +44,7 @@ def emit(values):
     if destination:
         with Path(destination).open("a") as handle:
             for key, value in values.items():
-                if key in {"prepared", "primary_runner", "backup_runner", "target_through",
+                if key in {"prepared", "primary_runner", "backup_runner", "tertiary_runner", "target_through",
                            "collection_started", "needs_backup", "complete"}:
                     handle.write(f"{key}={str(value).lower() if isinstance(value, bool) else value}\n")
     return values
@@ -104,7 +104,7 @@ def prepare(args):
         deadline = access_deadline(gate)
     from collection_transport import preferred_runners
 
-    primary, backup = ("ubuntu-latest", "macos-15-intel") if smoke else preferred_runners(state.get("transport_health"))
+    primary, backup, tertiary = ("ubuntu-latest", "macos-15-intel", "windows-latest") if smoke else preferred_runners(state.get("transport_health"))
     args.work_dir.mkdir(parents=True, exist_ok=False)
     run_id = os.environ["GITHUB_RUN_ID"]
     started = branch.begin_attempt(
@@ -129,18 +129,18 @@ def prepare(args):
         "deadline": deadline, "rules_sha256": digest(args.rules.read_bytes()),
         "parent": parent, "manifest": manifest, "started": started,
         "days": days, "previous_through": prior,
-        "primary_runner": primary, "backup_runner": backup,
+        "primary_runner": primary, "backup_runner": backup, "tertiary_runner": tertiary,
     }
     if smoke:
         session["original_state"] = state
     write(args.work_dir / "session.json", session)
-    emit({"prepared": True, "primary_runner": primary, "backup_runner": backup,
+    emit({"prepared": True, "primary_runner": primary, "backup_runner": backup, "tertiary_runner": tertiary,
           "target_through": days[-1]})
     body = publish_data.download_asset(manifest["mirrors"][0], manifest["size"] + 1)
     if len(body) != manifest["size"] or digest(body) != manifest["sha256"]:
         raise ValueError("Handoff baseline archive checksum mismatch")
     (args.work_dir / "baseline.fmeta.zst").write_bytes(body)
-    return emit({"prepared": True, "primary_runner": primary, "backup_runner": backup,
+    return emit({"prepared": True, "primary_runner": primary, "backup_runner": backup, "tertiary_runner": tertiary,
                  "target_through": days[-1]})
 
 
@@ -186,7 +186,7 @@ def session_digest(session):
 
 def collect(args):
     stage = args.phase
-    if stage not in ("primary", "backup"):
+    if stage not in ("primary", "backup", "tertiary"):
         raise ValueError("Unknown collection stage")
     emit({"collection_started": True})
     report_path = args.work_dir / f"stage-{stage}.json"
@@ -200,13 +200,17 @@ def collect(args):
         session = load(args, check_window=True)
         if args.runner != session[f"{stage}_runner"]:
             raise ValueError("Collection ran on an unexpected runner")
-        if stage == "backup":
-            previous = args.work_dir / "stage-primary.json"
+        if stage in ("backup", "tertiary"):
+            previous_stage = {"backup": "primary", "tertiary": "backup"}[stage]
+            previous = args.work_dir / f"stage-{previous_stage}.json"
             if previous.exists():
                 primary = json.loads(previous.read_text())
                 if primary.get("complete"):
                     report.update(complete=True, reason="primary_already_complete")
                     return emit(report)
+                if previous_stage == "backup" and primary.get("error") and not primary.get("needs_backup"):
+                    report.update(complete=False, reason="previous_stage_not_recoverable")
+                    raise ValueError("Backup business validation failed; no third-runner retry")
                 if primary.get("error") and not primary.get("needs_backup"):
                     raise ValueError("Primary business validation failed; no transport retry")
                 if not (args.work_dir / "transport.json").exists():
@@ -243,7 +247,7 @@ def collect(args):
                 write(args.work_dir / "collection.json", collected)
                 report["complete"] = True
             except TransportUnavailable as error:
-                report.update(error=f"{type(error).__name__}: {error}", needs_backup=stage == "primary")
+                report.update(error=f"{type(error).__name__}: {error}", needs_backup=stage != "tertiary")
     except Exception as error:
         report.update(error=f"{type(error).__name__}: {error}", needs_backup=False)
     finally:
@@ -324,4 +328,5 @@ def dispatch(args):
     if args.phase == "check":
         load(args, check_window=True)
         return {"admitted": True}
-    return {"prepare": prepare, "primary": collect, "backup": collect, "finalize": finalize}[args.phase](args)
+    return {"prepare": prepare, "primary": collect, "backup": collect,
+            "tertiary": collect, "finalize": finalize}[args.phase](args)

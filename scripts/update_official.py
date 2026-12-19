@@ -240,8 +240,8 @@ def main():
         action="store_true",
         help="Verify current public state without exchange access",
     )
-    parser.add_argument("--phase", choices=("prepare", "check", "primary", "backup", "finalize"))
-    parser.add_argument("--runner", choices=("ubuntu-latest", "macos-15-intel"))
+    parser.add_argument("--phase", choices=("prepare", "check", "primary", "backup", "tertiary", "finalize"))
+    parser.add_argument("--runner", choices=("ubuntu-latest", "macos-15-intel", "windows-latest"))
     parser.add_argument("--offline-smoke", action="store_true", help="Test runner handoff with blocked official transports")
     parser.add_argument("--force-retry", action="store_true", help="Bypass post-failure cooldown when missing days remain")
     args = parser.parse_args()

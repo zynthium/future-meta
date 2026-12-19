@@ -25,6 +25,7 @@ concurrency:
   cancel-in-progress: false
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  PYTHONUTF8: "1"
 jobs:
   admission:
     runs-on: ubuntu-latest
@@ -37,6 +38,7 @@ jobs:
       target_through: ${{ steps.prepare.outputs.target_through || steps.slot.outputs.target_through }}
       primary_runner: ${{ steps.prepare.outputs.primary_runner }}
       backup_runner: ${{ steps.prepare.outputs.backup_runner }}
+      tertiary_runner: ${{ steps.prepare.outputs.tertiary_runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {fetch-depth: 0, persist-credentials: false}
@@ -125,9 +127,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y antiword
-      - name: Install official browser
-        if: inputs.offline_smoke != true
+      - name: Install official attachment reader on Windows
+        if: inputs.offline_smoke != true && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-antiword'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install antiword from MSYS2' }
+          'C:\msys64\ucrt64\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install official browser and system dependencies
+        if: inputs.offline_smoke != true && runner.os == 'Linux'
         run: python -m playwright install --with-deps chrome
+      - name: Install official browser
+        if: inputs.offline_smoke != true && runner.os != 'Linux'
+        run: python -m playwright install chrome
       - name: Collect pending files under this workflow's shared budget
         id: collect
         env:
@@ -168,7 +180,9 @@ jobs:
     timeout-minutes: 15
     permissions: {contents: read}
     outputs:
+      needs_tertiary: ${{ steps.collect.outputs.needs_backup }}
       handoff_uploaded: ${{ steps.handoff.outcome == 'success' }}
+      safe_prepare_resume: ${{ steps.safe-setup.outputs.safe_prepare_resume }}
     env:
       RUNNER_LABEL: ${{ needs.admission.outputs.backup_runner }}
       OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
@@ -202,9 +216,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y antiword
-      - name: Install official browser
-        if: inputs.offline_smoke != true
+      - name: Install official attachment reader on Windows
+        if: inputs.offline_smoke != true && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-antiword'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install antiword from MSYS2' }
+          'C:\msys64\ucrt64\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install official browser and system dependencies
+        if: inputs.offline_smoke != true && runner.os == 'Linux'
         run: python -m playwright install --with-deps chrome
+      - name: Install official browser
+        if: inputs.offline_smoke != true && runner.os != 'Linux'
+        run: python -m playwright install chrome
       - name: Collect pending files under this workflow's shared budget
         id: collect
         env:
@@ -231,9 +255,96 @@ jobs:
             data/official-update/collected/raw/
             data/official-update/collection.json
             data/official-update/stage-*.json
+      - name: Prove collection was skipped after a healthy setup failure
+        id: safe-setup
+        if: always() && steps.collect.outcome == 'skipped'
+        run: echo 'safe_prepare_resume=true' >> "$GITHUB_OUTPUT"
+
+  tertiary:
+    needs: [admission, primary, backup]
+    if: >-
+      always() && !cancelled() && needs.admission.outputs.prepared == 'true' &&
+      (needs.backup.outputs.needs_tertiary == 'true' ||
+      (needs.backup.result == 'failure' && needs.backup.outputs.handoff_uploaded == 'true' && needs.backup.outputs.safe_prepare_resume == 'true'))
+    runs-on: ${{ needs.admission.outputs.tertiary_runner }}
+    timeout-minutes: 15
+    permissions: {contents: read}
+    outputs:
+      handoff_uploaded: ${{ steps.handoff.outcome == 'success' }}
+    env:
+      RUNNER_LABEL: ${{ needs.admission.outputs.tertiary_runner }}
+      OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
+      SAFE_SETUP_RECOVERY: ${{ needs.backup.outputs.safe_prepare_resume == 'true' && 'true' || 'false' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: download
+        with:
+          name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.backup.outputs.handoff_uploaded == 'true' && 'backup' || needs.primary.outputs.handoff_uploaded == 'true' && 'primary' || 'prepare' }}
+          path: data/official-update
+      - name: Recheck deadline and provenance before installing collector
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python -m pip install --require-hashes -r requirements/collect.txt
+          python scripts/update_official.py --phase check --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: inputs.offline_smoke != true
+        with: {toolchain: stable}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.offline_smoke != true
+      - name: Install official attachment reader on Windows
+        if: inputs.offline_smoke != true && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-antiword'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install antiword from MSYS2' }
+          'C:\msys64\ucrt64\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install official browser and system dependencies
+        if: inputs.offline_smoke != true && runner.os == 'Linux'
+        run: python -m playwright install --with-deps chrome
+      - name: Install official browser
+        if: inputs.offline_smoke != true && runner.os != 'Linux'
+        run: python -m playwright install chrome
+      - name: Collect pending files under this workflow's shared budget
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline-smoke); fi
+          python -u scripts/update_official.py --phase tertiary --runner "$RUNNER_LABEL" --repo "$GITHUB_REPOSITORY" --work-dir data/official-update ${args[@]+"${args[@]}"}
+      - name: Temporary originals and consumed budgets, deleted at workflow end
+        id: handoff
+        if: always() && steps.download.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-tertiary
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            data/official-update/session.json
+            data/official-update/baseline.fmeta.zst
+            data/official-update/transport.json
+            data/official-update/collected/raw/
+            data/official-update/collection.json
+            data/official-update/stage-*.json
+      - name: Prove collection was skipped after a healthy setup failure
+        id: safe-setup
+        if: always() && steps.collect.outcome == 'skipped'
+        run: echo 'safe_prepare_resume=true' >> "$GITHUB_OUTPUT"
 
   update:
-    needs: [admission, primary, backup]
+    needs: [admission, primary, backup, tertiary]
     if: >-
       always() && !cancelled() && (needs.admission.outputs.should_update == 'true' ||
       (needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.republish_current && inputs.offline_smoke != true))
@@ -249,7 +360,7 @@ jobs:
         if: inputs.republish_current != true
         continue-on-error: true
         with:
-          name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.backup.outputs.handoff_uploaded == 'true' && 'backup' || needs.primary.outputs.handoff_uploaded == 'true' && 'primary' || 'prepare' }}
+          name: future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.tertiary.outputs.handoff_uploaded == 'true' && 'tertiary' || needs.backup.outputs.handoff_uploaded == 'true' && 'backup' || needs.primary.outputs.handoff_uploaded == 'true' && 'primary' || 'prepare' }}
           path: data/official-update
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: inputs.offline_smoke != true
@@ -298,7 +409,7 @@ jobs:
         run: python scripts/update_admission.py --repo "$GITHUB_REPOSITORY" --verify-through "$TARGET_THROUGH"
 
   cleanup-handoff:
-    needs: [admission, primary, backup, update, verify]
+    needs: [admission, primary, backup, tertiary, update, verify]
     if: always() && needs.admission.outputs.should_update == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -311,7 +422,7 @@ jobs:
           python - <<'PYTHON'
           import json, os, subprocess
           repo, run, attempt = os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
-          names = {f'future-meta-handoff-{run}-{attempt}-{stage}' for stage in ('prepare', 'primary', 'backup')}
+          names = {f'future-meta-handoff-{run}-{attempt}-{stage}' for stage in ('prepare', 'primary', 'backup', 'tertiary')}
           response = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/actions/runs/{run}/artifacts?per_page=100'], text=True))
           for artifact in response['artifacts']:
               if artifact['name'] in names:

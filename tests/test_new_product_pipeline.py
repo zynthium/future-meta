@@ -270,7 +270,7 @@ class NewProductPipelineTests(unittest.TestCase):
             with transport.activate(ledger, "primary", "ubuntu-latest"):
                 with self.assertRaises(transport.TransportUnavailable):
                     self.stage()
-        self.assertEqual([client for url, client in calls if url == DOC], ["requests", "curl_cffi"])
+        self.assertEqual([client for url, client in calls if url == DOC], ["requests"])
         resumed = collector.RawStore(self.work / "raw", None, False)
 
         def backup_http(method, url, **kwargs):
@@ -286,10 +286,10 @@ class NewProductPipelineTests(unittest.TestCase):
         self.assertIn("GFEX.aa", registry["products"])
         ledger = json.loads(ledger.read_text())
         attempts = ledger["requests"][transport.request_key("GET", DOC)]["attempts"]
-        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[-1]["runner"], "macos-15-intel")
-        self.assertEqual(attempts[-1]["client"], "requests")
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(attempts[-1]["client"], "curl_cffi")
+        self.assertEqual(len(calls), 5)
 
     def test_navigation_budget_and_cross_exchange_links_are_enforced(self):
         site = website()

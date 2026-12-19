@@ -163,7 +163,7 @@ class RunnerUpdateTests(unittest.TestCase):
         self.args.offline_smoke = True
         return manifest, state, body
 
-    def test_offline_two_runner_handoff_reuses_success_and_preserves_global_budget(self):
+    def test_offline_three_runner_handoff_reuses_success_and_preserves_global_budget(self):
         manifest, state, body = self.smoke_snapshot()
         with patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(branch, "commit") as commit, patch.object(update.publish_data, "download_asset", return_value=body), patch.object(update.publish_data, "publish") as publish:
             self.assertTrue(runner.prepare(self.args)["prepared"])
@@ -176,16 +176,22 @@ class RunnerUpdateTests(unittest.TestCase):
             self.args.work_dir = backup_dir
             self.args.phase, self.args.runner = "backup", "macos-15-intel"
             backup = runner.collect(self.args)
-            self.assertTrue(backup["complete"], backup)
+            self.assertTrue(backup["needs_backup"], backup)
+            third_dir = Path(self.temp.name) / "third-runner"
+            shutil.copytree(backup_dir, third_dir)
+            self.args.work_dir = third_dir
+            self.args.phase, self.args.runner = "tertiary", "windows-latest"
+            tertiary = runner.collect(self.args)
+            self.assertTrue(tertiary["complete"], tertiary)
             result = runner.finalize(self.args)
         self.assertEqual(result["actual_exchange_requests"], 0)
         self.assertEqual(result["cached_file_attempts"], 1)
         self.assertEqual(result["recovered_file_attempts"], 3)
-        self.assertEqual(result["recovered_clients"], ["requests", "curl_cffi", "requests"])
+        self.assertEqual(result["recovered_clients"], ["requests", "curl_cffi", "chrome"])
         commit.assert_not_called()
         publish.assert_not_called()
 
-    def test_offline_smoke_with_production_health_uses_backup_requests(self):
+    def test_offline_smoke_with_production_health_uses_third_runner(self):
         manifest, state, body = self.smoke_snapshot()
         state["transport_health"] = {
             "version": 1,
@@ -205,12 +211,18 @@ class RunnerUpdateTests(unittest.TestCase):
             self.args.work_dir = backup_dir
             self.args.phase, self.args.runner = "backup", "macos-15-intel"
             backup = runner.collect(self.args)
-            self.assertTrue(backup["complete"], backup)
+            self.assertTrue(backup["needs_backup"], backup)
+            third_dir = Path(self.temp.name) / "third-runner-health"
+            shutil.copytree(backup_dir, third_dir)
+            self.args.work_dir = third_dir
+            self.args.phase, self.args.runner = "tertiary", "windows-latest"
+            tertiary = runner.collect(self.args)
+            self.assertTrue(tertiary["complete"], tertiary)
             result = runner.finalize(self.args)
         self.assertEqual(result["actual_exchange_requests"], 0)
         self.assertEqual(result["cached_file_attempts"], 1)
         self.assertEqual(result["recovered_file_attempts"], 3)
-        self.assertEqual(result["recovered_clients"], ["requests", "curl_cffi", "requests"])
+        self.assertEqual(result["recovered_clients"], ["requests", "curl_cffi", "chrome"])
         commit.assert_not_called()
         publish.assert_not_called()
 
@@ -271,6 +283,24 @@ class RunnerUpdateTests(unittest.TestCase):
         self.assertFalse(result["complete"])
         self.assertIn("ledger", result["error"].lower())
         self.assertFalse((self.work / "transport.json").exists())
+
+    def test_third_runner_rejects_business_failure_or_missing_backup_budget(self):
+        manifest, state, body = self.smoke_snapshot()
+        with patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(update.publish_data, "download_asset", return_value=body):
+            runner.prepare(self.args)
+        self.args.phase, self.args.runner = "tertiary", "windows-latest"
+        for previous, expected in (
+            ({"error": "invalid official date", "needs_backup": False}, "business validation"),
+            ({"error": "HTTP 522", "needs_backup": True}, "ledger"),
+        ):
+            with self.subTest(previous=previous), patch("runner_smoke.collect") as collect:
+                (self.work / "stage-tertiary.json").unlink(missing_ok=True)
+                runner.write(self.work / "stage-backup.json", previous)
+                result = runner.collect(self.args)
+                self.assertFalse(result["complete"])
+                self.assertFalse(result["needs_backup"])
+                self.assertIn(expected, result["error"])
+                collect.assert_not_called()
 
     def production_handoff(self):
         manifest, state, body = self.smoke_snapshot()
@@ -362,7 +392,7 @@ import runner_smoke as smoke
 import runner_update as ru
 import update_official as uo
 
-assert transport.preferred_runners(None) == ("ubuntu-latest", "macos-15-intel")
+assert transport.preferred_runners(None) == ("ubuntu-latest", "macos-15-intel", "windows-latest")
 assert transport.read_health(Path("/nonexistent/transport.json")) == {"version": 1, "buckets": []}
 admission.verify_publication(Path("/tmp"), {"specifications": []}, {}, "2026-11-02", lambda *a: None)
 
@@ -375,14 +405,14 @@ with tempfile.TemporaryDirectory() as tmp:
             transport.request_key("GET", smoke.RECOVERY): {
                 "attempts": [
                     {"client": "requests", "runner": "ubuntu-latest"},
-                    {"client": "curl_cffi", "runner": "ubuntu-latest"},
-                    {"client": "chrome", "runner": "macos-15-intel"},
+                    {"client": "curl_cffi", "runner": "macos-15-intel"},
+                    {"client": "chrome", "runner": "windows-latest"},
                 ]
             },
         },
     }))
     session = {"parent": "p", "manifest": {"m": 1}, "original_state": {"s": 1},
-               "primary_runner": "ubuntu-latest", "backup_runner": "macos-15-intel"}
+               "primary_runner": "ubuntu-latest", "backup_runner": "macos-15-intel", "tertiary_runner": "windows-latest"}
     args = type("Args", (), {"repo": "repo", "work_dir": work})()
     with patch.object(branch, "read", return_value=("p", {"m": 1}, {"s": 1})):
         res = smoke.verify(args, session, {"offline_smoke": True, "files": 2})

@@ -17,11 +17,10 @@ import tempfile
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-RUNNERS = ('ubuntu-latest', 'macos-15-intel')
+RUNNERS = ('ubuntu-latest', 'macos-15-intel', 'windows-latest')
 CLIENTS = ('requests', 'curl_cffi', 'chrome')
 HOSTS = ('shfe.com.cn', 'ine.cn', 'dce.com.cn', 'czce.com.cn', 'gfex.com.cn', 'cffex.com.cn')
 PRIOR_WEIGHT = 2.0
-FUTILE_CLIENT_FAILURES = 4
 _ACTIVE = ContextVar('official_collection_transport', default=None)
 
 
@@ -112,17 +111,19 @@ def _health(value=None):
 
 
 def preferred_runners(history):
-    totals = {runner: [0, 0, 0.0] for runner in RUNNERS}
+    totals = {runner: [0, 0, 0.0] for runner in RUNNERS[:2]}
     for item in _health(history)['buckets']:
+        if item['runner'] not in totals:
+            continue
         total = totals[item['runner']]
         total[0] += item['success']
         total[1] += item['success'] + item['failure']
         total[2] += item['duration_seconds']
     if any(total[1] < 3 for total in totals.values()):
         return RUNNERS
-    return tuple(sorted(RUNNERS, key=lambda runner: (
+    return tuple(sorted(totals, key=lambda runner: (
         -totals[runner][0] / totals[runner][1],
-        totals[runner][2] / totals[runner][1], RUNNERS.index(runner))))
+        totals[runner][2] / totals[runner][1], RUNNERS.index(runner)))) + RUNNERS[2:]
 
 
 def _record_metric(health, host, attempt):
@@ -154,7 +155,7 @@ def read_health(path, history=None):
 
 class Context:
     def __init__(self, path, stage, runner, history=None):
-        if stage not in ('primary', 'backup') or runner not in RUNNERS:
+        if stage not in ('primary', 'backup', 'tertiary') or runner not in RUNNERS:
             raise ValueError('Unknown collection stage or runner')
         self.path, self.stage, self.runner = Path(path), stage, runner
         if self.path.exists():
@@ -250,11 +251,6 @@ class Context:
                 o_dur += item['duration_seconds']
         return r_ok, r_fail, r_dur, o_ok, o_fail, o_dur
 
-    def _is_futile(self, host, client):
-        r_ok, r_fail, _, o_ok, o_fail, _ = self._client_stats(host, client)
-        return ((r_ok == 0 and r_fail >= FUTILE_CLIENT_FAILURES)
-                or (r_ok + o_ok == 0 and r_fail + o_fail >= FUTILE_CLIENT_FAILURES))
-
     def _client_order(self, host, allowed):
         def sort_key(client):
             r_ok, r_fail, r_dur, o_ok, o_fail, o_dur = self._client_stats(host, client)
@@ -287,19 +283,6 @@ class Context:
             response._content = fetch_chrome(url, method=method, **kwargs)
         return response
 
-    # Pause between clients of one logical request: origin timeouts (for
-    # example an HTTP 524) and fast WAF rejects are often transient, and the
-    # next client is a different fingerprint that should not be spent instantly.
-    RETRY_DELAYS = (10.0, 30.0)
-
-    def _wait_between_attempts(self, attempts):
-        import official_access
-
-        delay = self.RETRY_DELAYS[min(attempts - 1, len(self.RETRY_DELAYS) - 1)]
-        seconds = official_access.remaining()
-        if seconds is None or seconds > delay:
-            time.sleep(delay)
-
     def fetch(self, method, url, body_validator=None, **kwargs):
         import official_access
         import requests
@@ -309,43 +292,35 @@ class Context:
         attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
         if len(attempts) < 3 and any(item['outcome'] == 'success' for item in attempts):
             raise ValueError('Official request already succeeded; original cache is required, refusing re-fetch')
+        # Reserve one attempt per egress, keeping Chrome off the primary.
         allowed = CLIENTS[:2] if self.stage == 'primary' else CLIENTS
-        ordered = self._client_order(host, allowed)
-        if self.stage == 'primary':
-            viable = [ordered[0]] + [client for client in ordered[1:] if not self._is_futile(host, client)]
-        else:
-            viable = ordered
-        used_on_runner = {item['client'] for item in attempts if item['runner'] == self.runner}
-        clients = [client for client in viable if client not in used_on_runner]
-        last_error = 'request budget already consumed'
-        for index, client in enumerate(clients):
-            if len(attempts) >= 3:
-                break
-            try:
-                with self.attempt(method, url, client, data=kwargs.get('data'), json=kwargs.get('json')):
-                    response = (self._chrome(method, url, **kwargs) if client == 'chrome' else
-                                official_access.request(method, url, client=client, **kwargs))
-                    if response.status_code != 200:
-                        status = response.status_code
+        used_clients = {item['client'] for item in attempts}
+        clients = [client for client in self._client_order(host, allowed) if client not in used_clients]
+        if not clients or len(attempts) >= 3 or any(item['runner'] == self.runner for item in attempts):
+            raise TransportUnavailable('Official logical request budget exhausted on this runner')
+        client = clients[0]
+        try:
+            with self.attempt(method, url, client, data=kwargs.get('data'), json=kwargs.get('json')):
+                response = (self._chrome(method, url, **kwargs) if client == 'chrome' else
+                            official_access.request(method, url, client=client, **kwargs))
+                if response.status_code != 200:
+                    status = response.status_code
+                    response.close()
+                    raise requests.HTTPError(f'Official HTTP {status}', response=response)
+                if body_validator is not None:
+                    # A 200 anti-bot/maintenance page is a transport
+                    # failure, not a success: recording it as success
+                    # would burn the logical request and block the
+                    # backup runner's remaining client.
+                    try:
+                        body_validator(response.content)
+                    except Exception as error:
                         response.close()
-                        raise requests.HTTPError(f'Official HTTP {status}', response=response)
-                    if body_validator is not None:
-                        # A 200 anti-bot/maintenance page is a transport
-                        # failure, not a success: recording it as success
-                        # would burn the logical request and block the
-                        # backup runner's remaining client.
-                        try:
-                            body_validator(response.content)
-                        except Exception as error:
-                            response.close()
-                            raise requests.ConnectionError(
-                                f'Official response body validation failed: {type(error).__name__}') from error
-                    return response
-            except (requests.RequestException, ConnectionError, TimeoutError) as error:
-                last_error = jsonlib.dumps(failure_details(error), sort_keys=True)
-            attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
-            if len(attempts) < 3 and index < len(clients) - 1:
-                self._wait_between_attempts(len(attempts))
+                        raise requests.ConnectionError(
+                            f'Official response body validation failed: {type(error).__name__}') from error
+                return response
+        except (requests.RequestException, ConnectionError, TimeoutError) as error:
+            last_error = jsonlib.dumps(failure_details(error), sort_keys=True)
         raise TransportUnavailable(f'Official transport unavailable on {self.runner}: {url}; {last_error}')
 
 

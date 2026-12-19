@@ -6,6 +6,7 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = Path(".github/workflows/update-fee-data.yml").read_text()
+        cls.gfex_diagnostic = Path(".github/workflows/gfex-diagnostic.yml").read_text()
 
     def test_archive_increment_and_serialized_publication(self):
         self.assertIn("scripts/update_official.py", self.workflow)
@@ -44,6 +45,7 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
             "needs.admission.outputs.prepared == 'true'", self.workflow
         )
         self.assertIn("force_retry:", self.workflow)
+        self.assertIn('PYTHONUTF8: "1"', self.workflow)
         self.assertEqual(self.workflow.count("--force-retry"), 2)
         self.assertNotIn("cloudflare", self.workflow.lower())
 
@@ -83,9 +85,23 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, diagnostics)
 
+    def test_gfex_diagnostic_compares_linux_and_windows_without_writes(self):
+        for expected in (
+            "contents: read",
+            "fail-fast: false",
+            "runner: ubuntu-latest",
+            "runner: windows-latest",
+            "runs-on: ${{ matrix.runner }}",
+            "gfex-diagnostic-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
+            "RUNNER_LABEL: ${{ matrix.runner }}",
+        ):
+            self.assertIn(expected, self.gfex_diagnostic)
+        self.assertNotIn("contents: write", self.gfex_diagnostic)
+        self.assertNotIn("update-fee-data.yml", self.gfex_diagnostic)
+
     def test_temporary_handoff_is_run_and_attempt_bound_and_deleted(self):
         self.assertIn("future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}", self.workflow)
-        self.assertEqual(self.workflow.count("retention-days: 1"), 3)
+        self.assertEqual(self.workflow.count("retention-days: 1"), 4)
         self.assertIn("cleanup-handoff:", self.workflow)
         self.assertIn("permissions: {actions: write}", self.workflow)
         self.assertIn("artifact['name'] in names", self.workflow)
@@ -100,8 +116,10 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
         self.assertNotIn("needs.primary.outputs.collection_started != 'true'", self.workflow)
         self.assertIn("--phase primary", self.workflow)
         self.assertIn("--phase backup", self.workflow)
+        self.assertIn("--phase tertiary", self.workflow)
+        self.assertIn("runs-on: ${{ needs.admission.outputs.tertiary_runner }}", self.workflow)
         self.assertIn("--phase finalize", self.workflow)
-        for name in ("primary", "backup"):
+        for name in ("primary", "backup", "tertiary"):
             block = self.workflow.split(f"  {name}:\n", 1)[1].split("\n  ", 1)[0]
             self.assertNotIn("contents: write", block)
 
@@ -111,7 +129,7 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
         self.assertIn("inputs.offline_smoke != true", self.workflow)
 
     def test_cancelled_runs_cannot_start_backup_collection_or_publication(self):
-        for job in ("backup", "update", "verify"):
+        for job in ("backup", "tertiary", "update", "verify"):
             block = self.workflow.split(f"  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
             self.assertIn("!cancelled()", block)
 

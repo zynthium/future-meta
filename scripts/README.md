@@ -48,7 +48,7 @@ Settlement 与 CBI 共用 `fetch_with_browser_fallback`：先最多两次 HTTP�
 
 大商所浏览器只对初始化传输/导航失败做一次会话重建，先关闭失败浏览器再等待和重试。导航阶段最多 30 秒，并受剩余窗口约束；成功后复用会话。API、日期和内容校验失败直接停止，不重新请求已完成日期或重跑六所批次。
 
-GFEX 的 Chrome 客户端使用真实页面会话：首页优先 HTTP、失败回退 HTTPS，执行 EdgeOne JavaScript challenge 并取得 `EO-Bot-*` token；数据请求优先由共享浏览器 cookie 的 Playwright 请求上下文提交，即使返回 5xx，也会在同一逻辑尝试内转入受限顶层表单请求；其他 challenge/HTML/非 200 响应同样走顶层表单，命中 challenge 时等待 token 后只重放一次同一方法、URL 与表单。API 请求设置 GFEX 业务页 `Referer`、`Origin` 和 `Accept-Language`。请求上下文与顶层表单分别记录状态、耗时、响应类型、`Server` 与 `EO-LOG-UUID`，不记录正文或 Cookie。仅允许 GFEX 官方域名和 `captcha.eo.gtimg.com` challenge SDK，第三方分析资源中止；API 响应只读字节，不执行。GFEX API 当前仅 HTTP 可用，HTTPS 证书主机名不匹配。该握手与重放属于同一逻辑尝试，仍受跨 runner 三次预算和 `FUTURE_META_ACCESS_DEADLINE` 约束。线上只读验证可手动触发独立 `gfex-diagnostic.yml` 工作流；它强制执行 Chrome 顶层表单请求但不改 data 分支、检查点或 Release，报告明确区分真实 HTTP 522 与人为强制进入回退路径。
+GFEX 的 Chrome 客户端使用真实页面会话：首页优先 HTTP、失败回退 HTTPS，执行 EdgeOne JavaScript challenge 并取得 `EO-Bot-*` token；数据请求优先由共享浏览器 cookie 的 Playwright 请求上下文提交，即使返回 5xx，也会在同一逻辑尝试内转入受限顶层表单请求；其他 challenge/HTML/非 200 响应同样走顶层表单，命中 challenge 时等待 token 后只重放一次同一方法、URL 与表单。API 请求设置 GFEX 业务页 `Referer`、`Origin` 和 `Accept-Language`。请求上下文与顶层表单分别记录状态、耗时、响应类型、`Server` 与 `EO-LOG-UUID`，不记录正文或 Cookie。仅允许 GFEX 官方域名和 `captcha.eo.gtimg.com` challenge SDK，第三方分析资源中止；API 响应只读字节，不执行。GFEX API 当前仅 HTTP 可用，HTTPS 证书主机名不匹配。该握手与重放属于同一逻辑尝试，仍受跨 runner 三次预算和 `FUTURE_META_ACCESS_DEADLINE` 约束。线上只读验证可手动触发独立 `gfex-diagnostic.yml` 工作流；它强制执行 Chrome 顶层表单请求但不改 data 分支、检查点或 Release，该只读诊断按 Ubuntu 与 Windows runner 并行执行，分别保留不含响应正文的传输元数据，用于对比两种出口；报告明确区分真实 HTTP 522 与人为强制进入回退路径。
 - **CZCE**：旧表没有收取方式列时按官方旧表的绝对额语义解析；新表按“绝对值/比例值”识别，未知类型失败。
 - **CFFEX**：按完整快照进行 forward-fill，不将无变更日期判为缺日。快照必须包含目标区间起点所需的最近一次基准；不能用区间内首次快照向过去回填。
 
@@ -110,7 +110,7 @@ xvfb-run -a python3 scripts/update_official.py \
 
 `data_branch.py` 原子校验并提交 Schema 5 `manifest` 与 `schema = 2` 状态（校验 `exceptions` 键为 `EXCHANGE.local@YYYY-MM-DD` 格式，拒绝仍带 `fee_effective_from` 的索引），记录尝试、成功和六所检查点。`publish_data.py` 上传并核验不可变附件、公开读回及安全清理。无变化保持原 archive 和 manifest。
 
-生产 workflow 使用 `runner_update.py` 的 prepare/primary/backup/finalize 阶段，`collection_transport.py` 在 GitHub Ubuntu/macOS 间共享请求预算（跨 runner 同一逻辑请求最多三次，按 `(host, runner, client)` 有界先验健康评分选路，主 runner 跳过同主机 `0/4+` 非首位客户端）。失败后只接续未取回文件，最终统一发布。临时原件和账本只供本轮交接，结束即删，不作下轮维护包。`runner_smoke.py` 以模拟传输验证交接，不访问交易所、不写生产状态；详见[部署说明](../docs/deployment.md#验证与故障诊断)。生产传输还需 `curl_cffi`；普通本地历史 CLI 的重试入口保持原行为。
+生产 workflow 使用 `runner_update.py` 的 prepare/primary/backup/tertiary/finalize 阶段，依次可运行 Ubuntu、macOS 与 Windows 三种 runner。`collection_transport.py` 在三 runner 间共享请求预算（跨 runner 同一逻辑请求最多三次，每 runner 对该逻辑请求最多尝试一次，并按 `(host, runner, client)` 有界先验健康评分选路）。每次 handoff 携带原始官方响应缓存和已消费账本，因此已成功响应不会重新请求；失败阶段只接续未取回文件，最终统一发布。临时原件和账本只供本轮交接，结束即删，不作下轮维护包。`runner_smoke.py` 以模拟传输验证三 runner 接续，不访问交易所、不写生产状态；详见[部署说明](../docs/deployment.md#验证与故障诊断)。生产传输还需 `curl_cffi`；普通本地历史 CLI 的重试入口保持原行为。
 
 `update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥；普通模式按北京时间 `18:30` 切日线计算 `target_through` 并校验准入日历覆盖当前年份，`checked_through >= target_through` 时以 `already_checked` 零官网请求短路（不安装 Chrome、不编译 Rust、不核对完整 CI），未追平时再核对同目标的失败冷却与自动重试上限（`cooldown_active` / `retry_budget_exhausted`）及匹配执行代码的完整 CI。`--health-only` 永不采集，按北京时间 `20:10` 截止判断最近应结交易日是否漏更；`--verify-through YYYY-MM-DD` 只核对一次运行明确要求的目标日期。
 

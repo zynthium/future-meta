@@ -34,7 +34,7 @@ let meta = future_meta::load(config)?;
 - `source_versions.new_products`：按需自动接入的官方新品种规则、原件 URL/SHA、明确上市批次、生命周期和绑定校验；不含原文，仅随六所完整批次成功推进。
 - `source_versions.specifications`：静态规格采用 `approved_rules` 模式，记录配置 SHA、`approved_through` 和 `live_check_performed=false`。日更不会推进规格批准日期；独立规则审阅时间保存在本地 `rule-audit.json`。
 - `retired_releases`：已被替换且待清理的旧数据版本，不包含未发布完成的上传。
-- `transport_health`：六所主机、两种 runner、三种客户端的有界成功/失败/耗时统计，仅用于后续选择，不保存响应正文、Cookie 或逐日观测。
+- `transport_health`：六所主机、三种 runner、三种客户端的有界成功/失败/耗时统计，仅用于后续选择，不保存响应正文、Cookie 或逐日观测。
 
 ## 日更流程
 
@@ -42,8 +42,8 @@ let meta = future_meta::load(config)?;
 
 1. 离线日历目标计算与准入校验（`update_admission.py`）：严格校验 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥，且禁止在非 `normal` 模式传入 `force_retry`；先按 `config/update-calendar.json` 校验当前年份覆盖，并以北京时间 `18:30` 为切日线计算 `target_through`（`18:30` 前仅到前一个已完成交易日，`18:30` 起包含当日若为交易日）。准备阶段通过后才提交一次 `running`（`slot` 形如 `YYYY-MM-DD:aN`）；所有 runner 使用同一轮身份。
 2. 普通 `data_branch.read` 只接受 Schema 5 `manifest` 与 `schema = 2` `update-state.json`（先于写 `last_attempt` 失败阻断）。若 `checked_through >= target_through`，直接返回 `already_checked`（零官网请求、即使传 `force_retry=true` 也跳过）；若同一/最近未完成尝试处于 `failed` / `running`，默认从 `started_at` 起算强制 30 分钟冷却（旧失败记录缺失时回退 `finished_at`；`cooldown_active`）且同目标自动重试最多 3 次（`retry_budget_exhausted`），仅手动排障可传入 `force_retry=true` 绕过；通过后才校验匹配执行代码的完整 `verified_ci`，随后安装 Chrome、准备 Rust 并启动更新。
-3. 下载并验证上一版 Schema 5 客户端 archive，以实际历史统计选择主、备用 GitHub 托管 runner（默认 Ubuntu 主、`macos-15-intel` 备）。备用只在主机传输失败或确定尚未开始采集的环境准备失败后启动；无法恢复预算的硬中断直接失败。
-4. 主机串行获取六所参数及日期匹配的 CBI，普通请求在 `requests` 与 `curl_cffi` 之间按 `(host, runner, client)` 历史健康评分择优并跳过同主机已知零成功（`0/4+`）的非首位客户端；传输失败时把本轮原件缓存及已消费预算交接给备用机，由备用机在 `requests`、`curl_cffi`、`chrome` 中按同一健康评分接续剩余尝试（跨 runner 合计最多三次）。GFEX 的 Chrome 客户端先 HTTP 首页（失败回退 HTTPS）完成 EdgeOne challenge，再优先以共享浏览器 cookie 的 Playwright 请求上下文提交数据表单；即使返回 5xx，也在同一逻辑尝试内转入受限顶层表单请求；其他 challenge/HTML/非 200 响应同样使用顶层表单，challenge 最多重放一次，不额外消耗三次预算。GFEX API 请求设置业务页 `Referer`、`Origin` 和 `Accept-Language`；请求上下文与表单路径分别记录状态、耗时、响应类型、`Server` 和 `EO-LOG-UUID`，不记录响应正文或 Cookie。浏览器仅允许官方域名与 challenge SDK。
+3. 下载并验证上一版 Schema 5 客户端 archive，以历史统计选择 Ubuntu/macOS 主、备用 runner；Windows 固定为第三候选，只在前两阶段报告可恢复传输失败后启动。硬中断不能证明预算完整时直接失败。
+4. 主机串行获取六所参数及日期匹配的 CBI，每个逻辑请求跨 runner 共最多三次，每个 runner 最多一次；主 runner 在两个 HTTP 客户端中按健康评分择优，后续 runner 从尚未尝试的客户端中择优。每次 handoff 携带原始官方响应缓存和已消费账本，成功缓存直接复用，不重取已成功文件；所有交易所完成后统一执行六所业务校验，随后发布。GFEX 的 Chrome 客户端先 HTTP 首页（失败回退 HTTPS）完成 EdgeOne challenge，再优先以共享浏览器 cookie 的 Playwright 请求上下文提交数据表单；即使返回 5xx，也在同一逻辑尝试内转入受限顶层表单请求；其他 challenge/HTML/非 200 响应同样使用顶层表单，challenge 最多重放一次，不额外消耗三次预算。GFEX API 请求设置业务页 `Referer`、`Origin` 和 `Accept-Language`；请求上下文与表单路径分别记录状态、耗时、响应类型、`Server` 和 `EO-LOG-UUID`，不记录响应正文或 Cookie。浏览器仅允许官方域名与 challenge SDK。
 5. `incremental_inputs.py` 按 `(symbol, listing_date)` 交割身份和适用区间定位 `archive["specs"]`、传播已有合约的官方到期日修订，并将四腿费率以 Schema 5 externally tagged JSON（`0.0` 输出 `"Zero"`）写入 `batch.json`（仅官方明确时刻写入 `spec_effective_at`，其余传 `null`）。中金所基线由 `archive["fees"]` 恢复并核对目录及历史快照 SHA。
 6. 未知新品种只在官方合约原件与上市通知完整一致时通过 `new_product_admission.py` 自动接入；既有已知品种规则缺口或冲突仍停止整批。
 7. Rust `update-archive` 验证完整六所快照、按 `(symbol, listing_date)` 匹配或校验不重叠新代、按 §4.3 纯交易日历边界计算两轴并联动更新到期封口，在 `changed == true` 时调用 `canonicalize()`、`validate()` 并保留纳秒级 `generated_at` 编码为 Schema 5 archive。`without_observations` 集合必须精确等于 `archive` 中无费率且 `listing_date > checked_through` 的待上市合约。
@@ -53,13 +53,15 @@ let meta = future_meta::load(config)?;
 
 完整离线测试由普通 `ci.yml` 执行，生产采集不重复运行整套测试。admission 要求 `main` 的成功 push CI 包含成功的 `code` job，且该 commit 是当前代码的祖先、到当前 commit 只含文档变化。纯文档 CI 不能掩盖未经验证的执行代码。
 
+不使用 `proxy-scraper` 公开免费代理列表作为生产出口：代理来源和可用性不可控，且普通 HTTP 代理可以读取或修改明文响应。GFEX API 目前使用 HTTP，第三方代理会破坏原件可信度。Windows runner 能否改善可达性尚须真实 workflow 验证。
+
 ## 交易所访问窗口
 
 主要由 Cloudflare Worker（`infra/cron-dispatcher`）在北京时间工作日 `18:50`（盘后主采集）、`19:25`（晚间自动兜底）、`08:05`（工作日早晨幂等兜底补采——若前晚已追平则零请求退出）以及 `20:17`（只读健康检查）准点触发；GitHub Actions 仅保留 `20:17` 只读健康检查 `schedule` 兜底，避免双套定时重复触发，且周末与凌晨不设自动定时。
 
 [GitHub 的定时事件可能延迟甚至丢弃](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。工作流 `20:17` 只读健康检查即使延迟也不会启动采集，仅判断当前是否已过最近应结交易日的 `20:10`（含节前无夜盘的交易日）以及 `checked_through` 是否落后。
 
-定时调度与准入边界已解耦：任何时刻触发均可按 `18:30` 切日线计算 `target_through` 并在确认确实滞后、未处于从尝试开始起算的 30 分钟冷却期且未耗尽同目标 3 次自动重试预算时发起有界补采（手动排障可通过 `workflow_dispatch` 输入 `force_retry=true` 跳过冷却与自动重试上限，但已追平仍严格返回 `already_checked`）。每轮采集共享 `FUTURE_META_ACCESS_DEADLINE = now + 30 分钟` 硬截止（交接复核要求当前仍在截止前且 `deadline <= started_at + 31m`、`days[-1] <= target_through`）。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别全轮最多三次（主机在 `requests`/`curl_cffi` 间按健康评分尝试并跳过 `0/4+` 非首位客户端，备用机在 `requests`/`curl_cffi`/`chrome` 间按健康评分接续剩余预算）；每次 HTTP 重定向与浏览器网络请求均复核截止时间。大商所初始化单阶段上限 30 秒并受剩余截止约束，全轮最多两个会话。GFEX 的 Chrome 会话只允许官方域名与 EdgeOne challenge SDK，首页优先 HTTP（失败回退 HTTPS）、数据表单使用当前可用的 HTTP；数据请求优先走共享浏览器 cookie 的 Playwright 请求上下文，5xx 立即按 HTTP 状态失败，其他非 JSON/非 200 响应才回退顶层表单，challenge 握手与一次同请求重放仍只计一个逻辑尝试。CBI 优先复用覆盖当日全量 SHFE/INE 合约的官方上期所文件，缺失时补充 INE 独立文件。准入日历目前核验至 2026 年；缺少年份立即停止，不把明确标注的生命周期假期假设或国务院通用放假通知直接当作交易所准入日历。每年 11 月 15–30 日与 12 月的工作日由独立定时工作流 `.github/workflows/sync-calendar.yml` 运行 `scripts/sync_update_calendar.py`：先纯离线检查下一年份是否缺失，缺失时在 30 分钟每轮预算内同步拉取中金所 12 个月交易日历 XML（`index_6782.xml`）与上期所官网同年《休市安排》公告并做严格交叉核验，双方完全一致后方可将新一年休市日历、中金所月度 SHA-256 及上期所校验来源写入 `config/update-calendar.json` 并自动向 `main` 创建 PR（未发布则在 12 月 26 日前安全跳过，12 月 26 日起仍缺失则失败告警；由于 `GITHUB_TOKEN` 创建的 PR 不会自动触发 `pull_request` CI，合并前需由维护者关闭重开或推送空提交触发完整 `ci.yml` 以满足 `verified_ci`）。
+定时调度与准入边界已解耦：任何时刻触发均可按 `18:30` 切日线计算 `target_through` 并在确认确实滞后、未处于从尝试开始起算的 30 分钟冷却期且未耗尽同目标 3 次自动重试预算时发起有界补采（手动排障可通过 `workflow_dispatch` 输入 `force_retry=true` 跳过冷却与自动重试上限，但已追平仍严格返回 `already_checked`）。每轮采集共享 `FUTURE_META_ACCESS_DEADLINE = now + 30 分钟` 硬截止（交接复核要求当前仍在截止前且 `deadline <= started_at + 31m`、`days[-1] <= target_through`）。普通逻辑请求按方法、URL、表单/JSON（包含日期）识别全轮最多三次（每 runner 最多一次，主机在 `requests`/`curl_cffi` 间按健康评分择优，后续 runner 在尚未尝试的客户端中择优）；每次 HTTP 重定向与浏览器网络请求均复核截止时间。大商所初始化单阶段上限 30 秒并受剩余截止约束，全轮最多两个会话。GFEX 的 Chrome 会话只允许官方域名与 EdgeOne challenge SDK，首页优先 HTTP（失败回退 HTTPS）、数据表单使用当前可用的 HTTP；数据请求优先走共享浏览器 cookie 的 Playwright 请求上下文，5xx 与其他非 JSON/非 200 响应均在同一逻辑尝试内回退顶层表单，challenge 握手与一次同请求重放仍只计一个逻辑尝试。CBI 优先复用覆盖当日全量 SHFE/INE 合约的官方上期所文件，缺失时补充 INE 独立文件。准入日历目前核验至 2026 年；缺少年份立即停止，不把明确标注的生命周期假期假设或国务院通用放假通知直接当作交易所准入日历。每年 11 月 15–30 日与 12 月的工作日由独立定时工作流 `.github/workflows/sync-calendar.yml` 运行 `scripts/sync_update_calendar.py`：先纯离线检查下一年份是否缺失，缺失时在 30 分钟每轮预算内同步拉取中金所 12 个月交易日历 XML（`index_6782.xml`）与上期所官网同年《休市安排》公告并做严格交叉核验，双方完全一致后方可将新一年休市日历、中金所月度 SHA-256 及上期所校验来源写入 `config/update-calendar.json` 并自动向 `main` 创建 PR（未发布则在 12 月 26 日前安全跳过，12 月 26 日起仍缺失则失败告警；由于 `GITHUB_TOKEN` 创建的 PR 不会自动触发 `pull_request` CI，合并前需由维护者关闭重开或推送空提交触发完整 `ci.yml` 以满足 `verified_ci`）。
 
 ## 独立规则维护
 

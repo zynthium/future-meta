@@ -4,6 +4,7 @@
 import argparse
 import json
 import logging
+import os
 import sys
 
 from collect_settle_params import run_gfex_online_diagnostic
@@ -15,7 +16,8 @@ def main():
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    report = {"trade_date": args.date, "mode": "read_only_forced_form_fallback"}
+    report = {"trade_date": args.date, "runner": os.environ.get("RUNNER_LABEL", "local"),
+              "mode": "read_only_forced_form_fallback"}
     try:
         result = run_gfex_online_diagnostic(args.date, force_form_fallback=True)
         report.update(result)
