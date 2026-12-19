@@ -44,7 +44,9 @@ def official_source(exchange, url, body):
 def contract_publication(body, name):
     """An explicit publication/effectivity declaration, never a page timestamp."""
     text = compact(visible_text(body))
-    if name + "期货" not in text or "现予以发布,自发布之日起实施" not in text:
+    if name + "期货" not in text or not re.search(
+        r"现予以发布(?:,|。[^。]*?)自发布之日起实施", text
+    ):
         return None
     dates = {date(int(y), int(m), int(d)).isoformat()
              for y, m, d in re.findall(r"(\d{4})年(\d{1,2})月(\d{1,2})日", text)}
@@ -125,7 +127,7 @@ def specification_values(fields):
 
 def contract_months(text):
     text = compact(text)
-    interval = re.fullmatch(r"(\d{1,2})(?:-|—|至)(\d{1,2})月", text)
+    interval = re.fullmatch(r"(\d{1,2})(?:-|—|至|~|～)(\d{1,2})月", text)
     if interval:
         first, last = map(int, interval.groups())
         if not 1 <= first <= last <= 12:
@@ -156,10 +158,14 @@ def lifecycle_rule(text):
             raise ValueError("Unsupported last-trading-day ordinal")
         return {"kind": "nth_last_trading_day", "ordinal": value}
     adjustment = "none"
-    suffix = "(遇国家法定节假日顺延)"
-    if text.endswith(suffix):
-        text = text[:-len(suffix)]
-        adjustment = "next_trading_day"
+    for suffix in (
+        "(遇国家法定节假日顺延,春节月份等最后交易日交易所可另行调整并通知)",
+        "(遇国家法定节假日顺延)",
+    ):
+        if text.endswith(suffix):
+            text = text[:-len(suffix)]
+            adjustment = "next_trading_day"
+            break
     match = re.fullmatch(r"合约月份的?(\d{1,2})日", text)
     if match and 1 <= int(match[1]) <= 31:
         return {"kind": "calendar_day", "day": int(match[1]), "adjustment": adjustment}
@@ -189,8 +195,8 @@ def parse_bundle(exchange, product, contract_url, contract_body,
     if not name:
         raise ValueError("Official contract lacks product identity")
     declarations = re.findall(
-        re.escape(name) + r"期货合约自(\d{4})年(\d{1,2})月(\d{1,2})日"
-        r"(?:\(星期([一二三四五六日天])\))?起上市交易", text,
+        re.escape(name) + r"期货(?:合约)?自(\d{4})年(\d{1,2})月(\d{1,2})日"
+        r"(?:\((?:星期|周)([一二三四五六日天])\))?起上市交易", text,
     )
     launches = set()
     for year, month, day, weekday in declarations:
@@ -203,7 +209,7 @@ def parse_bundle(exchange, product, contract_url, contract_body,
     launch = launches.pop()
     if launch > observed:
         raise ValueError("Product launch is after observation")
-    batches = re.findall(r"(?:首批上市交易合约为|首批上市交易的合约为)([^。;]+)", text)
+    batches = re.findall(r"(?:首批上市交易的?合约为|挂牌合约(?:为)?)([^。;]+)", text)
     parsed_batches = []
     for batch in batches:
         tokens = re.split(r"[、,，和及]", batch)

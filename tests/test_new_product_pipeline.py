@@ -401,3 +401,71 @@ class NewProductPipelineTests(unittest.TestCase):
         bundle["binding_sha256"] = admission.binding(bundle)
         with self.assertRaisesRegex(ValueError, "delivery month scope"):
             self.stage([record("aa2708", "2026-11-27"), record(day="2026-11-27")])
+
+    def test_shfe_new_product_discovery_paginates_notices_skips_collateral_and_parses_shfe_wording(self):
+        shfe_contract = """<html><body><table>
+            <tr><td>交易品种</td><td>瓦楞原纸</td></tr>
+            <tr><td>交易单位</td><td>60吨/手</td></tr>
+            <tr><td>报价单位</td><td>元(人民币)/吨</td></tr>
+            <tr><td>最小变动价位</td><td>1元/吨</td></tr>
+            <tr><td>合约月份</td><td>1~12月</td></tr>
+            <tr><td>最后交易日</td><td>合约月份的15日(遇国家法定节假日顺延,春节月份等最后交易日交易所可另行调整并通知)</td></tr>
+            <tr><td>交易代码</td><td>CM</td></tr>
+        </table></body></html>""".encode()
+        shfe_site = {
+            "https://www.shfe.com.cn/": (
+                '<div><a href="/products/futures/energyandchemical/cm_f/">瓦楞原纸</a>'
+                '<a href="/products/option/energyandchemical/cm_o/">瓦楞原纸</a>'
+                '<a href="/publicnotice/notice/">公告通知</a></div>'
+            ).encode(),
+            "https://www.shfe.com.cn/products/futures/energyandchemical/cm_f/": (
+                '<div><a href="/products/futures/energyandchemical/cm_f/attach/">交割商品</a>'
+                '<a href="/products/futures/energyandchemical/cm_f/manual/">品种手册</a>'
+                '<a href="/products/futures/energyandchemical/cm_f/standard_cm_f/">标准合约</a></div>'
+            ).encode(),
+            "https://www.shfe.com.cn/products/futures/energyandchemical/cm_f/standard_cm_f/": (
+                '<div><a href="/products/futures/energyandchemical/cm_f/standard_cm_f/202612/t20261207_1.html">瓦楞原纸期货合约</a></div>'
+            ).encode(),
+            "https://www.shfe.com.cn/products/futures/energyandchemical/cm_f/standard_cm_f/202612/t20261207_1.html": shfe_contract,
+            "https://www.shfe.com.cn/publicnotice/notice/": (
+                '<script>var m_total = 5; var m_current = 0+1;</script>'
+                '<div>2026-12-17</div>'
+                '<a href="./202612/t20261217_1.html">关于瓦楞原纸期货合约上市挂牌基准价的通知</a>'
+            ).encode(),
+            "https://www.shfe.com.cn/publicnotice/notice/index_1.html": (
+                '<script>var m_total = 5; var m_current = 1+1;</script>'
+                '<div>2026-11-27</div>'
+                '<a href="./202611/t20261127_1.html">上海期货交易所关于发布瓦楞原纸期货合约、期权合约和业务细则的公告</a>'
+                '<a href="./202611/t20261127_2.html">关于瓦楞原纸期货上市交易有关事项的通知</a>'
+            ).encode(),
+            "https://www.shfe.com.cn/publicnotice/notice/202611/t20261127_1.html": (
+                '<p>《上海期货交易所瓦楞原纸期货合约》现予以发布。上述合约与业务细则自发布之日起实施。'
+                '2026年11月27日</p>'
+                '<a href="./W020261127.docx">上海期货交易所瓦楞原纸期货合约</a>'
+            ).encode(),
+            "https://www.shfe.com.cn/publicnotice/notice/202611/W020261127.docx": docx(shfe_contract),
+            "https://www.shfe.com.cn/publicnotice/notice/202611/t20261127_2.html": (
+                '<p>瓦楞原纸期货自2026年12月18日(周五)起上市交易。'
+                '三、挂牌合约CM2705、CM2706。</p>'
+            ).encode(),
+        }
+        fetched = []
+
+        def fake_fetch(url):
+            fetched.append(url)
+            if url not in shfe_site:
+                raise AssertionError(f"Unexpected SHFE discovery fetch: {url}")
+            return shfe_site[url]
+
+        store = collector.RawStore(self.work / "shfe-cm", None, False)
+        with patch.object(collector, "fetch_with_browser_fallback", side_effect=fake_fetch):
+            bundle = discovery.discover("SHFE", "cm", "2026-12-18", store)
+        self.assertEqual(bundle["launch_date"], "2026-12-18")
+        self.assertEqual(bundle["launch_symbols"], ["SHFE.cm2705", "SHFE.cm2706"])
+        self.assertEqual(bundle["delivery_months"], list(range(1, 13)))
+        self.assertEqual((bundle["lot_size"], bundle["tick_size"]), (60.0, 1.0))
+        self.assertEqual(bundle["expiry_rule"],
+                         {"kind": "calendar_day", "day": 15, "adjustment": "next_trading_day"})
+        self.assertEqual(bundle["contract_publication"]["published_on"], "2026-11-27")
+        self.assertFalse(any("/option/" in url or "/attach/" in url or "/manual/" in url or "index_2.html" in url
+                             for url in fetched))

@@ -98,6 +98,22 @@ def links(exchange, url, body):
             if current < total:
                 result.append((urljoin(url, f"list_yw_{current + 1}.shtml"),
                                "__notice_page__:" + min(dates)))
+    if exchange == "SHFE" and re.fullmatch(r"/publicnotice/notice/(?:index_\d+\.html)?", urlparse(url).path):
+        decoded = decode(body)
+        total_match = re.search(r"\bvar\s+m_total\s*=\s*(\d+)\s*;", decoded)
+        current_match = re.search(r"\bvar\s+m_current\s*=\s*(\d+)\s*\+\s*1\s*;", decoded)
+        if total_match and current_match:
+            total = int(total_match.group(1))
+            current = int(current_match.group(1)) + 1
+            if not 1 <= current <= total <= 1000:
+                raise ValueError("Invalid official notice pagination")
+            dates = re.findall(r"(?<!\d)20\d{2}-\d{2}-\d{2}(?!\d)", visible_text(body))
+            dates = [date.fromisoformat(value).isoformat() for value in dates]
+            if not dates:
+                raise ValueError("Official notice page lacks date coverage")
+            if current < total:
+                result.append((urljoin(url, f"index_{current}.html"),
+                               "__notice_page__:" + min(dates)))
     return result
 
 
@@ -119,13 +135,27 @@ def product_path(path, product):
     ) is not None
 
 
-def option_only(label):
+def option_only(label, path=""):
+    if path:
+        lower = path.lower()
+        if "/option/" in lower or re.search(r"(?:^|/)[a-z0-9]+_o(?:/|$)", lower):
+            return True
     topic = label.replace("期货交易所", "")
     return "期权合约" in topic and re.search(r"期货(?:合约|和|、|及)", topic) is None
 
 
+def non_contract_attachment(path, label):
+    """Skip large non-contract collateral directories (delivery brands, brochures, warehouses)."""
+    parts = {part for part in path.lower().split("/") if part}
+    if parts & {"attach", "manual", "manual_guid", "brochure", "warehouses", "quality"}:
+        return True
+    return bool(re.search(r"可交割商品|交割仓库|交割厂库|检验机构|做市商|宣传手册|挂牌基准价|上市交割有关事项", label))
+
+
 def catalog_page(html):
-    return re.search(r"\bcreatePageHTML\s*\(", decode(html)) is not None
+    decoded = decode(html)
+    return (re.search(r"\bcreatePageHTML\s*\(", decoded) is not None
+            or re.search(r"\bvar\s+m_total\s*=\s*\d+\s*;", decoded) is not None)
 
 
 def original_links(outgoing):
@@ -145,6 +175,8 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
     scheduled = set(entrypoints)
     visited = set()
     names = set()
+    found_contract = False
+    found_launch = False
     direct_launch = False
     deferred = deque()
     publication_date = None
@@ -160,9 +192,12 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
             continue
         if compact(label) == "产品讲堂" or (names and compact(label) in ("上市品种", "交易品种")):
             continue
-        if label.startswith("__notice_page__:") and publication_date and label.split(":", 1)[1] <= publication_date:
-            continue
-        if launch_only and compact(label) in ("上市品种", "交易品种", "通知公告", "产品讲堂"):
+        if label.startswith("__notice_page__:"):
+            if launch_only and direct_launch:
+                continue
+            if publication_date and label.split(":", 1)[1] <= publication_date:
+                continue
+        if launch_only and compact(label) in ("上市品种", "交易品种", "通知公告", "公告通知", "产品讲堂"):
             if direct_launch:
                 continue
             deferred.append((url, depth, ""))
@@ -185,6 +220,7 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
         except NotProductDocument:
             pass
         else:
+            found_contract = True
             name = fields.get("交易品种", fields.get("合约标的物", ""))
             if name:
                 names.add(name)
@@ -193,7 +229,11 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
             raise ValueError("Cached original resolved to another exchange")
         outgoing = links(exchange, resolved, html)
         text = compact(visible_text(html))
-        if any(name + "期货合约自" in text for name in names) and (fields or original_links(outgoing)):
+        if any(re.search(re.escape(name) + r"期货(?:合约)?自", text) for name in names):
+            found_launch = True
+            if found_contract or fields or original_links(outgoing):
+                direct_launch = True
+        elif found_contract and found_launch:
             direct_launch = True
         if not catalog_page(html):
             for name in names:
@@ -212,8 +252,8 @@ def walk(exchange, product, store, entrypoints, *, launch_only=False):
                 continue
             code = bool(product_path(path, product)
                         or re.search(r"(?<![A-Za-z])" + re.escape(product) + r"(?![A-Za-z])", label, re.I))
-            relevant = re.search(r"上市|新品种|交易品种|产品|通知公告|期货合约|发布.*期货.*合约", label) or label.startswith("__notice_page__:")
-            if option_only(label):
+            relevant = re.search(r"上市|新品种|交易品种|产品|通知公告|公告通知|期货合约|发布.*期货.*合约", label) or label.startswith("__notice_page__:")
+            if option_only(label, path) or non_contract_attachment(path, label):
                 continue
             if (code or relevant) and target not in scheduled:
                 candidates.append((2 if label.startswith("__notice_page__:") else int(not code), target, label))
@@ -264,7 +304,7 @@ def discover(exchange, product, observed, store, entrypoints=None):
             body, fields = specs[contract_url]
             name = fields.get("交易品种", fields.get("合约标的物", ""))
             text = compact(visible_text(html))
-            if not name or name + "期货合约自" not in text:
+            if not name or not re.search(re.escape(name) + r"期货(?:合约)?自", text):
                 continue
             bundle = parse_bundle(exchange, product, contract_url, body,
                                   notice_url, notice_body, observed)
