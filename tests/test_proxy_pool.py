@@ -44,7 +44,7 @@ class FakeSession:
 
 
 def entry(proxy, exit_ip, *, ptype="http", latency=100, hosting=False,
-          blocklisted=False, checks=None, name=None):
+          blocklisted=False, checks=None, name=None, uptime_7d=0, uptime_24h=0):
     return {
         "ptype": ptype,
         "proxy": proxy,
@@ -52,6 +52,8 @@ def entry(proxy, exit_ip, *, ptype="http", latency=100, hosting=False,
         "latency": latency,
         "hosting": hosting,
         "blocklisted": blocklisted,
+        "uptime_7d": uptime_7d,
+        "uptime_24h": uptime_24h,
         "checks": checks if checks is not None else {
             "basic": {"state": "passed"},
             "confirm": {"state": "passed"},
@@ -92,6 +94,20 @@ class ProxyPoolTests(unittest.TestCase):
                          ["http://93.184.216.34:9090", "http://93.184.216.30:8080"])
         self.assertEqual(candidates[0]["exit_ip"], "93.184.216.34")
         self.assertFalse(candidates[0]["hosting"])
+
+    def test_parse_candidates_prefers_sustained_uptime_over_single_latency(self):
+        payload = json.dumps([
+            entry("93.184.216.34:8080", "93.184.216.34", latency=50, uptime_7d=12, uptime_24h=80),
+            entry("93.184.216.35:8080", "93.184.216.35", latency=400, uptime_7d=96, uptime_24h=100),
+            entry("93.184.216.36:8080", "93.184.216.36", latency=300, uptime_7d=96, uptime_24h=90),
+            entry("93.184.216.37:8080", "93.184.216.37", latency=100, uptime_7d=96, uptime_24h=95,
+                  blocklisted=False),
+        ]).encode()
+        candidates = proxy_pool.parse_candidates(payload)
+        self.assertEqual([c["exit_ip"] for c in candidates],
+                         ["93.184.216.35", "93.184.216.37", "93.184.216.36", "93.184.216.34"])
+        self.assertEqual(candidates[0]["uptime_7d"], 96.0)
+        self.assertEqual(candidates[0]["uptime_24h"], 100.0)
 
     def test_select_proxy_verifies_candidates_in_order_within_budget(self):
         candidates = [

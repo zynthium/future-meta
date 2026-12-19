@@ -53,7 +53,7 @@ let meta = future_meta::load(config)?;
 
 完整离线测试由普通 `ci.yml` 执行，生产采集不重复运行整套测试。admission 要求 `main` 的成功 push CI 包含成功的 `code` job，且该 commit 是当前代码的祖先、到当前 commit 只含文档变化。纯文档 CI 不能掩盖未经验证的执行代码。
 
-GFEX 结算参数 API 的 HTTP 客户端在非主阶段且该逻辑请求已有失败尝试时，可使用 `proxy-scraper`（`scripts/proxy_pool.py`）公开的 HTTP 代理作为一次回退出口：只接受其每小时列表中 `basic`/`confirm`/`content` 检查均通过且未标记 `blocklisted` 的公开 IPv4 HTTP 代理，优先非机房、低延迟并去重出口 IP；使用前先从本 runner 经中性 canary 确认代理仍可用且出口 IP 与列表一致。代理回退不新增请求预算：仍占该逻辑请求三次尝试之一、每个逻辑请求至多一次、主 runner 不代理；代理列表不可用或选择失败时同一次尝试直接回退原 HTTP 直连。GFEX 响应必须通过 `require_gfex_settlement` 的完整 JSON、`code`、`trade_date` 与行解析校验后才可标记成功或写入原件缓存，代理失败与其他传输失败一样消耗已记录尝试且不退款。GFEX API 仍使用明文 HTTP，免费代理运营方可能读取或篡改流量，因此代理仅作为官方直连失败后的补充出口、不用于其他交易所，代理地址不写入公开检查点、健康摘要或日志。Windows runner 继续作为第三候选。
+GFEX 结算参数 API 的 HTTP 客户端在非主阶段且该逻辑请求已有失败尝试时，可使用 `proxy-scraper`（`scripts/proxy_pool.py`）公开的 HTTP 代理作为一次回退出口：只接受其每小时列表中 `basic`/`confirm`/`content` 检查均通过且未标记 `blocklisted` 的公开 IPv4 HTTP 代理，优先非机房、7 天/24 小时在线率高、低延迟并去重出口 IP；使用前先从本 runner 经中性 canary 确认代理仍可用且出口 IP 与列表一致。代理回退不新增请求预算：仍占该逻辑请求三次尝试之一、每个逻辑请求至多一次、主 runner 不代理；代理列表不可用或选择失败时同一次尝试直接回退原 HTTP 直连。GFEX 响应必须通过 `require_gfex_settlement` 的完整 JSON、`code`、`trade_date` 与行解析校验后才可标记成功或写入原件缓存，代理失败与其他传输失败一样消耗已记录尝试且不退款。GFEX API 仍使用明文 HTTP，免费代理运营方可能读取或篡改流量，因此代理仅作为官方直连失败后的补充出口、不用于其他交易所，代理地址不写入公开检查点、健康摘要或日志。Windows runner 继续作为第三候选。
 
 ## 交易所访问窗口
 

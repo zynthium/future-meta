@@ -20,7 +20,7 @@ import requests
 PROXY_LIST_URL = "https://proxy-scraper.de/proxies.json"
 CANARY_URL = "http://checkip.amazonaws.com/"
 SELECTION_BUDGET_SECONDS = 20.0
-PER_PROXY_TIMEOUT_SECONDS = 4.0
+PER_PROXY_TIMEOUT_SECONDS = 3.0
 MAX_CANDIDATES = 12
 MAX_LIST_BYTES = 4_000_000
 CANARY_MAX_BYTES = 64
@@ -59,6 +59,12 @@ def _latency(value):
     return float(value) if math.isfinite(value) and value >= 0 else math.inf
 
 
+def _percentage(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value) if math.isfinite(value) and value > 0 else 0.0
+
+
 def parse_candidates(payload):
     """Parse proxy-scraper's JSON into capped, deterministically ranked proxies."""
     data = json.loads(payload)
@@ -84,15 +90,22 @@ def parse_candidates(payload):
             "url": url,
             "exit_ip": exit_ip,
             "hosting": bool(entry.get("hosting")),
+            "uptime_7d": _percentage(entry.get("uptime_7d")),
+            "uptime_24h": _percentage(entry.get("uptime_24h")),
             "latency": _latency(entry.get("latency")),
         }
         previous = best_by_exit.get(exit_ip)
-        if previous is None or (candidate["hosting"], candidate["latency"], candidate["url"]) < (
-                previous["hosting"], previous["latency"], previous["url"]):
+        if previous is None or _rank(candidate) < _rank(previous):
             best_by_exit[exit_ip] = candidate
-    candidates = sorted(best_by_exit.values(),
-                        key=lambda item: (item["hosting"], item["latency"], item["url"]))
+    candidates = sorted(best_by_exit.values(), key=_rank)
     return candidates[:MAX_CANDIDATES]
+
+
+def _rank(candidate):
+    # Track record outweighs a single latency sample: proxies passing the
+    # canary can still be filtered at GFEX unless they stay up reliably.
+    return (candidate["hosting"], -candidate["uptime_7d"],
+            -candidate["uptime_24h"], candidate["latency"], candidate["url"])
 
 
 def _new_session():

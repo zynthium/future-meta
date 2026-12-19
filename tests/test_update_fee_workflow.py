@@ -94,6 +94,9 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
             "runs-on: ${{ matrix.runner }}",
             "gfex-diagnostic-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
             "RUNNER_LABEL: ${{ matrix.runner }}",
+            "proxy-probe:",
+            "gfex_proxy_diagnostic.py",
+            "gfex-proxy-diagnostic-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
         ):
             self.assertIn(expected, self.gfex_diagnostic)
         self.assertNotIn("contents: write", self.gfex_diagnostic)
