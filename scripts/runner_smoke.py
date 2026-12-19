@@ -25,6 +25,7 @@ def collect(args, session):
     import requests
     import collect_settle_params as collector
     import official_access
+    import proxy_pool
 
     store = collector.RawStore(args.work_dir / "collected" / "raw", None, False)
     day = session["days"][0]
@@ -51,6 +52,7 @@ def collect(args, session):
     with (
         patch.object(official_access, "request", side_effect=http),
         patch.object(transport.Context, "_chrome", chrome),
+        patch.object(proxy_pool.ProxyPool, "next_proxy", side_effect=proxy_pool.ProxyUnavailable("offline smoke")),
         patch.object(official_access, "guard_browser", side_effect=AssertionError("Offline smoke cannot navigate an exchange")),
     ):
         for key, url in (("first", FIRST), ("recovery", RECOVERY)):

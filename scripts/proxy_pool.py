@@ -1,11 +1,11 @@
-"""Bounded proxy-scraper egress selection for GFEX fallback attempts.
+"""Bounded proxy-scraper egress selection and per-runner rotation pool.
 
 Uses the hourly public list published by
 https://github.com/maximilianfeix/proxy-scraper. Only plain HTTP proxies are
 considered because the pinned collector dependencies include no SOCKS
 transport. Selection touches no exchange URL: each candidate is checked from
-this runner against a neutral canary before a single exchange request may use
-the selected proxy.
+this runner against a neutral canary before an exchange request may use the
+selected proxy.
 """
 
 import ipaddress
@@ -21,7 +21,7 @@ PROXY_LIST_URL = "https://proxy-scraper.de/proxies.json"
 CANARY_URL = "http://checkip.amazonaws.com/"
 SELECTION_BUDGET_SECONDS = 20.0
 PER_PROXY_TIMEOUT_SECONDS = 3.0
-MAX_CANDIDATES = 12
+MAX_CANDIDATES = 24
 MAX_LIST_BYTES = 4_000_000
 CANARY_MAX_BYTES = 64
 _CHECK_NAMES = ("basic", "confirm", "content")
@@ -86,10 +86,12 @@ def parse_candidates(payload):
         exit_ip = entry.get("exit_ip")
         if url is None or _public_address(exit_ip) is None:
             continue
+        https_check = checks.get("https")
         candidate = {
             "url": url,
             "exit_ip": exit_ip,
             "hosting": bool(entry.get("hosting")),
+            "https": isinstance(https_check, dict) and https_check.get("state") == "passed",
             "uptime_7d": _percentage(entry.get("uptime_7d")),
             "uptime_24h": _percentage(entry.get("uptime_24h")),
             "latency": _latency(entry.get("latency")),
@@ -173,21 +175,70 @@ def verify_proxy(candidate, *, timeout):
     return _public_address(observed) is not None and observed == candidate["exit_ip"]
 
 
-def select_proxy(*, budget_seconds):
-    """Choose one live proxy within a bounded budget, or raise ProxyUnavailable."""
+def _validate_budget(budget_seconds):
     if isinstance(budget_seconds, bool) or not isinstance(budget_seconds, (int, float)):
         raise ProxyUnavailable("Proxy selection budget exhausted")
     if not math.isfinite(budget_seconds) or budget_seconds <= 0:
         raise ProxyUnavailable("Proxy selection budget exhausted")
-    deadline = time.monotonic() + float(budget_seconds)
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise ProxyUnavailable("Proxy selection budget exhausted")
-    candidates = load_candidates(timeout=max(0.2, min(10.0, remaining)))
-    for candidate in candidates:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ProxyUnavailable("Proxy selection budget exhausted")
-        if verify_proxy(candidate, timeout=max(0.2, min(PER_PROXY_TIMEOUT_SECONDS, remaining))):
+    return float(budget_seconds)
+
+
+class ProxyPool:
+    """Per-runner bounded cache of verified public HTTP proxies."""
+
+    def __init__(self):
+        self._candidates = None
+        self._load_failed = False
+        self._verified = []
+        self._verified_urls = set()
+        self._rejected = set()
+        self._host_failed = {}
+
+    def mark_failed(self, host, proxy):
+        if host and proxy:
+            self._host_failed.setdefault(host, set()).add(proxy)
+
+    def next_proxy(self, *, host=None, budget_seconds, exclude=(), require_https=False):
+        budget = _validate_budget(budget_seconds)
+        blocked = set(exclude)
+        if host:
+            blocked |= self._host_failed.get(host, set())
+        for candidate in self._verified:
+            if candidate["url"] in blocked:
+                continue
+            if require_https and not candidate.get("https", True):
+                continue
             return candidate["url"]
-    raise ProxyUnavailable("No reachable proxy from this runner")
+        if self._load_failed:
+            raise ProxyUnavailable("Proxy list unavailable")
+        deadline = time.monotonic() + budget
+        if self._candidates is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProxyUnavailable("Proxy selection budget exhausted")
+            try:
+                self._candidates = load_candidates(timeout=max(0.2, min(10.0, remaining)))
+            except ProxyUnavailable:
+                self._load_failed = True
+                raise
+        for candidate in self._candidates:
+            url = candidate["url"]
+            if url in self._verified_urls or url in self._rejected or url in blocked:
+                continue
+            if require_https and not candidate.get("https", True):
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProxyUnavailable("Proxy selection budget exhausted")
+            if verify_proxy(candidate, timeout=max(0.2, min(PER_PROXY_TIMEOUT_SECONDS, remaining))):
+                self._verified.append(candidate)
+                self._verified_urls.add(url)
+                return url
+            self._rejected.add(url)
+        raise ProxyUnavailable("No reachable proxy from this runner")
+
+
+def select_proxy(*, budget_seconds, exclude=(), require_https=False):
+    """Choose one live proxy within a bounded budget, or raise ProxyUnavailable."""
+    pool = ProxyPool()
+    return pool.next_proxy(budget_seconds=budget_seconds, exclude=exclude, require_https=require_https)

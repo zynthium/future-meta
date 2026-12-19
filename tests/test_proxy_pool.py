@@ -135,6 +135,44 @@ class ProxyPoolTests(unittest.TestCase):
                     proxy_pool.select_proxy(budget_seconds=budget)
             load.assert_not_called()
 
+    def test_proxy_pool_caches_list_reuses_verified_and_rotates_on_host_failure(self):
+        candidates = [
+            {"url": "http://93.184.216.30:8080", "exit_ip": "93.184.216.30", "https": False},
+            {"url": "http://93.184.216.31:8080", "exit_ip": "93.184.216.31", "https": True},
+            {"url": "http://93.184.216.32:8080", "exit_ip": "93.184.216.32", "https": True},
+        ]
+        pool = proxy_pool.ProxyPool()
+        with patch.object(proxy_pool, "load_candidates", return_value=candidates) as load, \
+                patch.object(proxy_pool, "verify_proxy", return_value=True) as verify:
+            # HTTPS request skips http-only candidate without rejecting it for HTTP hosts.
+            first_https = pool.next_proxy(host="shfe.com.cn", budget_seconds=10, require_https=True)
+            self.assertEqual(first_https, "http://93.184.216.31:8080")
+            # Reused without another canary check for the same or another HTTPS host.
+            self.assertEqual(pool.next_proxy(host="ine.cn", budget_seconds=10, require_https=True),
+                             "http://93.184.216.31:8080")
+            self.assertEqual(verify.call_count, 1)
+            # Marking failed on shfe rotates to the next HTTPS proxy, while ine can still reuse the first.
+            pool.mark_failed("shfe.com.cn", first_https)
+            second_https = pool.next_proxy(host="shfe.com.cn", budget_seconds=10, require_https=True)
+            self.assertEqual(second_https, "http://93.184.216.32:8080")
+            self.assertEqual(pool.next_proxy(host="ine.cn", budget_seconds=10, require_https=True),
+                             "http://93.184.216.31:8080")
+            # HTTP-only host (GFEX) can still use the earlier non-HTTPS candidate when excluding verified ones.
+            http_only = pool.next_proxy(host="gfex.com.cn", budget_seconds=10,
+                                        exclude={first_https, second_https}, require_https=False)
+            self.assertEqual(http_only, "http://93.184.216.30:8080")
+        load.assert_called_once()
+        self.assertEqual(verify.call_count, 3)
+
+    def test_proxy_pool_remembers_list_load_failure(self):
+        pool = proxy_pool.ProxyPool()
+        with patch.object(proxy_pool, "load_candidates",
+                          side_effect=proxy_pool.ProxyUnavailable("down")) as load:
+            for _ in range(2):
+                with self.assertRaises(proxy_pool.ProxyUnavailable):
+                    pool.next_proxy(host="shfe.com.cn", budget_seconds=10, require_https=True)
+        load.assert_called_once()
+
     def test_load_candidates_reads_bounded_list_without_environment_proxies(self):
         body = json.dumps([entry("93.184.216.34:8080", "93.184.216.34")]).encode()
         response = FakeResponse(200, [body[:10], body[10:]])

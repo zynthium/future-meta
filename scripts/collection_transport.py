@@ -21,6 +21,7 @@ RUNNERS = ('ubuntu-latest', 'macos-15-intel', 'windows-latest')
 CLIENTS = ('requests', 'curl_cffi', 'chrome')
 HOSTS = ('shfe.com.cn', 'ine.cn', 'dce.com.cn', 'czce.com.cn', 'gfex.com.cn', 'cffex.com.cn')
 PRIOR_WEIGHT = 2.0
+MAX_PROXY_ROTATIONS_PER_RUNNER = 3
 _ACTIVE = ContextVar('official_collection_transport', default=None)
 
 
@@ -158,6 +159,7 @@ class Context:
         if stage not in ('primary', 'backup', 'tertiary') or runner not in RUNNERS:
             raise ValueError('Unknown collection stage or runner')
         self.path, self.stage, self.runner = Path(path), stage, runner
+        self._proxy_pool = None
         if self.path.exists():
             self.ledger = jsonlib.loads(self.path.read_text())
             if self.ledger.get('version') != 1:
@@ -212,8 +214,19 @@ class Context:
         official_access.remaining()
         key = request_key(method, url, data=data, json=json)
         item = self.ledger['requests'].setdefault(key, {'host': host, 'attempts': []})
-        if client not in CLIENTS or len(item['attempts']) >= 3:
+        runners_used = {entry['runner'] for entry in item['attempts']}
+        runner_attempts = [entry for entry in item['attempts'] if entry['runner'] == self.runner]
+        if client not in CLIENTS or (self.runner not in runners_used and len(runners_used) >= 3):
             raise TransportUnavailable('Official logical request budget exhausted')
+        if egress is None:
+            if any(entry.get('egress') is None for entry in runner_attempts):
+                raise TransportUnavailable('Official direct request budget exhausted on this runner')
+        elif egress == 'proxy':
+            if (client not in ('requests', 'curl_cffi')
+                    or sum(1 for entry in runner_attempts if entry.get('egress') == 'proxy') >= MAX_PROXY_ROTATIONS_PER_RUNNER):
+                raise TransportUnavailable('Official proxy request budget exhausted on this runner')
+        else:
+            raise ValueError('Unknown official egress')
         attempt = {'runner': self.runner, 'client': client, 'outcome': 'running'}
         if egress is not None:
             attempt['egress'] = egress
@@ -285,7 +298,14 @@ class Context:
             response._content = fetch_chrome(url, method=method, **kwargs)
         return response
 
-    def _select_proxy(self):
+    def _get_proxy_pool(self):
+        if self._proxy_pool is None:
+            import proxy_pool
+
+            self._proxy_pool = proxy_pool.ProxyPool()
+        return self._proxy_pool
+
+    def _select_proxy(self, *, host, require_https, exclude=()):
         import official_access
         import proxy_pool
 
@@ -293,67 +313,81 @@ class Context:
         budget = (proxy_pool.SELECTION_BUDGET_SECONDS if seconds is None
                   else min(proxy_pool.SELECTION_BUDGET_SECONDS, seconds))
         try:
-            return proxy_pool.select_proxy(budget_seconds=budget)
+            return self._get_proxy_pool().next_proxy(
+                host=host,
+                budget_seconds=budget,
+                exclude=exclude,
+                require_https=require_https,
+            )
         except proxy_pool.ProxyUnavailable:
             return None
 
-    @staticmethod
-    def _proxy_target(url, host):
-        if host != 'gfex.com.cn':
-            return False
-        from collect_settle_params import GFEX_SETTLEMENT_URL
+    def _execute_attempt(self, method, url, client, *, body_validator=None, proxy=None, **kwargs):
+        import official_access
+        import requests
 
-        return canonical_url(url) == canonical_url(GFEX_SETTLEMENT_URL)
+        with self.attempt(method, url, client, data=kwargs.get('data'), json=kwargs.get('json'),
+                          egress='proxy' if proxy is not None else None):
+            if client == 'chrome':
+                response = self._chrome(method, url, **kwargs)
+            elif proxy is not None:
+                response = official_access.request(method, url, client=client, proxy=proxy, **kwargs)
+            else:
+                response = official_access.request(method, url, client=client, **kwargs)
+            if response.status_code != 200:
+                status = response.status_code
+                response.close()
+                raise requests.HTTPError(f'Official HTTP {status}', response=response)
+            if body_validator is not None:
+                # A 200 anti-bot/maintenance page is a transport
+                # failure, not a success: recording it as success
+                # would burn the logical request and block the
+                # backup runner's remaining client.
+                try:
+                    body_validator(response.content)
+                except Exception as error:
+                    response.close()
+                    raise requests.ConnectionError(
+                        f'Official response body validation failed: {type(error).__name__}') from error
+            return response
 
     def fetch(self, method, url, body_validator=None, **kwargs):
-        import official_access
         import requests
 
         host = _host(url)
         key = request_key(method, url, data=kwargs.get('data'), json=kwargs.get('json'))
         attempts = self.ledger['requests'].get(key, {}).get('attempts', [])
-        if len(attempts) < 3 and any(item['outcome'] == 'success' for item in attempts):
+        used_runners = {item['runner'] for item in attempts}
+        if len(used_runners) < 3 and any(item['outcome'] == 'success' for item in attempts):
             raise ValueError('Official request already succeeded; original cache is required, refusing re-fetch')
-        # Reserve one attempt per egress, keeping Chrome off the primary.
+        # Reserve one runner slot per stage, keeping Chrome off the primary.
         allowed = CLIENTS[:2] if self.stage == 'primary' else CLIENTS
         used_clients = {item['client'] for item in attempts}
         clients = [client for client in self._client_order(host, allowed) if client not in used_clients]
-        if not clients or len(attempts) >= 3 or any(item['runner'] == self.runner for item in attempts):
+        if not clients or len(used_runners) >= 3 or self.runner in used_runners:
             raise TransportUnavailable('Official logical request budget exhausted on this runner')
         client = clients[0]
-        # GFEX settlement API only: after a prior failure, one HTTP attempt may
-        # use a verified proxy-scraper egress inside the same three-attempt budget.
-        proxy = None
-        if (attempts and client in ('requests', 'curl_cffi') and self._proxy_target(url, host)
-                and not any(item.get('egress') == 'proxy' for item in attempts)):
-            proxy = self._select_proxy()
         try:
-            with self.attempt(method, url, client, data=kwargs.get('data'), json=kwargs.get('json'),
-                              egress='proxy' if proxy is not None else None):
-                if client == 'chrome':
-                    response = self._chrome(method, url, **kwargs)
-                elif proxy is not None:
-                    response = official_access.request(method, url, client=client, proxy=proxy, **kwargs)
-                else:
-                    response = official_access.request(method, url, client=client, **kwargs)
-                if response.status_code != 200:
-                    status = response.status_code
-                    response.close()
-                    raise requests.HTTPError(f'Official HTTP {status}', response=response)
-                if body_validator is not None:
-                    # A 200 anti-bot/maintenance page is a transport
-                    # failure, not a success: recording it as success
-                    # would burn the logical request and block the
-                    # backup runner's remaining client.
-                    try:
-                        body_validator(response.content)
-                    except Exception as error:
-                        response.close()
-                        raise requests.ConnectionError(
-                            f'Official response body validation failed: {type(error).__name__}') from error
-                return response
+            return self._execute_attempt(method, url, client, body_validator=body_validator, **kwargs)
         except (requests.RequestException, ConnectionError, TimeoutError) as error:
             last_error = jsonlib.dumps(failure_details(error), sort_keys=True)
+
+        # For HTTP clients, rotate up to MAX_PROXY_ROTATIONS_PER_RUNNER verified
+        # public proxies on this runner before handing off to the next runner.
+        if client in ('requests', 'curl_cffi'):
+            require_https = urlsplit(url).scheme.lower() == 'https'
+            tried_proxies = set()
+            for _ in range(MAX_PROXY_ROTATIONS_PER_RUNNER):
+                proxy = self._select_proxy(host=host, require_https=require_https, exclude=tried_proxies)
+                if proxy is None:
+                    break
+                tried_proxies.add(proxy)
+                try:
+                    return self._execute_attempt(method, url, client, body_validator=body_validator,
+                                                 proxy=proxy, **kwargs)
+                except (requests.RequestException, ConnectionError, TimeoutError) as error:
+                    self._get_proxy_pool().mark_failed(host, proxy)
+                    last_error = jsonlib.dumps(failure_details(error), sort_keys=True)
         raise TransportUnavailable(f'Official transport unavailable on {self.runner}: {url}; {last_error}')
 
 

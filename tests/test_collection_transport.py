@@ -31,8 +31,12 @@ class CollectionTransportTests(unittest.TestCase):
                              (collector, 'fetch_gfex_chrome')):
             patch.object(module, name, side_effect=AssertionError('Unmocked official transport')).start()
         # Never contact the public proxy list from an offline test unless it opts in.
-        patch.object(proxy_pool, 'select_proxy',
-                     side_effect=proxy_pool.ProxyUnavailable('offline test')).start()
+        self.proxy_patch = patch.object(
+            proxy_pool.ProxyPool,
+            'next_proxy',
+            side_effect=proxy_pool.ProxyUnavailable('offline test'),
+        )
+        self.proxy_patch.start()
 
     def activate(self, stage='primary', runner='ubuntu-latest', **kwargs):
         return self.transport.activate(self.path, stage, runner, **kwargs)
@@ -397,43 +401,114 @@ class CollectionTransportTests(unittest.TestCase):
         return ('http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList',
                 {'trade_date': '20261215', 'variety': ''})
 
-    def test_gfex_backup_http_attempt_uses_verified_proxy_egress_within_budget(self):
+    def test_primary_rotates_up_to_three_proxies_before_handing_off_for_https_exchange(self):
+        proxies = [
+            'http://93.184.216.31:8080',
+            'http://93.184.216.32:8080',
+            'http://93.184.216.33:8080',
+            'http://93.184.216.34:8080',
+        ]
+        seen_calls = []
+        valid = self._ok_response(b'{"code":"0","data":[]}')
+
+        def http(method, url, **kwargs):
+            seen_calls.append(kwargs)
+            # Fail direct and first 2 proxies; succeed on 3rd proxy.
+            if len(seen_calls) < 4:
+                raise requests.ConnectionError('reset')
+            return valid
+
+        def pick_proxy(pool_self, *, host=None, budget_seconds, exclude=(), require_https=False):
+            self.assertEqual(host, 'shfe.com.cn')
+            self.assertTrue(require_https)
+            for candidate in proxies:
+                if candidate not in exclude:
+                    return candidate
+            raise proxy_pool.ProxyUnavailable('none')
+
+        with patch.object(access, 'request', side_effect=http), \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy', new=pick_proxy), \
+                self.activate('primary', 'ubuntu-latest'):
+            self.assertIs(collector.fetch_with_retry(URL, body_validator=collector.require_json_object), valid)
+        self.assertEqual(len(seen_calls), 4)
+        self.assertNotIn('proxy', seen_calls[0])
+        self.assertEqual([call['proxy'] for call in seen_calls[1:]], proxies[:3])
+        ledger = json.loads(self.path.read_text())
+        attempts = next(iter(ledger['requests'].values()))['attempts']
+        self.assertEqual([(a['runner'], a['client'], a['outcome'], a.get('egress')) for a in attempts], [
+            ('ubuntu-latest', 'requests', 'failure', None),
+            ('ubuntu-latest', 'requests', 'failure', 'proxy'),
+            ('ubuntu-latest', 'requests', 'failure', 'proxy'),
+            ('ubuntu-latest', 'requests', 'success', 'proxy'),
+        ])
+        for ip in ('93.184.216.31', '93.184.216.32', '93.184.216.33'):
+            self.assertNotIn(ip, json.dumps(ledger))
+
+    def test_exhausting_three_proxies_on_primary_hands_off_to_backup_runner(self):
         gfex_url, data = self._gfex_fixture()
-        proxy = 'http://93.184.216.34:8080'
+        proxies = [
+            'http://93.184.216.31:8080',
+            'http://93.184.216.32:8080',
+            'http://93.184.216.33:8080',
+            'http://93.184.216.34:8080',
+        ]
         rejected = self._ok_response(b'')
         rejected.status_code = 522
         rejected._content_consumed = True
         valid = self._ok_response(b'{"code":"0","param":{"trade_date":["20261215"]},"data":[]}')
-        calls = []
+        primary_calls = []
 
-        def http(method, url, **kwargs):
-            calls.append(kwargs)
-            return rejected if len(calls) == 1 else valid
+        def primary_http(method, url, **kwargs):
+            primary_calls.append(kwargs)
+            return rejected
 
-        with patch.object(access, 'request', side_effect=http), \
-                patch.object(proxy_pool, 'select_proxy') as unused, \
+        def pick_proxy(pool_self, *, host=None, budget_seconds, exclude=(), require_https=False):
+            self.assertEqual(host, 'gfex.com.cn')
+            self.assertFalse(require_https)
+            for candidate in proxies:
+                if candidate not in exclude:
+                    return candidate
+            raise proxy_pool.ProxyUnavailable('none')
+
+        with patch.object(access, 'request', side_effect=primary_http), \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy', new=pick_proxy), \
                 self.activate('primary', 'ubuntu-latest'):
-            with self.assertRaises(self.transport.TransportUnavailable):
+            with self.assertRaises(self.transport.TransportUnavailable) as error:
                 collector.fetch_with_retry(gfex_url, method='POST', data=data)
-        unused.assert_not_called()
-        with patch.object(access, 'request', side_effect=http), \
-                patch.object(proxy_pool, 'select_proxy', return_value=proxy) as select, \
+        # 1 direct + 3 rotated proxies on primary, never a 4th proxy.
+        self.assertEqual(len(primary_calls), 4)
+        self.assertNotIn('proxy', primary_calls[0])
+        self.assertEqual([call['proxy'] for call in primary_calls[1:]], proxies[:3])
+        for ip in ('93.184.216.31', '93.184.216.32', '93.184.216.33'):
+            self.assertNotIn(ip, str(error.exception))
+
+        # Backup runner tries direct first, fails, then succeeds on its 1st proxy.
+        backup_calls = []
+
+        def backup_http(method, url, **kwargs):
+            backup_calls.append(kwargs)
+            return rejected if len(backup_calls) == 1 else valid
+
+        with patch.object(access, 'request', side_effect=backup_http), \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy', new=pick_proxy), \
                 self.activate('backup', 'macos-15-intel'):
             self.assertIs(collector.fetch_with_retry(gfex_url, method='POST', data=data), valid)
-        select.assert_called_once()
-        self.assertNotIn('proxy', calls[0])
-        self.assertEqual(calls[1]['client'], 'curl_cffi')
-        self.assertEqual(calls[1]['proxy'], proxy)
+        self.assertEqual(len(backup_calls), 2)
+        self.assertNotIn('proxy', backup_calls[0])
+        self.assertEqual(backup_calls[1]['client'], 'curl_cffi')
+        self.assertEqual(backup_calls[1]['proxy'], proxies[0])
         key = self.transport.request_key('POST', gfex_url, data=data)
-        ledger = json.loads(self.path.read_text())
-        attempts = ledger['requests'][key]['attempts']
+        attempts = json.loads(self.path.read_text())['requests'][key]['attempts']
         self.assertEqual([(a['runner'], a['client'], a['outcome'], a.get('egress')) for a in attempts], [
             ('ubuntu-latest', 'requests', 'failure', None),
+            ('ubuntu-latest', 'requests', 'failure', 'proxy'),
+            ('ubuntu-latest', 'requests', 'failure', 'proxy'),
+            ('ubuntu-latest', 'requests', 'failure', 'proxy'),
+            ('macos-15-intel', 'curl_cffi', 'failure', None),
             ('macos-15-intel', 'curl_cffi', 'success', 'proxy'),
         ])
-        self.assertNotIn('93.184.216.34', json.dumps(ledger))
 
-    def test_gfex_proxy_unavailable_falls_back_to_direct_without_extra_attempt(self):
+    def test_proxy_unavailable_hands_off_immediately_and_chrome_never_uses_proxy(self):
         gfex_url, data = self._gfex_fixture()
         rejected = self._ok_response(b'')
         rejected.status_code = 522
@@ -445,108 +520,63 @@ class CollectionTransportTests(unittest.TestCase):
             calls.append(kwargs)
             return rejected
 
-        with patch.object(access, 'request', side_effect=http), self.activate('primary', 'ubuntu-latest'):
-            with self.assertRaises(self.transport.TransportUnavailable):
-                collector.fetch_with_retry(gfex_url, method='POST', data=data)
         with patch.object(access, 'request', side_effect=http), \
-                patch.object(proxy_pool, 'select_proxy',
-                             side_effect=proxy_pool.ProxyUnavailable('none')) as select, \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy',
+                             side_effect=proxy_pool.ProxyUnavailable('none')) as primary_select, \
+                self.activate('primary', 'ubuntu-latest'):
+            with self.assertRaises(self.transport.TransportUnavailable):
+                collector.fetch_with_retry(gfex_url, method='POST', data=data)
+        primary_select.assert_called_once()
+        with patch.object(access, 'request', side_effect=http), \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy',
+                             side_effect=proxy_pool.ProxyUnavailable('none')) as backup_select, \
                 self.activate('backup', 'macos-15-intel'):
             with self.assertRaises(self.transport.TransportUnavailable):
                 collector.fetch_with_retry(gfex_url, method='POST', data=data)
-        select.assert_called_once()
-        self.assertNotIn('proxy', calls[1])
+        backup_select.assert_called_once()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all('proxy' not in call for call in calls))
         with patch.object(self.transport.Context, '_chrome', return_value=valid) as chrome, \
-                patch.object(proxy_pool, 'select_proxy') as reserve_select, \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy') as chrome_select, \
                 self.activate('tertiary', 'windows-latest'):
             self.assertIs(collector.fetch_with_retry(gfex_url, method='POST', data=data), valid)
         chrome.assert_called_once()
-        reserve_select.assert_not_called()
-        key = self.transport.request_key('POST', gfex_url, data=data)
-        attempts = json.loads(self.path.read_text())['requests'][key]['attempts']
-        self.assertEqual([(a['runner'], a['client'], a['outcome']) for a in attempts], [
-            ('ubuntu-latest', 'requests', 'failure'),
-            ('macos-15-intel', 'curl_cffi', 'failure'),
-            ('windows-latest', 'chrome', 'success'),
+        chrome_select.assert_not_called()
+
+    def test_invalid_proxy_body_marks_proxy_failed_and_rotates_to_next_proxy(self):
+        candidates = [
+            {'url': 'http://93.184.216.31:8080', 'exit_ip': '93.184.216.31', 'https': True},
+            {'url': 'http://93.184.216.32:8080', 'exit_ip': '93.184.216.32', 'https': True},
+        ]
+        bad_html = self._ok_response(b'<html>tampered</html>')
+        valid = self._ok_response(b'{"code":"0","data":[]}')
+        responses = [requests.ConnectionError('direct reset'), bad_html, valid]
+
+        def http(method, url, **kwargs):
+            item = responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        self.proxy_patch.stop()
+        with patch.object(access, 'request', side_effect=http), \
+                patch.object(proxy_pool, 'load_candidates', return_value=candidates) as load, \
+                patch.object(proxy_pool, 'verify_proxy', return_value=True), \
+                self.activate('primary', 'ubuntu-latest') as context:
+            fetched = collector.fetch_with_retry(URL, body_validator=collector.require_json_object)
+            self.assertIs(fetched, valid)
+            # First proxy was marked failed for shfe.com.cn; next request reuses the second directly.
+            self.assertEqual(
+                context._get_proxy_pool().next_proxy(host='shfe.com.cn', budget_seconds=10, require_https=True),
+                'http://93.184.216.32:8080',
+            )
+        load.assert_called_once()
+        attempts = next(iter(json.loads(self.path.read_text())['requests'].values()))['attempts']
+        self.assertEqual([(a['outcome'], a.get('egress'), a.get('reason')) for a in attempts], [
+            ('failure', None, 'reset'),
+            ('failure', 'proxy', 'invalid_body'),
+            ('success', 'proxy', None),
         ])
-        self.assertTrue(all('egress' not in a for a in attempts))
-
-    def test_proxy_egress_is_scoped_to_gfex_and_never_repeated(self):
-        rejected = self._ok_response(b'')
-        rejected.status_code = 503
-        rejected._content_consumed = True
-        with patch.object(access, 'request', return_value=rejected), \
-                patch.object(proxy_pool, 'select_proxy') as primary_select, \
-                self.activate('primary', 'ubuntu-latest'):
-            with self.assertRaises(self.transport.TransportUnavailable):
-                collector.fetch_with_retry(URL)
-        with patch.object(access, 'request', return_value=rejected), \
-                patch.object(proxy_pool, 'select_proxy') as backup_select, \
-                self.activate('backup', 'macos-15-intel'):
-            with self.assertRaises(self.transport.TransportUnavailable):
-                collector.fetch_with_retry(URL)
-        primary_select.assert_not_called()
-        backup_select.assert_not_called()
-
-        gfex_url, data = self._gfex_fixture()
-        proxy = 'http://93.184.216.34:8080'
-        rejected_gfex = self._ok_response(b'')
-        rejected_gfex.status_code = 522
-        rejected_gfex._content_consumed = True
-        valid = self._ok_response(b'{"code":"0","param":{"trade_date":["20261215"]},"data":[]}')
-        with patch.object(access, 'request', return_value=rejected_gfex), \
-                self.activate('primary', 'ubuntu-latest'):
-            with self.assertRaises(self.transport.TransportUnavailable):
-                collector.fetch_with_retry(gfex_url, method='POST', data=data)
-        with patch.object(access, 'request', side_effect=requests.ConnectionError('proxy tunnel refused')), \
-                patch.object(proxy_pool, 'select_proxy', return_value=proxy) as select, \
-                self.activate('backup', 'macos-15-intel'):
-            with self.assertRaises(self.transport.TransportUnavailable) as error:
-                collector.fetch_with_retry(gfex_url, method='POST', data=data)
-        select.assert_called_once()
-        self.assertNotIn('93.184.216.34', str(error.exception))
-        with patch.object(self.transport.Context, '_chrome', return_value=valid) as chrome, \
-                patch.object(proxy_pool, 'select_proxy') as reserve_select, \
-                self.activate('tertiary', 'windows-latest'):
-            self.assertIs(collector.fetch_with_retry(gfex_url, method='POST', data=data), valid)
-        chrome.assert_called_once()
-        reserve_select.assert_not_called()
-        key = self.transport.request_key('POST', gfex_url, data=data)
-        attempts = json.loads(self.path.read_text())['requests'][key]['attempts']
-        self.assertEqual([a.get('egress') for a in attempts], [None, 'proxy', None])
-        self.assertEqual(attempts[1]['reason'], 'proxy')
-        self.assertEqual(len(attempts), 3)
-
-    def test_gfex_http_reserve_after_chrome_can_still_use_its_single_proxy_egress(self):
-        gfex_url, data = self._gfex_fixture()
-        proxy = 'http://93.184.216.34:8080'
-        rejected = self._ok_response(b'')
-        rejected.status_code = 522
-        rejected._content_consumed = True
-        valid = self._ok_response(b'{"code":"0","param":{"trade_date":["20261215"]},"data":[]}')
-        history = {'version': 1, 'buckets': [
-            {'host': 'gfex.com.cn', 'runner': 'macos-15-intel', 'client': 'chrome',
-             'success': 3, 'failure': 0, 'duration_seconds': 1.0},
-        ]}
-        with patch.object(access, 'request', return_value=rejected), self.activate(
-                'primary', 'ubuntu-latest', history=history):
-            with self.assertRaises(self.transport.TransportUnavailable):
-                collector.fetch_with_retry(gfex_url, method='POST', data=data)
-        with patch.object(self.transport.Context, '_chrome',
-                          side_effect=requests.ConnectionError('reset')), \
-                self.activate('backup', 'macos-15-intel'):
-            with self.assertRaises(self.transport.TransportUnavailable):
-                collector.fetch_with_retry(gfex_url, method='POST', data=data)
-        with patch.object(access, 'request', return_value=valid) as http, \
-                patch.object(proxy_pool, 'select_proxy', return_value=proxy) as select, \
-                self.activate('tertiary', 'windows-latest'):
-            self.assertIs(collector.fetch_with_retry(gfex_url, method='POST', data=data), valid)
-        select.assert_called_once()
-        self.assertEqual(http.call_args.kwargs['proxy'], proxy)
-        key = self.transport.request_key('POST', gfex_url, data=data)
-        attempts = json.loads(self.path.read_text())['requests'][key]['attempts']
-        self.assertEqual([(a['client'], a.get('egress')) for a in attempts],
-                         [('requests', None), ('chrome', None), ('curl_cffi', 'proxy')])
 
 
 if __name__ == '__main__':

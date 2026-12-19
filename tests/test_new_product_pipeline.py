@@ -251,6 +251,7 @@ class NewProductPipelineTests(unittest.TestCase):
 
     def test_runner_handoff_reuses_navigation_and_remaining_attachment_budget(self):
         import requests
+        import proxy_pool
         ledger = self.work / "transport.json"
         calls = []
 
@@ -266,7 +267,9 @@ class NewProductPipelineTests(unittest.TestCase):
                 raise requests.ConnectionError("primary attachment transport failure")
             return response(self.site[url])
 
-        with patch.object(official_access, "request", side_effect=http):
+        with patch.object(official_access, "request", side_effect=http), \
+                patch.object(proxy_pool.ProxyPool, "next_proxy",
+                             side_effect=proxy_pool.ProxyUnavailable("offline test")):
             with transport.activate(ledger, "primary", "ubuntu-latest"):
                 with self.assertRaises(transport.TransportUnavailable):
                     self.stage()
