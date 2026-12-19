@@ -1,6 +1,7 @@
 """Runtime request deadline shared by official HTTP and browser collectors."""
 
 import base64
+import ipaddress
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -76,8 +77,27 @@ def validate_url(url):
         raise ValueError("Unapproved official transport URL")
 
 
-def request(method, url, *, client="requests", **kwargs):
+def validate_proxy(proxy):
+    """Only a credential-free public IPv4 HTTP proxy may carry an official request."""
+    parsed = urlparse(proxy)
+    if (parsed.scheme != "http" or parsed.username or parsed.password
+            or parsed.hostname is None or parsed.port is None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise ValueError("Unapproved official HTTP proxy")
+    try:
+        address = ipaddress.ip_address(parsed.hostname)
+    except ValueError as error:
+        raise ValueError("Unapproved official HTTP proxy") from error
+    if address.version != 4 or not address.is_global:
+        raise ValueError("Unapproved official HTTP proxy")
+
+
+def request(method, url, *, client="requests", proxy=None, **kwargs):
     requested_url = url
+    if "proxies" in kwargs:
+        raise ValueError("Unapproved official HTTP proxy")
+    if proxy is not None:
+        validate_proxy(proxy)
     if client == "requests":
         send = requests.request
     elif client == "curl_cffi":
@@ -99,6 +119,8 @@ def request(method, url, *, client="requests", **kwargs):
         validate_url(url)
         seconds = remaining()
         options = dict(kwargs, allow_redirects=False)
+        if proxy is not None:
+            options["proxies"] = {"http": proxy, "https": proxy}
         if seconds is not None:
             options["timeout"] = min(float(kwargs.get("timeout", 15)), seconds)
         response = send(method, url, **options)

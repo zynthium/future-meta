@@ -1688,13 +1688,26 @@ def parse_dce_gfex(data: dict, day: str, exchange: str) -> List[dict]:
     return records
 
 
+def require_gfex_settlement(day: str):
+    """Validate the full official GFEX payload before it can be trusted or cached."""
+
+    def validate(body: bytes) -> None:
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("Official response is not a JSON object")
+        parse_dce_gfex(payload, day, "GFEX")
+
+    return validate
+
+
 def fetch_gfex_day(day: str, store: RawStore) -> List[dict]:
     url = GFEX_SETTLEMENT_URL
     # GFEX intermittently answers 524/566 or a 200 HTML challenge page from
-    # datacenter runners. Validate JSON inside the transport attempt so a
-    # non-JSON 200 spends the next client instead of being cached as success.
+    # datacenter runners. Validate the complete official payload inside the
+    # transport attempt so an invalid body (including through a proxy) spends
+    # the next client and is never cached as success.
     body = store.get("GFEX", day, url, form={"trade_date": day.replace("-", ""), "variety": ""},
-                     body_validator=require_json_object)
+                     body_validator=require_gfex_settlement(day))
     return parse_dce_gfex(json.loads(body), day, "GFEX")
 
 

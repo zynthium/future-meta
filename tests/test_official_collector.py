@@ -107,6 +107,24 @@ class OfficialPostTransportTests(unittest.TestCase):
             retained = json.loads((Path(temp)/'gfex/2026-10-30.json').read_text())
             self.assertEqual(base64.b64decode(retained['body_base64']), body)
 
+    def test_gfex_stale_or_invalid_json_payload_is_rejected_before_cache(self):
+        body = b'{"code":"0","param":{"trade_date":["20261030"]},"data":[]}'
+        for invalid in (
+            b'{"code":"1","param":{"trade_date":["20261030"]},"msg":"error","data":[]}',
+            b'{"code":"0","param":{"trade_date":["20261031"]},"data":[]}',
+            b'{"code":"0","param":{"trade_date":["20261030"]},"data":[{"contractId":"si2701","style":"unknown"}]}',
+        ):
+            responses = [Mock(status_code=200, content=invalid),
+                         Mock(status_code=200, content=body)]
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as temp:
+                store = collector.RawStore(Path(temp), None, False)
+                with patch.object(collector.requests, 'request', side_effect=responses) as request, \
+                        patch.object(collector.time, 'sleep'):
+                    self.assertEqual(collector.fetch_gfex_day('2026-10-30', store), [])
+                self.assertEqual(request.call_count, 2)
+                retained = json.loads((Path(temp)/'gfex/2026-10-30.json').read_text())
+                self.assertEqual(base64.b64decode(retained['body_base64']), body)
+
     def test_exhausted_post_does_not_create_a_cached_original(self):
         url = 'http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList'
         with tempfile.TemporaryDirectory() as temp:

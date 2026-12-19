@@ -205,7 +205,7 @@ class Context:
         self._save()
 
     @contextmanager
-    def attempt(self, method, url, client, *, data=None, json=None):
+    def attempt(self, method, url, client, *, data=None, json=None, egress=None):
         import official_access
 
         host = _host(url)
@@ -215,6 +215,8 @@ class Context:
         if client not in CLIENTS or len(item['attempts']) >= 3:
             raise TransportUnavailable('Official logical request budget exhausted')
         attempt = {'runner': self.runner, 'client': client, 'outcome': 'running'}
+        if egress is not None:
+            attempt['egress'] = egress
         item['attempts'].append(attempt)
         self._save()  # Spend the attempt durably before starting the network.
         started = time.monotonic()
@@ -283,6 +285,26 @@ class Context:
             response._content = fetch_chrome(url, method=method, **kwargs)
         return response
 
+    def _select_proxy(self):
+        import official_access
+        import proxy_pool
+
+        seconds = official_access.remaining()
+        budget = (proxy_pool.SELECTION_BUDGET_SECONDS if seconds is None
+                  else min(proxy_pool.SELECTION_BUDGET_SECONDS, seconds))
+        try:
+            return proxy_pool.select_proxy(budget_seconds=budget)
+        except proxy_pool.ProxyUnavailable:
+            return None
+
+    @staticmethod
+    def _proxy_target(url, host):
+        if host != 'gfex.com.cn':
+            return False
+        from collect_settle_params import GFEX_SETTLEMENT_URL
+
+        return canonical_url(url) == canonical_url(GFEX_SETTLEMENT_URL)
+
     def fetch(self, method, url, body_validator=None, **kwargs):
         import official_access
         import requests
@@ -299,10 +321,21 @@ class Context:
         if not clients or len(attempts) >= 3 or any(item['runner'] == self.runner for item in attempts):
             raise TransportUnavailable('Official logical request budget exhausted on this runner')
         client = clients[0]
+        # GFEX settlement API only: after a prior failure, one HTTP attempt may
+        # use a verified proxy-scraper egress inside the same three-attempt budget.
+        proxy = None
+        if (attempts and client in ('requests', 'curl_cffi') and self._proxy_target(url, host)
+                and not any(item.get('egress') == 'proxy' for item in attempts)):
+            proxy = self._select_proxy()
         try:
-            with self.attempt(method, url, client, data=kwargs.get('data'), json=kwargs.get('json')):
-                response = (self._chrome(method, url, **kwargs) if client == 'chrome' else
-                            official_access.request(method, url, client=client, **kwargs))
+            with self.attempt(method, url, client, data=kwargs.get('data'), json=kwargs.get('json'),
+                              egress='proxy' if proxy is not None else None):
+                if client == 'chrome':
+                    response = self._chrome(method, url, **kwargs)
+                elif proxy is not None:
+                    response = official_access.request(method, url, client=client, proxy=proxy, **kwargs)
+                else:
+                    response = official_access.request(method, url, client=client, **kwargs)
                 if response.status_code != 200:
                     status = response.status_code
                     response.close()
