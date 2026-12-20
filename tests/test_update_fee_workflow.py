@@ -1,5 +1,13 @@
+import re
 import unittest
 from pathlib import Path
+
+
+def job_blocks(workflow):
+    """Split a workflow into ``{job name: full job text}`` using job boundaries."""
+    jobs = re.split(r"^jobs:\n", workflow, maxsplit=1, flags=re.MULTILINE)[1]
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", jobs, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
 
 
 class UpdateFeeWorkflowTests(unittest.TestCase):
@@ -101,6 +109,31 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
             self.assertIn(expected, self.gfex_diagnostic)
         self.assertNotIn("contents: write", self.gfex_diagnostic)
         self.assertNotIn("update-fee-data.yml", self.gfex_diagnostic)
+        for forbidden in ("data_branch.py", "update_official.py", "publish_data.py"):
+            self.assertNotIn(forbidden, self.gfex_diagnostic)
+        jobs = job_blocks(self.gfex_diagnostic)
+        self.assertEqual(set(jobs), {"diagnose", "proxy-probe"})
+        for name, block in jobs.items():
+            self.assertIn("permissions: {contents: read}", block, name)
+            self.assertNotIn("contents: write", block, name)
+
+    def test_gfex_diagnostic_does_not_share_production_concurrency_group(self):
+        group = re.compile(r"^concurrency:\n  group: (\S+)\n  cancel-in-progress: false$", re.MULTILINE)
+        production = group.search(self.workflow)
+        diagnostic = group.search(self.gfex_diagnostic)
+        self.assertIsNotNone(production)
+        self.assertIsNotNone(diagnostic)
+        self.assertNotEqual(diagnostic.group(1), production.group(1))
+        self.assertEqual(diagnostic.group(1), "future-meta-gfex-diagnostic")
+
+    def test_job_blocks_cover_full_job_bodies(self):
+        jobs = job_blocks(self.workflow)
+        self.assertEqual(
+            set(jobs),
+            {"admission", "primary", "backup", "tertiary", "update", "verify", "cleanup-handoff"},
+        )
+        self.assertIn("permissions: {contents: write}", jobs["update"])
+        self.assertNotIn("permissions: {contents: write}", jobs["primary"])
 
     def test_temporary_handoff_is_run_and_attempt_bound_and_deleted(self):
         self.assertIn("future-meta-handoff-${{ github.run_id }}-${{ github.run_attempt }}", self.workflow)
@@ -122,8 +155,11 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
         self.assertIn("--phase tertiary", self.workflow)
         self.assertIn("runs-on: ${{ needs.admission.outputs.tertiary_runner }}", self.workflow)
         self.assertIn("--phase finalize", self.workflow)
+        jobs = job_blocks(self.workflow)
         for name in ("primary", "backup", "tertiary"):
-            block = self.workflow.split(f"  {name}:\n", 1)[1].split("\n  ", 1)[0]
+            block = jobs[name]
+            self.assertIn("runs-on:", block)
+            self.assertIn("permissions: {contents: read}", block)
             self.assertNotIn("contents: write", block)
 
     def test_offline_smoke_is_explicit_and_does_not_enter_checkpoint_verifier(self):

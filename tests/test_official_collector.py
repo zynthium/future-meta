@@ -107,23 +107,37 @@ class OfficialPostTransportTests(unittest.TestCase):
             retained = json.loads((Path(temp)/'gfex/2026-10-30.json').read_text())
             self.assertEqual(base64.b64decode(retained['body_base64']), body)
 
-    def test_gfex_stale_or_invalid_json_payload_is_rejected_before_cache(self):
+    def test_gfex_error_envelope_is_retried_not_cached(self):
         body = b'{"code":"0","param":{"trade_date":["20261030"]},"data":[]}'
+        invalid = b'{"code":"1","param":{"trade_date":["20261030"]},"msg":"error","data":[]}'
+        responses = [Mock(status_code=200, content=invalid),
+                     Mock(status_code=200, content=body)]
+        with tempfile.TemporaryDirectory() as temp:
+            store = collector.RawStore(Path(temp), None, False)
+            with patch.object(collector.requests, 'request', side_effect=responses) as request, \
+                    patch.object(collector.time, 'sleep'):
+                self.assertEqual(collector.fetch_gfex_day('2026-10-30', store), [])
+            self.assertEqual(request.call_count, 2)
+            retained = json.loads((Path(temp)/'gfex/2026-10-30.json').read_text())
+            self.assertEqual(base64.b64decode(retained['body_base64']), body)
+
+    def test_gfex_stale_or_malformed_official_payload_fails_hard_before_cache(self):
+        from collection_transport import OfficialContentError
+
         for invalid in (
-            b'{"code":"1","param":{"trade_date":["20261030"]},"msg":"error","data":[]}',
             b'{"code":"0","param":{"trade_date":["20261031"]},"data":[]}',
             b'{"code":"0","param":{"trade_date":["20261030"]},"data":[{"contractId":"si2701","style":"unknown"}]}',
         ):
-            responses = [Mock(status_code=200, content=invalid),
-                         Mock(status_code=200, content=body)]
             with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as temp:
                 store = collector.RawStore(Path(temp), None, False)
-                with patch.object(collector.requests, 'request', side_effect=responses) as request, \
-                        patch.object(collector.time, 'sleep'):
-                    self.assertEqual(collector.fetch_gfex_day('2026-10-30', store), [])
-                self.assertEqual(request.call_count, 2)
-                retained = json.loads((Path(temp)/'gfex/2026-10-30.json').read_text())
-                self.assertEqual(base64.b64decode(retained['body_base64']), body)
+                with patch.object(collector.requests, 'request',
+                                  return_value=Mock(status_code=200, content=invalid)) as request, \
+                        patch.object(collector.time, 'sleep') as sleep:
+                    with self.assertRaises(OfficialContentError):
+                        collector.fetch_gfex_day('2026-10-30', store)
+                request.assert_called_once()
+                sleep.assert_not_called()
+                self.assertFalse((Path(temp)/'gfex/2026-10-30.json').exists())
 
     def test_exhausted_post_does_not_create_a_cached_original(self):
         url = 'http://www.gfex.com.cn/u/interfacesWebTiFutAndOptSettle/loadList'

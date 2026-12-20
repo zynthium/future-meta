@@ -15,6 +15,8 @@ import collect_settle_params as collector
 import proxy_pool
 
 URL = 'https://www.shfe.com.cn/data/example.dat'
+_REAL_ACCESS_REQUEST = access.request  # Before setUp replaces it with a guard.
+PROXIES = [f'http://93.184.216.{number}:8080' for number in (31, 32, 33, 34)]
 
 
 class CollectionTransportTests(unittest.TestCase):
@@ -577,6 +579,139 @@ class CollectionTransportTests(unittest.TestCase):
             ('failure', 'proxy', 'invalid_body'),
             ('success', 'proxy', None),
         ])
+
+    def _proxy_picker(self):
+        def pick_proxy(pool_self, *, host=None, budget_seconds, exclude=(), require_https=False):
+            for candidate in PROXIES:
+                if candidate not in exclude:
+                    return candidate
+            raise proxy_pool.ProxyUnavailable('none')
+
+        return pick_proxy
+
+    def _redirect(self, location='https://evil.example/landing'):
+        response = Mock(status_code=302, headers={'Location': location})
+        return response
+
+    def test_proxy_offsite_redirect_rotates_then_hands_off_instead_of_aborting(self):
+        sent = []
+
+        def send(method, url, **kwargs):
+            sent.append(kwargs.get('proxies'))
+            if kwargs.get('proxies') is None:
+                raise requests.ConnectionError('direct reset')
+            return self._redirect()
+
+        with patch.object(access, 'request', side_effect=_REAL_ACCESS_REQUEST), \
+                patch.object(access.requests, 'request', side_effect=send), \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy', new=self._proxy_picker()), \
+                patch.object(proxy_pool.ProxyPool, 'mark_failed') as mark_failed, \
+                self.activate('primary', 'ubuntu-latest') as context:
+            with self.assertRaises(self.transport.TransportUnavailable) as error:
+                collector.fetch_with_retry(URL)
+            health = context.health()
+        self.assertEqual(len(sent), 4)  # one direct attempt, then three rotated proxies
+        self.assertEqual([call.args for call in mark_failed.call_args_list],
+                         [('shfe.com.cn', proxy) for proxy in PROXIES[:3]])
+        ledger_text = self.path.read_text()
+        for secret in ('93.184.216', 'evil.example', 'landing'):
+            self.assertNotIn(secret, ledger_text)
+            self.assertNotIn(secret, str(error.exception))
+        attempts = next(iter(json.loads(ledger_text)['requests'].values()))['attempts']
+        self.assertEqual([(a['outcome'], a.get('egress'), a.get('error_type')) for a in attempts], [
+            ('failure', None, 'ConnectionError'),
+            *[('failure', 'proxy', 'ConnectionError')] * 3,
+        ])
+        # Handoff-able: the backup runner can still use the same logical request.
+        with patch.object(access, 'request', return_value=self._ok_response(b'ok')), \
+                self.activate('backup', 'macos-15-intel'):
+            self.assertEqual(collector.fetch_with_retry(URL).content, b'ok')
+        self.assertEqual(health['buckets'][0]['failure'], 1)  # direct only
+
+    def test_direct_offsite_redirect_remains_a_hard_value_error(self):
+        with patch.object(access, 'request', side_effect=_REAL_ACCESS_REQUEST), \
+                patch.object(access.requests, 'request', return_value=self._redirect()) as send, \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy') as select, \
+                self.activate('primary', 'ubuntu-latest'):
+            with self.assertRaisesRegex(ValueError, 'Unapproved official transport URL'):
+                collector.fetch_with_retry(URL)
+        send.assert_called_once()
+        select.assert_not_called()
+
+    def test_proxy_redirect_without_destination_or_loop_rotates_like_any_bad_proxy(self):
+        for response in (Mock(status_code=302, headers={}), self._redirect(URL)):
+            with self.subTest(headers=response.headers), \
+                    patch.object(access, 'request', side_effect=_REAL_ACCESS_REQUEST), \
+                    patch.object(access.requests, 'request',
+                                 side_effect=lambda m, u, **kw: (_ for _ in ()).throw(requests.ConnectionError('reset'))
+                                 if kw.get('proxies') is None else response) as send, \
+                    patch.object(proxy_pool.ProxyPool, 'next_proxy', new=self._proxy_picker()), \
+                    patch.object(proxy_pool.ProxyPool, 'mark_failed') as mark_failed:
+                path = Path(self.temp.name) / f'redirect-{len(response.headers)}.json'
+                with self.transport.activate(path, 'primary', 'ubuntu-latest'):
+                    with self.assertRaises(self.transport.TransportUnavailable):
+                        collector.fetch_with_retry(URL)
+                self.assertEqual(mark_failed.call_count, 3)
+
+    def test_gfex_business_error_fails_once_without_rotation_handoff_or_cache(self):
+        url, day = collector.GFEX_SETTLEMENT_URL, '2026-10-30'
+        form = {'trade_date': '20261030', 'variety': ''}
+        for invalid in (
+            b'{"code":"0","param":{"trade_date":["20261031"]},"data":[]}',
+            b'{"code":"0","param":{"trade_date":["20261030"]},"data":[{"contractId":"si2701","style":"unknown"}]}',
+        ):
+            path = Path(self.temp.name) / f'gfex-{len(invalid)}.json'
+            with self.subTest(invalid=invalid), \
+                    patch.object(access, 'request', return_value=self._ok_response(invalid)) as http, \
+                    patch.object(proxy_pool.ProxyPool, 'next_proxy') as select, \
+                    self.transport.activate(path, 'primary', 'ubuntu-latest'):
+                store = collector.RawStore(Path(self.temp.name) / f'raw-{len(invalid)}', None, False)
+                with self.assertRaises(self.transport.OfficialContentError):
+                    store.get('GFEX', day, url, form=form, body_validator=collector.require_gfex_settlement(day))
+                http.assert_called_once()
+                select.assert_not_called()
+                self.assertFalse((store.root / 'gfex' / f'{day}.json').exists())
+            attempts = next(iter(json.loads(path.read_text())['requests'].values()))['attempts']
+            self.assertEqual([(a['outcome'], a['error_type']) for a in attempts],
+                             [('failure', 'OfficialContentError')])
+
+    def test_gfex_transport_shaped_bodies_still_rotate_and_hand_off(self):
+        url, day = collector.GFEX_SETTLEMENT_URL, '2026-10-30'
+        for body in (b'<html>challenge</html>', b'[1]',
+                     b'{"code":"1","msg":"busy","param":{"trade_date":["20261030"]},"data":[]}'):
+            path = Path(self.temp.name) / f'gfex-transport-{len(body)}.json'
+            with self.subTest(body=body), \
+                    patch.object(access, 'request', return_value=self._ok_response(body)) as http, \
+                    patch.object(proxy_pool.ProxyPool, 'next_proxy', new=self._proxy_picker()), \
+                    patch.object(proxy_pool.ProxyPool, 'mark_failed'), \
+                    self.transport.activate(path, 'primary', 'ubuntu-latest'):
+                with self.assertRaises(self.transport.TransportUnavailable):
+                    collector.fetch_with_retry(url, method='POST', data={'trade_date': '20261030'},
+                                               body_validator=collector.require_gfex_settlement(day))
+                self.assertEqual(http.call_count, 4)
+
+    def test_proxy_attempts_never_change_transport_health(self):
+        def send(method, url, **kwargs):
+            if 'proxy' not in kwargs:
+                raise requests.ConnectionError('direct reset')
+            return self._ok_response(b'ok')
+
+        with patch.object(access, 'request', side_effect=send), \
+                patch.object(proxy_pool.ProxyPool, 'next_proxy', new=self._proxy_picker()), \
+                self.activate('primary', 'ubuntu-latest') as context:
+            self.assertEqual(context.fetch('GET', URL).content, b'ok')
+            health = context.health()
+        attempts = next(iter(json.loads(self.path.read_text())['requests'].values()))['attempts']
+        self.assertEqual([(a['outcome'], a.get('egress')) for a in attempts],
+                         [('failure', None), ('success', 'proxy')])
+        self.assertEqual([(b['client'], b['success'], b['failure']) for b in health['buckets']],
+                         [('requests', 0, 1)])
+        # A killed proxy attempt is also absent from the finalizer's summary.
+        ledger = json.loads(self.path.read_text())
+        ledger['requests'] = {'k': {'host': 'shfe.com.cn', 'attempts': [
+            {'runner': 'ubuntu-latest', 'client': 'curl_cffi', 'outcome': 'running', 'egress': 'proxy'}]}}
+        self.path.write_text(json.dumps(ledger))
+        self.assertEqual(self.transport.read_health(self.path), health)
 
 
 if __name__ == '__main__':

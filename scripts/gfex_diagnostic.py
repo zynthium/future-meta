@@ -10,6 +10,24 @@ import sys
 from collect_settle_params import run_gfex_online_diagnostic
 
 
+def diagnostic_failure(report):
+    """Return an accurate failure message, or None when the diagnostic succeeded.
+
+    Success requires the top-level form path to have actually run (it records
+    ``top_level_form_status`` whatever triggered it: ``diagnostic_forced``,
+    ``real_http_5xx``, ``non_json_response`` or a failed request context) and the
+    resulting body to be valid official JSON.
+    """
+    form_status = report.get("top_level_form_status")
+    if form_status is None:
+        return "The diagnostic did not enter the top-level form path"
+    if form_status != 200:
+        return f"GFEX top-level form returned non-200 HTTP {form_status}"
+    if report.get("result") != "valid_official_json":
+        return "GFEX top-level form did not return valid official JSON"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", required=True, help="GFEX trade date (YYYY-MM-DD)")
@@ -27,12 +45,9 @@ def main():
         raise SystemExit(1) from None
 
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
-    if report.get("fallback_trigger") != "diagnostic_forced":
-        raise SystemExit("The diagnostic did not enter the forced top-level form path")
-    if report.get("top_level_form_status") not in (200, None):
-        raise SystemExit("GFEX top-level form returned a non-200 HTTP response")
-    if report.get("top_level_form_status") is None and report.get("result") != "valid_official_json":
-        raise SystemExit("GFEX top-level form did not return valid official JSON")
+    failure = diagnostic_failure(report)
+    if failure:
+        raise SystemExit(failure)
 
 
 if __name__ == "__main__":

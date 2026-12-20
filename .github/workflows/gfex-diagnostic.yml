@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: future-meta-production-official-update
+  group: future-meta-gfex-diagnostic
   cancel-in-progress: false
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

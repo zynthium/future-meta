@@ -201,7 +201,7 @@ def fetch_with_retry(
     body_validator: Optional[object] = None,
 ) -> requests.Response:
     from official_access import request, AccessWindowClosed
-    from collection_transport import current
+    from collection_transport import current, OfficialContentError
     hdr = {"User-Agent": USER_AGENT}
     if headers:
         hdr.update(headers)
@@ -218,6 +218,9 @@ def fetch_with_retry(
                 if body_validator is not None:
                     try:
                         body_validator(r.content)
+                    except OfficialContentError:
+                        r.close()
+                        raise
                     except Exception as error:
                         r.close()
                         raise requests.ConnectionError(
@@ -227,7 +230,7 @@ def fetch_with_retry(
                 last_error = f"HTTP {r.status_code}"
                 logger.warning(f"HTTP {r.status_code} on {url} (attempt {attempt}/{max_retries})")
                 r.close()
-        except AccessWindowClosed:
+        except (AccessWindowClosed, OfficialContentError):
             raise
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
@@ -1691,11 +1694,25 @@ def parse_dce_gfex(data: dict, day: str, exchange: str) -> List[dict]:
 def require_gfex_settlement(day: str):
     """Validate the full official GFEX payload before it can be trusted or cached."""
 
+    from collection_transport import OfficialContentError
+
     def validate(body: bytes) -> None:
+        # Transport-ish (retryable on another client/proxy/runner): non-JSON,
+        # HTML/anti-bot challenge, non-object, or a JSON body that is not the
+        # official success envelope (code != "0"), which an edge or gateway
+        # can also answer with HTTP 200.
         payload = json.loads(body)
         if not isinstance(payload, dict):
             raise ValueError("Official response is not a JSON object")
-        parse_dce_gfex(payload, day, "GFEX")
+        if str(payload.get("code")) != "0":
+            raise ValueError("Official GFEX response is not a success envelope")
+        # Business (never retried): a well-formed official success payload that
+        # still fails the trade date, fee style or field checks would be answered
+        # identically by every egress, so it must fail hard on the first runner.
+        try:
+            parse_dce_gfex(payload, day, "GFEX")
+        except Exception as error:
+            raise OfficialContentError(f"Official GFEX content rejected: {day}: {error}") from error
 
     return validate
 

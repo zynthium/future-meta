@@ -34,7 +34,7 @@ let meta = future_meta::load(config)?;
 - `source_versions.new_products`：按需自动接入的官方新品种规则、原件 URL/SHA、明确上市批次、生命周期和绑定校验；不含原文，仅随六所完整批次成功推进。
 - `source_versions.specifications`：静态规格采用 `approved_rules` 模式，记录配置 SHA、`approved_through` 和 `live_check_performed=false`。日更不会推进规格批准日期；独立规则审阅时间保存在本地 `rule-audit.json`。
 - `retired_releases`：已被替换且待清理的旧数据版本，不包含未发布完成的上传。
-- `transport_health`：六所主机、三种 runner、三种客户端的有界成功/失败/耗时统计，仅用于后续选择，不保存响应正文、Cookie 或逐日观测。
+- `transport_health`：六所主机、三种 runner、三种客户端的有界成功/失败/耗时统计（不含公开代理出口的尝试，其仍计入请求账本预算），仅用于后续选择，不保存响应正文、Cookie 或逐日观测。
 
 ## 日更流程
 
@@ -78,7 +78,7 @@ python3 scripts/audit_official_rules.py \
 
 ## 验证与故障诊断
 
-手动触发独立工作流 `.github/workflows/gfex-diagnostic.yml` 可启动只读诊断。可选 `trade_date=YYYY-MM-DD` 指定交易日（默认中国日期）。该入口不读写 data 分支、不推进检查点、不发布数据；它先记录真实 Playwright request-context 结果，再明确标记 `diagnostic_forced` 并通过 Chrome 向 GFEX 官方 API 发出顶层表单请求。报告会区分真实请求上下文状态与表单状态；若上下文没有真实返回 522，诊断结果不会把强制回退描述为真实 522。
+手动触发独立工作流 `.github/workflows/gfex-diagnostic.yml` 可启动只读诊断。可选 `trade_date=YYYY-MM-DD` 指定交易日（默认中国日期）。该入口不读写 data 分支、不推进检查点、不发布数据；它先经 Playwright request-context 发出数据请求：返回 JSON 200 时标记 `diagnostic_forced`，真实 5xx 标记 `real_http_5xx`，非 JSON 响应标记 `non_json_response`；随后无论触发原因（含请求上下文异常而未设置触发标记）都会强制通过 Chrome 向 GFEX 官方 API 发出顶层表单请求。报告会区分真实请求上下文状态与表单状态；若上下文没有真实返回 522，诊断结果不会把强制回退描述为真实 522。诊断仅在顶层表单实际执行（报告含 `top_level_form_status`）、状态为 200 且 `result` 为 `valid_official_json` 时成功，否则以明确信息（未进入表单路径、表单非 200、官方 JSON 无效）失败。该工作流使用独立并发组 `future-meta-gfex-diagnostic`（不与生产更新共用，避免互相挤掉 GitHub 每组仅保留的一个排队运行），因此可能与生产采集同时访问 GFEX；请避开 18:50/19:25/08:05 的生产窗口手动触发。
 
 ```bash
 gh workflow run gfex-diagnostic.yml --ref main -f trade_date=2026-12-18

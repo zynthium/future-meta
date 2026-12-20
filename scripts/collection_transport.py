@@ -1,7 +1,8 @@
 """One workflow's bounded transport ledger and small historical health summary.
 
 The ledger is a temporary handoff, never a replacement for the approved archive.
-Only aggregate health (six hosts, two runners, three clients) belongs in state.
+Only aggregate health (six hosts, three runners, three clients) belongs in state.
+Public-proxy attempts consume ledger budget but never skew that health.
 """
 
 from contextlib import contextmanager
@@ -60,6 +61,16 @@ def failure_details(error):
 
 class TransportUnavailable(RuntimeError):
     """Network/HTTP attempts are exhausted on this runner; no business verdict."""
+
+
+class OfficialContentError(ValueError):
+    """A well-formed official response carries a deterministic business error.
+
+    Unlike a transport failure (HTML/anti-bot page, non-JSON body, bad HTTP
+    status), another client, proxy or runner would receive the same official
+    verdict. It is therefore never retried or handed off, and not a
+    ``requests`` or ``OSError`` subclass so ``Context.fetch`` cannot swallow it.
+    """
 
 
 def current():
@@ -129,6 +140,9 @@ def preferred_runners(history):
 
 def _record_metric(health, host, attempt):
     health = _health(health)
+    if attempt.get('egress') == 'proxy':
+        # Rotating public proxies are not the runner's own network path.
+        return health
     key = (host, attempt['runner'], attempt['client'])
     bucket = next((item for item in health['buckets'] if
                    (item['host'], item['runner'], item['client']) == key), None)
@@ -331,7 +345,13 @@ class Context:
             if client == 'chrome':
                 response = self._chrome(method, url, **kwargs)
             elif proxy is not None:
-                response = official_access.request(method, url, client=client, proxy=proxy, **kwargs)
+                try:
+                    response = official_access.request(method, url, client=client, proxy=proxy, **kwargs)
+                except ValueError as error:
+                    # An untrusted public proxy may answer with an off-site,
+                    # empty or looping redirect. That is a bad egress, not a
+                    # business verdict: rotate or hand off instead of aborting.
+                    raise requests.ConnectionError('Official proxy response rejected') from error
             else:
                 response = official_access.request(method, url, client=client, **kwargs)
             if response.status_code != 200:
@@ -345,6 +365,11 @@ class Context:
                 # backup runner's remaining client.
                 try:
                     body_validator(response.content)
+                except OfficialContentError:
+                    # Deterministic official verdict: attempt is recorded as a
+                    # failure by the ledger, but nothing retries it.
+                    response.close()
+                    raise
                 except Exception as error:
                     response.close()
                     raise requests.ConnectionError(

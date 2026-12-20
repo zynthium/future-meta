@@ -241,6 +241,26 @@ class RunnerUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "baseline"):
             runner.load(self.args)
 
+    def test_official_content_error_is_a_business_failure_without_backup_handoff(self):
+        from collection_transport import OfficialContentError
+        import runner_smoke
+
+        manifest, state, body = self.smoke_snapshot()
+        with patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(update.publish_data, "download_asset", return_value=body):
+            runner.prepare(self.args)
+        self.args.phase = "primary"
+        with patch.object(runner_smoke, "collect", side_effect=OfficialContentError("trade_date mismatch")):
+            primary = runner.collect(self.args)
+        self.assertFalse(primary["needs_backup"])
+        self.assertFalse(primary["complete"])
+        self.assertIn("OfficialContentError", primary["error"])
+        shutil.copytree(self.work, Path(self.temp.name) / "backup-runner")
+        self.args.work_dir = Path(self.temp.name) / "backup-runner"
+        self.args.phase, self.args.runner = "backup", "macos-15-intel"
+        backup = runner.collect(self.args)
+        self.assertFalse(backup["needs_backup"])
+        self.assertIn("business validation", backup["error"])
+
     def test_expired_continuation_and_stage_replay_cannot_request_more_files(self):
         manifest, state, body = self.smoke_snapshot()
         with patch.object(branch, "read", return_value=("parent", manifest, state)), patch.object(update.publish_data, "download_asset", return_value=body):
