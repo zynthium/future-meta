@@ -1,13 +1,13 @@
 {
   "schema_version": 5,
-  "data_version": "2026-12-19T21:05:37.69186+08:00",
-  "generated_at": "2026-12-19T21:05:37.69186+08:00",
+  "data_version": "2026-12-21T18:50:37.850045+08:00",
+  "generated_at": "2026-12-21T18:50:37.850045+08:00",
   "history_start": "2016-01-04T00:00:00+08:00",
-  "history_end": "2026-12-18T00:00:00+08:00",
+  "history_end": "2026-12-21T00:00:00+08:00",
   "artifact": "latest.fmeta.zst",
-  "sha256": "6c9e0c9378e44b09e08e25d9600b0fd4cb09eb0cdde3f55c28ef5ca0fcab759e",
-  "size": 188641,
+  "sha256": "8ab76d72102907ce18e3bc6292e5eb897b8770c73ca83f1ae22a5e1230496091",
+  "size": 188643,
   "mirrors": [
-    "https://github.com/zynthium/future-meta/releases/download/data-20261219T130537Z-6c9e0c9378e4/latest.fmeta.zst"
+    "https://github.com/zynthium/future-meta/releases/download/data-20261221T105037Z-8ab76d721029/latest.fmeta.zst"
   ]
 }
