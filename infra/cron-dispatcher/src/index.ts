@@ -1,5 +1,8 @@
 export interface Env {
-  GH_TOKEN: string;
+  GH_APP_ID?: string;
+  GH_APP_INSTALLATION_ID?: string;
+  GH_APP_PRIVATE_KEY?: string;
+  GH_TOKEN?: string;
   DISPATCH_SECRET?: string;
   GITHUB_REPO?: string;
   GITHUB_WORKFLOW?: string;
@@ -112,6 +115,11 @@ export default {
 
 const ALLOWED_HTTP_INPUTS = new Set(["offline_smoke", "health_only"]);
 const PRIVILEGED_HTTP_INPUTS = new Set(["force_retry", "republish_current"]);
+const DIGITS_ONLY = /^\d+$/;
+const PKCS8_VERSION = new Uint8Array([0x02, 0x01, 0x00]);
+const RSA_ALGORITHM_IDENTIFIER = new Uint8Array([
+  0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+]);
 
 function jsonResponse(
   body: unknown,
@@ -129,6 +137,207 @@ function jsonResponse(
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64Decode(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function encodeDerLength(length: number): Uint8Array<ArrayBuffer> {
+  if (length < 0x80) {
+    return new Uint8Array([length]);
+  }
+  const octets: number[] = [];
+  let remaining = length;
+  while (remaining > 0) {
+    octets.unshift(remaining & 0xff);
+    remaining >>= 8;
+  }
+  return new Uint8Array([0x80 | octets.length, ...octets]);
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function wrapPkcs1InPkcs8(pkcs1Der: Uint8Array): Uint8Array<ArrayBuffer> {
+  const privateKeyOctetString = concatBytes(
+    new Uint8Array([0x04]),
+    encodeDerLength(pkcs1Der.length),
+    pkcs1Der
+  );
+  const inner = concatBytes(PKCS8_VERSION, RSA_ALGORITHM_IDENTIFIER, privateKeyOctetString);
+  return concatBytes(new Uint8Array([0x30]), encodeDerLength(inner.length), inner);
+}
+
+function pemToPkcs8Der(rawPem: string): Uint8Array<ArrayBuffer> {
+  const normalized = rawPem.trim().replace(/\\n/g, "\n");
+  const pkcs8Match = normalized.match(
+    /-----BEGIN PRIVATE KEY-----([\s\S]+?)-----END PRIVATE KEY-----/
+  );
+  if (pkcs8Match) {
+    return base64Decode(pkcs8Match[1].replace(/\s+/g, ""));
+  }
+  const pkcs1Match = normalized.match(
+    /-----BEGIN RSA PRIVATE KEY-----([\s\S]+?)-----END RSA PRIVATE KEY-----/
+  );
+  if (pkcs1Match) {
+    return wrapPkcs1InPkcs8(base64Decode(pkcs1Match[1].replace(/\s+/g, "")));
+  }
+  throw new Error(
+    "GH_APP_PRIVATE_KEY must be a PEM-encoded RSA private key (PKCS#1 or PKCS#8)"
+  );
+}
+
+export async function createGitHubAppJwt(
+  appId: string,
+  privateKeyPem: string,
+  nowMs = Date.now()
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const pkcs8Der = pemToPkcs8Der(privateKeyPem);
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8Der,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const nowSec = Math.floor(nowMs / 1000);
+  const header = base64UrlEncode(encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const payload = base64UrlEncode(
+    encoder.encode(
+      JSON.stringify({
+        iat: nowSec - 60,
+        exp: nowSec + 300,
+        iss: appId,
+      })
+    )
+  );
+  const signingInput = `${header}.${payload}`;
+  const signature = new Uint8Array(
+    await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, encoder.encode(signingInput))
+  );
+  return `${signingInput}.${base64UrlEncode(signature)}`;
+}
+
+async function resolveGitHubToken(
+  env: Env,
+  repo: string
+): Promise<{ token: string } | { error: string; status: number; details?: unknown }> {
+  const appId = env.GH_APP_ID?.trim() || "";
+  const installationId = env.GH_APP_INSTALLATION_ID?.trim() || "";
+  const privateKey = env.GH_APP_PRIVATE_KEY?.trim() || "";
+  const anyAppField = Boolean(appId || installationId || privateKey);
+
+  if (anyAppField) {
+    if (!appId || !installationId || !privateKey) {
+      return {
+        status: 500,
+        error:
+          "Worker misconfigured: GH_APP_ID, GH_APP_INSTALLATION_ID, and GH_APP_PRIVATE_KEY must all be set together",
+      };
+    }
+    if (!DIGITS_ONLY.test(appId) || !DIGITS_ONLY.test(installationId)) {
+      return {
+        status: 500,
+        error: "Worker misconfigured: GH_APP_ID and GH_APP_INSTALLATION_ID must be numeric",
+      };
+    }
+    const repoParts = repo.split("/");
+    if (repoParts.length !== 2 || !repoParts[0] || !repoParts[1]) {
+      return {
+        status: 500,
+        error: "Worker misconfigured: GITHUB_REPO must use owner/name format",
+      };
+    }
+
+    let jwt: string;
+    try {
+      jwt = await createGitHubAppJwt(appId, privateKey);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        status: 500,
+        error: `Failed to sign GitHub App JWT: ${msg}`,
+      };
+    }
+
+    const tokenUrl = `https://api.github.com/app/installations/${installationId}/access_tokens`;
+    try {
+      const res = await fetch(tokenUrl, {
+        method: "POST",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/json",
+          "User-Agent": "future-meta-cron-dispatcher",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({
+          repositories: [repoParts[1]],
+          permissions: { actions: "write" },
+        }),
+      });
+      const text = await res.text();
+      let parsed: unknown = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // raw text
+      }
+      if (!res.ok) {
+        return {
+          status: res.status,
+          error: `GitHub App token exchange returned ${res.status}`,
+          details: parsed,
+        };
+      }
+      if (!isPlainObject(parsed) || typeof parsed.token !== "string" || !parsed.token) {
+        return {
+          status: 502,
+          error: "GitHub App token exchange returned no installation token",
+        };
+      }
+      return { token: parsed.token };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        status: 500,
+        error: `Network error exchanging GitHub App token: ${msg}`,
+      };
+    }
+  }
+
+  const fallbackToken = env.GH_TOKEN?.trim() || "";
+  if (!fallbackToken) {
+    return {
+      status: 500,
+      error:
+        "Worker missing GitHub credentials (configure GH_APP_ID/GH_APP_INSTALLATION_ID/GH_APP_PRIVATE_KEY or legacy GH_TOKEN)",
+    };
+  }
+  return { token: fallbackToken };
 }
 
 async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
@@ -225,13 +434,14 @@ async function dispatchWorkflow(
   const repo = env.GITHUB_REPO || "zynthium/future-meta";
   const workflow = env.GITHUB_WORKFLOW || "update-fee-data.yml";
   const ref = env.GITHUB_REF || "main";
-  const token = env.GH_TOKEN;
 
-  if (!token) {
+  const resolved = await resolveGitHubToken(env, repo);
+  if ("error" in resolved) {
     return {
       success: false,
-      status: 500,
-      message: "Worker missing GH_TOKEN secret",
+      status: resolved.status,
+      message: resolved.error,
+      ...(resolved.details !== undefined ? { details: resolved.details } : {}),
     };
   }
 
@@ -246,7 +456,7 @@ async function dispatchWorkflow(
       method: "POST",
       headers: {
         Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${resolved.token}`,
         "User-Agent": "future-meta-cron-dispatcher",
         "X-GitHub-Api-Version": "2022-11-28",
       },

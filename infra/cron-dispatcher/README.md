@@ -21,19 +21,36 @@ node --experimental-strip-types --test infra/cron-dispatcher/tests/*.test.mjs
 
 ## 配置与部署
 
+推荐使用**单仓最小权限 GitHub App**（私钥永不过期，每次触发按需换取仅含 `actions: write` 的 1 小时短效安装 Token，零第三方运行时依赖）：
+
+1. 在 GitHub `Settings → Developer settings → GitHub Apps → New GitHub App` 创建私有 App：
+   - 取消勾选 `Webhook → Active`
+   - `Repository permissions` 仅开启 **`Actions: Read and write`**（其余全部 `No access`）
+   - `Where can this GitHub App be installed?` 选 `Only on this account`
+2. 创建后记下 **App ID**，并点击 `Generate a private key` 下载 `.pem` 私钥（Worker 直接支持 GitHub 导出的 PKCS#1 与 PKCS#8 PEM）。
+3. 点击左侧 `Install App`，仅选择 **`Only select repositories → zynthium/future-meta`** 完成安装；从安装后页面 URL `.../settings/installations/<INSTALLATION_ID>` 记下 **Installation ID**。
+4. 写入 Cloudflare Worker Secrets 并部署（若此前配置过旧的 `GH_TOKEN` PAT，确认新方式触发成功后再删掉旧 Secret）：
+
 ```bash
 cd infra/cron-dispatcher
 
-# 1. 写入 GitHub Fine-grained PAT（仅授予 zynthium/future-meta 的 Actions: Read and write，无需 Contents: write）
-echo "<YOUR_GITHUB_TOKEN>" | wrangler secret put GH_TOKEN
+# 1. 写入最小权限 GitHub App 凭证（三项需同时配置；私钥支持直接传 GitHub 下载的 .pem）
+printf '%s' "<APP_ID>" | pnpm exec wrangler secret put GH_APP_ID
+printf '%s' "<INSTALLATION_ID>" | pnpm exec wrangler secret put GH_APP_INSTALLATION_ID
+pnpm exec wrangler secret put GH_APP_PRIVATE_KEY < /path/to/your-app.private-key.pem
 
 # 2. (必需) 写入 HTTP 触发密钥（未配置时 /dispatch 与 /trigger fail-closed 返回 500）
-echo "<CUSTOM_SECRET>" | wrangler secret put DISPATCH_SECRET
+printf '%s' "<CUSTOM_SECRET>" | pnpm exec wrangler secret put DISPATCH_SECRET
 
 # 3. 可复现安装与部署（锁定 wrangler 4.162.0）
 pnpm install --frozen-lockfile
 pnpm exec wrangler deploy
+
+# 4. 触发一次 health_only 验证成功后，可删除过渡期遗留的旧 Fine-grained PAT（若存在）
+# pnpm exec wrangler secret delete GH_TOKEN
 ```
+
+> 过渡兼容：未配置 `GH_APP_*` 三项时，Worker 会回退读取旧的 `GH_TOKEN`（Fine-grained PAT，最长 366 天有效期）；若仅配置了部分 `GH_APP_*` 变量，Worker 会 fail-closed 拒绝回退，避免静默使用错误身份。
 
 ## HTTP 触发与健康接口
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import worker from "../src/index.ts";
+import worker, { createGitHubAppJwt } from "../src/index.ts";
 
 const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
 const env = { GH_TOKEN: "offline-test-token", DISPATCH_SECRET: "test-dispatch-secret" };
@@ -178,4 +179,135 @@ test("HTTP dispatch forwards only whitelisted inputs and rejects privileged or i
   }
 
   assert.equal(calls.length, 3);
+});
+
+const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const pkcs1Pem = rsaPair.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+const pkcs8Pem = rsaPair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const spkiDer = rsaPair.publicKey.export({ type: "spki", format: "der" });
+
+function decodeBase64Url(segment) {
+  const padded = segment.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (segment.length % 4)) % 4);
+  return Buffer.from(padded, "base64");
+}
+
+for (const [label, pem] of [
+  ["PKCS#1 PEM (GitHub default download)", pkcs1Pem],
+  ["PKCS#8 PEM", pkcs8Pem],
+  ["PKCS#1 PEM with literal \\n escapes", pkcs1Pem.replace(/\n/g, "\\n")],
+]) {
+  test(`createGitHubAppJwt signs verifiable RS256 JWT from ${label}`, async () => {
+    const fixedNow = Date.parse("2026-12-29T10:50:00Z");
+    const jwt = await createGitHubAppJwt("123456", pem, fixedNow);
+    const parts = jwt.split(".");
+    assert.equal(parts.length, 3);
+
+    const header = JSON.parse(decodeBase64Url(parts[0]).toString("utf8"));
+    const payload = JSON.parse(decodeBase64Url(parts[1]).toString("utf8"));
+    assert.deepEqual(header, { alg: "RS256", typ: "JWT" });
+    assert.deepEqual(payload, {
+      iat: Math.floor(fixedNow / 1000) - 60,
+      exp: Math.floor(fixedNow / 1000) + 300,
+      iss: "123456",
+    });
+
+    const verifyKey = await crypto.subtle.importKey(
+      "spki",
+      spkiDer,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const ok = await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      verifyKey,
+      decodeBase64Url(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+    );
+    assert.equal(ok, true);
+  });
+}
+
+test("GitHub App auth mints repo-scoped actions-only token and dispatches workflow", async (t) => {
+  const calls = [];
+  t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, method: options.method, headers: options.headers, body: JSON.parse(options.body) });
+    if (url === "https://api.github.com/app/installations/987654/access_tokens") {
+      return new Response(JSON.stringify({ token: "ghs_short_lived_token" }), { status: 201 });
+    }
+    if (url === "https://api.github.com/repos/zynthium/future-meta/actions/workflows/update-fee-data.yml/dispatches") {
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const appEnv = {
+    GH_APP_ID: "123456",
+    GH_APP_INSTALLATION_ID: "987654",
+    GH_APP_PRIVATE_KEY: pkcs1Pem,
+    DISPATCH_SECRET: "test-dispatch-secret",
+  };
+  await worker.scheduled({ cron: "50 10 * * MON-FRI", scheduledTime: Date.parse("2026-12-29T10:50:00Z") }, appEnv, {});
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, "https://api.github.com/app/installations/987654/access_tokens");
+  assert.equal(calls[0].headers.Authorization.startsWith("Bearer "), true);
+  assert.equal(calls[0].headers.Authorization.slice("Bearer ".length).split(".").length, 3);
+  assert.deepEqual(calls[0].body, {
+    repositories: ["future-meta"],
+    permissions: { actions: "write" },
+  });
+  assert.equal(calls[1].headers.Authorization, "Bearer ghs_short_lived_token");
+  assert.deepEqual(calls[1].body, { ref: "main" });
+});
+
+test("partial or malformed GitHub App config fails closed without falling back to GH_TOKEN", async (t) => {
+  t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected network request"); });
+  const authHeaders = { Authorization: `Bearer ${env.DISPATCH_SECRET}` };
+
+  for (const badEnv of [
+    { ...env, GH_APP_ID: "123456" },
+    { ...env, GH_APP_ID: "123456", GH_APP_INSTALLATION_ID: "987654" },
+    { ...env, GH_APP_ID: "abc", GH_APP_INSTALLATION_ID: "987654", GH_APP_PRIVATE_KEY: pkcs1Pem },
+    { ...env, GH_APP_ID: "123456", GH_APP_INSTALLATION_ID: "../evil", GH_APP_PRIVATE_KEY: pkcs1Pem },
+    { ...env, GH_APP_ID: "123456", GH_APP_INSTALLATION_ID: "987654", GH_APP_PRIVATE_KEY: "not-a-pem" },
+  ]) {
+    const res = await worker.fetch(
+      new Request("https://dispatcher.test/dispatch", { method: "POST", headers: authHeaders }),
+      badEnv,
+      {}
+    );
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.equal(body.success, false);
+    assert.equal(body.status, 500);
+  }
+});
+
+test("GitHub App token exchange failure aborts before workflow dispatch", async (t) => {
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    urls.push(url);
+    return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+  });
+
+  const res = await worker.fetch(
+    new Request("https://dispatcher.test/dispatch", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.DISPATCH_SECRET}` },
+    }),
+    {
+      GH_APP_ID: "123456",
+      GH_APP_INSTALLATION_ID: "987654",
+      GH_APP_PRIVATE_KEY: pkcs1Pem,
+      DISPATCH_SECRET: env.DISPATCH_SECRET,
+    },
+    {}
+  );
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.equal(body.success, false);
+  assert.equal(body.status, 401);
+  assert.deepEqual(urls, ["https://api.github.com/app/installations/987654/access_tokens"]);
 });
