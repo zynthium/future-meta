@@ -51,10 +51,10 @@ jobs:
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          args=(materialize --repo "$GITHUB_REPOSITORY" --out data/official-update/calendar.json)
+          args=(materialize --repo "$GITHUB_REPOSITORY" --out data/calendar-runtime/calendar.json)
           if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline); fi
           python scripts/calendar_branch.py "${args[@]}"
-          echo "FUTURE_META_CALENDAR_PATH=data/official-update/calendar.json" >> "$GITHUB_ENV"
+          echo "FUTURE_META_CALENDAR_PATH=data/calendar-runtime/calendar.json" >> "$GITHUB_ENV"
       - name: Check slot, checkpoint and matching CI without contacting exchanges
         id: slot
         env:

@@ -42,6 +42,7 @@ class UpdateFeeWorkflowTests(unittest.TestCase):
             "--force-retry",
             "needs: admission",
             "scripts/calendar_branch.py",
+            "--out data/calendar-runtime/calendar.json",
             "FUTURE_META_CALENDAR_PATH",
             "data/official-update/calendar.json",
             "scripts/update_admission.py",
