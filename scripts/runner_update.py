@@ -18,6 +18,7 @@ from update_schedule import (
     ACCESS_BUDGET_MINUTES,
     access_deadline,
     attempt_slot,
+    calendar_path as active_calendar_path,
     collection_target,
     evaluate_attempt_guard,
 )
@@ -122,11 +123,18 @@ def prepare(args):
     )
     if not smoke:
         parent = branch.commit(args.repo, parent, manifest, started, "data: begin bounded runner check")
+    active_calendar = active_calendar_path().resolve()
+    calendar_bytes = active_calendar.read_bytes()
+    handoff_calendar = (args.work_dir / "calendar.json").resolve()
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    if handoff_calendar != active_calendar:
+        handoff_calendar.write_bytes(calendar_bytes)
     session = {
         "schema": 1, "repo": args.repo, "run_id": run_id,
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "1"),
         "source_commit": os.environ["GITHUB_SHA"], "offline_smoke": smoke,
         "deadline": deadline, "rules_sha256": digest(args.rules.read_bytes()),
+        "calendar_sha256": digest(calendar_bytes),
         "parent": parent, "manifest": manifest, "started": started,
         "days": days, "previous_through": prior,
         "primary_runner": primary, "backup_runner": backup, "tertiary_runner": tertiary,
@@ -155,6 +163,14 @@ def load(args, check_window=False):
         or session.get("rules_sha256") != digest(args.rules.read_bytes())
     ):
         raise ValueError("Runner handoff belongs to different code, rules or workflow attempt")
+    if "calendar_sha256" in session:
+        handoff_calendar = args.work_dir / "calendar.json"
+        if (
+            not handoff_calendar.is_file()
+            or digest(handoff_calendar.read_bytes()) != session["calendar_sha256"]
+            or digest(active_calendar_path().read_bytes()) != session["calendar_sha256"]
+        ):
+            raise ValueError("Runner handoff calendar was modified")
     body = (args.work_dir / "baseline.fmeta.zst").read_bytes()
     if len(body) != session["manifest"]["size"] or digest(body) != session["manifest"]["sha256"]:
         raise ValueError("Runner handoff baseline was modified")

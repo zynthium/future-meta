@@ -21,7 +21,7 @@ class InputTests(unittest.TestCase):
             inputs.trading_dates("2026-10-01", "2026-10-08"), ["2026-10-08"]
         )
         missing_year = (
-            max(int(y) for y in json.loads(inputs.CALENDAR.read_text())["years"]) + 1
+            max(int(y) for y in inputs.update_schedule.load_calendar()["years"]) + 1
         )
         with self.assertRaisesRegex(ValueError, str(missing_year)):
             inputs.trading_dates(f"{missing_year}-01-01", f"{missing_year}-01-04")

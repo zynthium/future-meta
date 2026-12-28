@@ -9,7 +9,7 @@
 - `crates/future-meta-py`：基于 `PyO3 0.30 + maturin`（`abi3-py310`）的独立 Python 扩展绑定 `future_meta`（`py.detach` 释放 GIL），保持 `crates/future-meta` 纯 Rust 零 Python 依赖与 `#![forbid(unsafe_code)]`。
 - 自动更新只使用上一版客户端 archive、轻量检查点和小规则配置，不使用线上 SQLite 或原件 bootstrap。
 - 客户端文件作为不可变 `data-*` Release 附件；固定索引为 `https://raw.githubusercontent.com/zynthium/future-meta/data/manifest.json`。
-- 独立 `data` 分支只存 `manifest.json` 与 `update-state.json`。数据 Release 使用 `--latest=false`，不改变 SDK Latest。
+- 独立 `data` 分支只存 `manifest.json` 与 `update-state.json`。独立 `calendar` 分支只存经双所核验的 `update-calendar.json`（与 `main` 基线合并生效）。数据 Release 使用 `--latest=false`，不改变 SDK Latest。
 - 不再使用 Pages。历史证据与维护 SQLite 只在本地保存，不重新引入线上维护包或兼容旧托管地址。
 
 ## 数据硬约束
@@ -54,13 +54,14 @@
 - `scripts/audit_official_rules.py`：独立手动规则审阅，调用 `catalog_guard.py` 检查现行入口；不由日更触发，不发布，不推进日更检查点。不能用旧附件仍可访问证明没有新规则。
 - `scripts/official_access.py`：HTTP 重定向及浏览器逐请求截止控制。
 - `scripts/data_branch.py`：同一 commit 读取索引/状态，Git API 非强制提交。
+- `scripts/calendar_branch.py`：独立 `calendar` 分支的只读合并（`materialize`）与单文件 Git API 非强制原子提交（`commit`）。
 - `scripts/publish_data.py`：不可变附件发布、公开 SHA 验证和退役数据清理。
 - `scripts/collect_settle_params.py`：六所官方采集，可供独立本地历史采集。
 - `scripts/update_schedule.py`：离线准入日历与 18:30 切日线核心逻辑，被 `update_admission.py`、`update_official.py`、`runner_update.py`、`audit_official_rules.py`、`sync_update_calendar.py` 共用。
-- `scripts/sync_update_calendar.py` 与 `.github/workflows/sync-calendar.yml`：每年 11 月 15–30 日与 12 月的工作日同步下一年度交易所日历并创建 PR（见 `docs/deployment.md`）。
+- `scripts/sync_update_calendar.py` 与 `.github/workflows/sync-calendar.yml`：每年 11 月 15–30 日与 12 月的工作日同步下一年度交易所日历并经 `GITHUB_TOKEN` 原子提交到独立 `calendar` 分支（见 `docs/deployment.md`）。
 - `scripts/check_docs.py`、`scripts/ci_scope.py`、`scripts/check_sdk_release.py`：CI 文档/链接检查、变更范围判定与 SDK 发版校验。
 - `config/official-rules.json`：已批准且有适用范围的轻量规则及来源。
-- `config/update-calendar.json`：已核验官方准入日历。
+- `config/update-calendar.json`：已核验官方准入日历离线基线（运行期与 `calendar` 分支合并生效）。
 - `.github/workflows/update-fee-data.yml`：生产更新；`.github/workflows/ci.yml`：普通 push/PR 离线验证；`.github/workflows/release-sdk.yml`：显式 SDK 标签发布（见 `docs/releasing.md`）。
 
 本地历史工具和约束见 `scripts/README.md`、`docs/official-rebuild.md`、`docs/official-evidence.md`。更新与分发见 `docs/deployment.md`。

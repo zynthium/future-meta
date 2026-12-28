@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: future-meta-sync-calendar
@@ -33,13 +32,23 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Materialize effective calendar from baseline and calendar branch
+        id: materialize
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python scripts/calendar_branch.py materialize \
+            --repo "$GITHUB_REPOSITORY" \
+            --out data/calendar-sync/update-calendar.json \
+            --github-output "$GITHUB_OUTPUT"
       - name: Check whether next year's official calendar is missing
         id: check
         env:
           TARGET_YEAR: ${{ inputs.year }}
         run: |
           set -euo pipefail
-          args=(--check-needed --github-output "$GITHUB_OUTPUT")
+          args=(--calendar data/calendar-sync/update-calendar.json --check-needed --github-output "$GITHUB_OUTPUT")
           if [[ -n "$TARGET_YEAR" ]]; then
             args+=(--year "$TARGET_YEAR")
           fi
@@ -52,51 +61,31 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --require-hashes -r requirements/calendar.txt
-          args=(--github-output "$GITHUB_OUTPUT")
+          args=(--calendar data/calendar-sync/update-calendar.json --github-output "$GITHUB_OUTPUT")
           if [[ -n "$TARGET_YEAR" ]]; then
             args+=(--year "$TARGET_YEAR")
           fi
           python scripts/sync_update_calendar.py "${args[@]}"
       - name: Verify schedule and calendar tests offline
         if: steps.sync.outputs.updated == 'true'
+        env:
+          FUTURE_META_CALENDAR_PATH: data/calendar-sync/update-calendar.json
         run: |
           set -euo pipefail
+          python -m unittest discover -s tests -p 'test_calendar_branch.py'
           python -m unittest discover -s tests -p 'test_official_schedule.py'
           python -m unittest discover -s tests -p 'test_sync_update_calendar.py'
           python -m unittest discover -s tests -p 'test_incremental_inputs.py'
-      - name: Open or update calendar Pull Request
+      - name: Commit verified calendar to calendar branch
         if: steps.sync.outputs.updated == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PARENT_SHA: ${{ steps.materialize.outputs.parent }}
           YEAR: ${{ steps.sync.outputs.year }}
         run: |
           set -euo pipefail
-          branch="chore/calendar-${YEAR}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add config/update-calendar.json
-          git commit -m "chore(calendar): add verified ${YEAR} exchange holiday schedule"
-          auth=$(python -c 'import base64, os; print(base64.b64encode(("x-access-token:" + os.environ["GH_TOKEN"]).encode()).decode())')
-          remote_sha=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" ls-remote --heads origin "refs/heads/${branch}" | awk '{print $1}')
-          if [[ -n "$remote_sha" ]]; then
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push --force-with-lease="refs/heads/${branch}:${remote_sha}" origin "HEAD:refs/heads/${branch}"
-          else
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push --force-with-lease="refs/heads/${branch}:" origin "HEAD:refs/heads/${branch}"
-          fi
-          body_file=$(mktemp)
-          cat > "$body_file" <<EOF
-          Automated annual sync of the verified ${YEAR} official exchange holiday calendar into \`config/update-calendar.json\`.
-
-          - Cross-checked CFFEX 12-month calendar XMLs (\`/sj/jyrl/${YEAR}01..12/index_6782.xml\`) against SHFE's \`${YEAR}年休市安排\` notice.
-          - Offline schedule, calendar sync, and incremental input tests passed before opening this PR.
-
-          > Note: Pull requests opened by \`GITHUB_TOKEN\` do not trigger \`pull_request\` CI workflows automatically. Close and reopen this PR (or push an empty commit with maintainer credentials) to run full \`ci.yml\` before merging so \`update_admission.py\` \`verified_ci\` continues to succeed.
-          EOF
-          existing_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq '.[0].number // empty')
-          title="chore(calendar): add verified ${YEAR} exchange holiday schedule"
-          if [[ -n "$existing_pr" ]]; then
-            gh pr edit "$existing_pr" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file"
-          else
-            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --title "$title" --body-file "$body_file"
-          fi
+          python scripts/calendar_branch.py commit \
+            --repo "$GITHUB_REPOSITORY" \
+            --calendar data/calendar-sync/update-calendar.json \
+            --parent "$PARENT_SHA" \
+            --message "chore(calendar): add verified ${YEAR} exchange holiday schedule"

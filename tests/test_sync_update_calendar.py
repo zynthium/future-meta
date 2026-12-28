@@ -338,19 +338,23 @@ class SyncUpdateCalendarTests(unittest.TestCase):
             "persist-credentials: false",
             "cancel-in-progress: false",
             "contents: write",
-            "pull-requests: write",
+            "calendar_branch.py materialize",
             "--check-needed",
             "steps.check.outputs.needed == 'true'",
             "steps.sync.outputs.updated == 'true'",
-            "github-actions[bot]",
-            "41898282+github-actions[bot]@users.noreply.github.com",
-            "--force-with-lease=",
-            "gh pr create",
+            "FUTURE_META_CALENDAR_PATH: data/calendar-sync/update-calendar.json",
+            "calendar_branch.py commit",
+            "--parent \"$PARENT_SHA\"",
         ):
             self.assertIn(expected, workflow)
 
+        for removed in ("pull-requests: write", "gh pr create", "--force-with-lease="):
+            self.assertNotIn(removed, workflow)
+
+        materialize_idx = workflow.index("calendar_branch.py materialize")
         check_idx = workflow.index("--check-needed")
         pip_idx = workflow.index("pip install --require-hashes -r requirements/calendar.txt")
+        self.assertLess(materialize_idx, check_idx)
         self.assertLess(check_idx, pip_idx)
 
         ci_workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

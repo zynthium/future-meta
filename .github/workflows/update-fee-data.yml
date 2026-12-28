@@ -44,6 +44,17 @@ jobs:
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.12'}
+      - name: Materialize verified calendar overlay
+        if: inputs.republish_current != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(materialize --repo "$GITHUB_REPOSITORY" --out data/official-update/calendar.json)
+          if [[ "$OFFLINE_SMOKE" == true ]]; then args+=(--offline); fi
+          python scripts/calendar_branch.py "${args[@]}"
+          echo "FUTURE_META_CALENDAR_PATH=data/official-update/calendar.json" >> "$GITHUB_ENV"
       - name: Check slot, checkpoint and matching CI without contacting exchanges
         id: slot
         env:
@@ -83,6 +94,7 @@ jobs:
           path: |
             data/official-update/session.json
             data/official-update/baseline.fmeta.zst
+            data/official-update/calendar.json
 
   primary:
     needs: admission
@@ -98,6 +110,7 @@ jobs:
     env:
       RUNNER_LABEL: ${{ needs.admission.outputs.primary_runner }}
       OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
+      FUTURE_META_CALENDAR_PATH: data/official-update/calendar.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -162,6 +175,7 @@ jobs:
           path: |
             data/official-update/session.json
             data/official-update/baseline.fmeta.zst
+            data/official-update/calendar.json
             data/official-update/transport.json
             data/official-update/collected/raw/
             data/official-update/collection.json
@@ -187,6 +201,7 @@ jobs:
       RUNNER_LABEL: ${{ needs.admission.outputs.backup_runner }}
       OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
       SAFE_SETUP_RECOVERY: ${{ needs.primary.outputs.safe_prepare_resume == 'true' && 'true' || 'false' }}
+      FUTURE_META_CALENDAR_PATH: data/official-update/calendar.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -251,6 +266,7 @@ jobs:
           path: |
             data/official-update/session.json
             data/official-update/baseline.fmeta.zst
+            data/official-update/calendar.json
             data/official-update/transport.json
             data/official-update/collected/raw/
             data/official-update/collection.json
@@ -275,6 +291,7 @@ jobs:
       RUNNER_LABEL: ${{ needs.admission.outputs.tertiary_runner }}
       OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
       SAFE_SETUP_RECOVERY: ${{ needs.backup.outputs.safe_prepare_resume == 'true' && 'true' || 'false' }}
+      FUTURE_META_CALENDAR_PATH: data/official-update/calendar.json
     defaults:
       run:
         shell: bash
@@ -334,6 +351,7 @@ jobs:
           path: |
             data/official-update/session.json
             data/official-update/baseline.fmeta.zst
+            data/official-update/calendar.json
             data/official-update/transport.json
             data/official-update/collected/raw/
             data/official-update/collection.json
@@ -372,6 +390,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPUBLISH_CURRENT: ${{ inputs.republish_current && 'true' || 'false' }}
           OFFLINE_SMOKE: ${{ inputs.offline_smoke && 'true' || 'false' }}
+          FUTURE_META_CALENDAR_PATH: ${{ inputs.republish_current != true && 'data/official-update/calendar.json' || '' }}
         run: |
           set -euo pipefail
           mkdir -p data

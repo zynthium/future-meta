@@ -2,12 +2,15 @@
 """Offline admission for official updates; never import or contact a collector."""
 import argparse
 import json
+import os
 import re
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-CALENDAR = Path(__file__).resolve().parents[1] / 'config/update-calendar.json'
+_DEFAULT_CALENDAR = Path(__file__).resolve().parents[1] / 'config/update-calendar.json'
+CALENDAR = _DEFAULT_CALENDAR
+CALENDAR_ENV = 'FUTURE_META_CALENDAR_PATH'
 CHINA = ZoneInfo('Asia/Shanghai')
 DAILY_SETTLEMENT_CUTOFF = time(18, 30)
 HEALTH_CHECK_CUTOFF = time(20, 10)
@@ -32,8 +35,17 @@ def china_time(now=None):
     return now.astimezone(CHINA)
 
 
-def load_calendar():
-    calendar = json.loads(CALENDAR.read_text())
+def calendar_path(explicit=None):
+    if explicit is not None:
+        return Path(explicit)
+    if CALENDAR != _DEFAULT_CALENDAR:
+        return Path(CALENDAR)
+    override = os.environ.get(CALENDAR_ENV)
+    return Path(override) if override else Path(CALENDAR)
+
+
+def load_calendar(path=None):
+    calendar = json.loads(calendar_path(path).read_text(encoding='utf-8'))
     if calendar['schema'] != 1:
         raise ValueError('Unsupported schedule calendar schema')
     return calendar

@@ -9,13 +9,12 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import update_schedule
 from update_schedule import CALENDAR
 
 
-def closed_weekdays_for_range(start_year, end_year, calendar_path=CALENDAR):
-    calendar = json.loads(Path(calendar_path).read_text())
-    if calendar["schema"] != 1:
-        raise ValueError("Unsupported official calendar")
+def closed_weekdays_for_range(start_year, end_year, calendar_path=None):
+    calendar = update_schedule.load_calendar(calendar_path)
     years = calendar["years"]
     closed = set()
     if str(start_year - 1) in years:
@@ -28,10 +27,8 @@ def closed_weekdays_for_range(start_year, end_year, calendar_path=CALENDAR):
     return sorted(closed)
 
 
-def trading_dates(start, end, calendar_path=CALENDAR):
-    calendar = json.loads(Path(calendar_path).read_text())
-    if calendar["schema"] != 1:
-        raise ValueError("Unsupported official calendar")
+def trading_dates(start, end, calendar_path=None):
+    calendar = update_schedule.load_calendar(calendar_path)
     current, last = date.fromisoformat(start), date.fromisoformat(end)
     days = []
     while current <= last:

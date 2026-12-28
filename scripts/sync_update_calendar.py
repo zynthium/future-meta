@@ -19,16 +19,17 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import calendar_branch  # noqa: E402
 import update_schedule  # noqa: E402
 
-CFFEX_MONTH_URL = "http://www.cffex.com.cn/sj/jyrl/{year:04d}{month:02d}/index_6782.xml"
+CFFEX_MONTH_URL = calendar_branch.CFFEX_MONTH_URL
 SHFE_HOLIDAY_URL = "https://www.shfe.com.cn/services/calenderandholidays/holiday/"
 USER_AGENT = "Mozilla/5.0 (compatible; future-meta-calendar-sync)"
 MIN_CLOSED_WEEKDAYS = 10
 DEFAULT_DEADLINE_ALERT_DAY = 26
 
-_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
-_YEAR_RE = re.compile(r"^\d{4}$")
+validate_calendar = calendar_branch.validate_calendar
+
 _SECTION_HEADING_RE = re.compile(r"^[一二三四五六七八九十]+、")
 _PAREN = r"(?:[（(][^）)]*[）)])?"
 _DATE_ITEM = rf"(?:\d{{4}}年)?\d{{1,2}}月\d{{1,2}}日{_PAREN}"
@@ -103,69 +104,6 @@ class _ShfeHolidayParser(HTMLParser):
     @property
     def content_text(self):
         return "".join(self._content_parts) if self._content_done else None
-
-
-def validate_calendar(calendar):
-    """Validate structure, closed weekdays, and official source provenance."""
-    if not isinstance(calendar, dict) or calendar.get("schema") != 1:
-        raise ValueError("Unsupported schedule calendar schema")
-    years = calendar.get("years")
-    if not isinstance(years, dict) or not years:
-        raise ValueError("Schedule calendar must contain at least one year")
-
-    for year_key, entry in years.items():
-        if not isinstance(year_key, str) or not _YEAR_RE.fullmatch(year_key):
-            raise ValueError(f"Invalid calendar year key: {year_key!r}")
-        year_int = int(year_key)
-        if not isinstance(entry, dict):
-            raise ValueError(f"Invalid calendar entry for {year_key}")
-
-        closed = entry.get("closed_weekdays")
-        if not isinstance(closed, list):
-            raise ValueError(f"closed_weekdays must be a list for {year_key}")
-        parsed_days = []
-        for item in closed:
-            if not isinstance(item, str):
-                raise ValueError(f"Invalid closed weekday entry for {year_key}: {item!r}")
-            parsed = date.fromisoformat(item)
-            if parsed.isoformat() != item or parsed.year != year_int or parsed.weekday() >= 5:
-                raise ValueError(f"Invalid closed weekday {item!r} for year {year_key}")
-            parsed_days.append(item)
-        if parsed_days != sorted(set(parsed_days)):
-            raise ValueError(f"closed_weekdays must be sorted and unique for {year_key}")
-
-        sources = entry.get("sources")
-        if not isinstance(sources, list) or len(sources) != 12:
-            raise ValueError(f"Calendar {year_key} must record 12 monthly CFFEX sources")
-        for month, src in enumerate(sources, start=1):
-            expected_month = f"{year_int:04d}-{month:02d}"
-            expected_url = CFFEX_MONTH_URL.format(year=year_int, month=month)
-            if (
-                not isinstance(src, dict)
-                or src.get("month") != expected_month
-                or src.get("canonical_url") != expected_url
-                or not isinstance(src.get("sha256"), str)
-                or not _SHA256_RE.fullmatch(src["sha256"])
-            ):
-                raise ValueError(f"Invalid CFFEX source metadata for {expected_month}")
-
-        verification_sources = entry.get("verification_sources")
-        if verification_sources is not None:
-            if not isinstance(verification_sources, list) or not verification_sources:
-                raise ValueError(f"Invalid verification_sources for {year_key}")
-            for src in verification_sources:
-                if (
-                    not isinstance(src, dict)
-                    or not isinstance(src.get("exchange"), str)
-                    or not src["exchange"].strip()
-                    or not isinstance(src.get("canonical_url"), str)
-                    or not src["canonical_url"].startswith(("http://", "https://"))
-                    or not isinstance(src.get("title"), str)
-                    or not src["title"].strip()
-                    or not isinstance(src.get("sha256"), str)
-                    or not _SHA256_RE.fullmatch(src["sha256"])
-                ):
-                    raise ValueError(f"Invalid verification source metadata for {year_key}")
 
 
 def select_target_year(calendar, now=None, explicit_year=None):

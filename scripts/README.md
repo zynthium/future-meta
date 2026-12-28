@@ -114,7 +114,9 @@ xvfb-run -a python3 scripts/update_official.py \
 
 `update_admission.py` 是无采集器依赖的只读前置检查：严格执行 `{normal, republish_current, offline_smoke, health_only}` 1-of-4 互斥；普通模式按北京时间 `18:30` 切日线计算 `target_through` 并校验准入日历覆盖当前年份，`checked_through >= target_through` 时以 `already_checked` 零官网请求短路（不安装 Chrome、不编译 Rust、不核对完整 CI），未追平时再核对同目标的失败冷却与自动重试上限（`cooldown_active` / `retry_budget_exhausted`）及匹配执行代码的完整 CI。`--health-only` 永不采集，按北京时间 `20:10` 截止判断最近应结交易日是否漏更；`--verify-through YYYY-MM-DD` 只核对一次运行明确要求的目标日期。
 
-`sync_update_calendar.py` 负责每年更新 `config/update-calendar.json`：`--check-needed` 可在不联网、零第三方依赖下判断下一年份是否缺失；同步阶段遵循每轮 30 分钟 `FUTURE_META_ACCESS_DEADLINE` 硬截止约束，双源交叉校验中金所全年 12 份月度 `index_6782.xml` 与上期所官网同年休市公告，完全一致后才原子更新配置及来源摘要，绝不使用国务院放假通知或生命周期假设替代交易所公告（未发布在 12 月 26 日前正常退出，12 月 26 日起未发布返回非零告警）。
+`calendar_branch.py` 管理独立 orphan `calendar` 分支上的 `update-calendar.json`：`materialize` 将 `main` 的 `config/update-calendar.json` 离线基线与 `calendar` 分支增量合并（拒绝篡改既有基线年份，且要求远端新增年份携带 `verification_sources`），供日更 workflow 通过 `FUTURE_META_CALENDAR_PATH` 与 `session.json` 中的 `calendar_sha256` 绑定复用；`commit` 使用 Git Data API 以非强制快进方式原子提交单文件。
+
+`sync_update_calendar.py` 负责每年核验下一年度交易所日历：`--check-needed` 可在不联网、零第三方依赖下判断目标日历文件是否缺少下一年份；同步阶段遵循每轮 30 分钟 `FUTURE_META_ACCESS_DEADLINE` 硬截止约束，双源交叉校验中金所全年 12 份月度 `index_6782.xml` 与上期所官网同年休市公告，完全一致后才原子写入新一年休市安排及来源摘要，绝不使用国务院放假通知或生命周期假设替代交易所公告（未发布在 12 月 26 日前正常退出，12 月 26 日起未发布返回非零告警）。生产工作流 `.github/workflows/sync-calendar.yml` 在离线单测通过后直接通过 `calendar_branch.py commit` 写入 `calendar` 分支，不修改 `main`。
 
 `audit_official_rules.py` 是独立手动维护入口：校验全量文档并调用 `catalog_guard.py` 检查现行合约入口，在 `data/rule-audits/<时间戳>/rule-audit.json` 写出报告，不发布、不推进日更检查点。并发运行由原子 `.running` 锁保护，活动运行占用时以 `audit_already_running` 跳过；顺序重跑保留先前报告并创建新的时间戳目录。可用 `--previous <成功报告>` 复用条件请求与目录选择绑定，仍校验已批准准入日历覆盖当前年份并受每轮 30 分钟 `FUTURE_META_ACCESS_DEADLINE` 硬截止约束。新文档、原文修订或无法解析目录均失败，需本地审阅。每日参数不含乘数/最小变动价位，日更状态明确记录规格为已批准规则复用；规格修订需另行维护。详见 [部署说明](../docs/deployment.md#独立规则维护)。
 
