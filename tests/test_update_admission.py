@@ -38,8 +38,12 @@ class AdmissionTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
 
     def test_missing_calendar_fails_closed_even_on_weekend(self):
-        with self.assertRaisesRegex(ValueError, "2027"):
-            admission.assess("repo", at("2027-01-03T18:35"))
+        with tempfile.TemporaryDirectory() as temp:
+            calendar = Path(temp) / "calendar.json"
+            calendar.write_text(json.dumps({"schema": 1, "years": {}}), encoding="utf-8")
+            with patch.object(admission.schedule, "CALENDAR", calendar):
+                with self.assertRaisesRegex(ValueError, "2027"):
+                    admission.assess("repo", at("2027-01-03T18:35"))
         self.read.assert_not_called()
         self.ci.assert_not_called()
 
