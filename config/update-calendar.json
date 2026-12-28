@@ -85,6 +85,98 @@
           "sha256": "f51e2bf73f5af780b38d7f2e8cad9984b319efe3f6f81838a491cd1fb5ffaae8"
         }
       ]
+    },
+    "2027": {
+      "closed_weekdays": [
+        "2027-01-01",
+        "2027-02-05",
+        "2027-02-08",
+        "2027-02-09",
+        "2027-02-10",
+        "2027-02-11",
+        "2027-02-12",
+        "2027-04-05",
+        "2027-05-03",
+        "2027-05-04",
+        "2027-05-05",
+        "2027-06-09",
+        "2027-09-15",
+        "2027-10-01",
+        "2027-10-04",
+        "2027-10-05",
+        "2027-10-06",
+        "2027-10-07"
+      ],
+      "sources": [
+        {
+          "month": "2027-01",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202701/index_6782.xml",
+          "sha256": "38365cd825755b07df860527e900068f1f0687acd5c849189ad88cae0ee73acc"
+        },
+        {
+          "month": "2027-02",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202702/index_6782.xml",
+          "sha256": "48f7f91269fb0fcb4503c5aa462ad619635de956b87e43e6fc0f50fc81f7d9cc"
+        },
+        {
+          "month": "2027-03",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202703/index_6782.xml",
+          "sha256": "95414f1b65e2675a030c72b79ca386bb17c898605ba419410b659fed9644fdae"
+        },
+        {
+          "month": "2027-04",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202704/index_6782.xml",
+          "sha256": "b5fb3fae541a4467c53da34de1bc0558f520783df8c6142390135b43a772f29d"
+        },
+        {
+          "month": "2027-05",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202705/index_6782.xml",
+          "sha256": "ff239e3f790eb305d2550a9f124e667503da8fa6732824eb36ac53fff1df3b88"
+        },
+        {
+          "month": "2027-06",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202706/index_6782.xml",
+          "sha256": "52fd94fc204b27846967ec0b3fe2a93721ff13c70b1a0204c22bf1f2c3aa6a1f"
+        },
+        {
+          "month": "2027-07",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202707/index_6782.xml",
+          "sha256": "d65e590a21562858b25a1c0648137b9ab64530b489f2145f32e8b07b24114ec6"
+        },
+        {
+          "month": "2027-08",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202708/index_6782.xml",
+          "sha256": "b46e495db5e29d345817778ca72d3b87c5f7cc0bd651fa48e1b4ca8d6526b92b"
+        },
+        {
+          "month": "2027-09",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202709/index_6782.xml",
+          "sha256": "3df383b8e67fd228251c752a74753d87b31dc36d6deb3b594092049454b616f1"
+        },
+        {
+          "month": "2027-10",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202710/index_6782.xml",
+          "sha256": "2c0f647c6c2431e503d585687c691c1a650b6c974a60395960b205f7e5b8a19f"
+        },
+        {
+          "month": "2027-11",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202711/index_6782.xml",
+          "sha256": "b1c2371585b70d5c07959abd42b08fcd3d5eb1ce90e5fdf839fb90d5462c986f"
+        },
+        {
+          "month": "2027-12",
+          "canonical_url": "http://www.cffex.com.cn/sj/jyrl/202712/index_6782.xml",
+          "sha256": "18c286604063bd9bd9f926c39a1e321f3089d8a27a397f4e45dce180eaad6ae3"
+        }
+      ],
+      "verification_sources": [
+        {
+          "exchange": "SHFE",
+          "canonical_url": "https://www.shfe.com.cn/services/calenderandholidays/holiday/",
+          "title": "2027年休市安排",
+          "sha256": "db6af5ace4c371cee1b149a4f5821366d5da52d54dd775d213770b3d0ff28a6a"
+        }
+      ]
     }
   }
 }
