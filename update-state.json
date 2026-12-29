@@ -1,14 +1,14 @@
 {
-  "archive_sha256": "fb95d46016acef08fa508b534f93483f0b0d1b31ca234e0cdf8df2462b2fc01a",
+  "archive_sha256": "a0b5883e5305b7da87a3d44b92c432c1330760e481e6eeca3fd2816cc1be015a",
   "checked_through": {
-    "CFFEX": "2026-12-28",
-    "CZCE": "2026-12-28",
-    "DCE": "2026-12-28",
-    "GFEX": "2026-12-28",
-    "INE": "2026-12-28",
-    "SHFE": "2026-12-28"
+    "CFFEX": "2026-12-29",
+    "CZCE": "2026-12-29",
+    "DCE": "2026-12-29",
+    "GFEX": "2026-12-29",
+    "INE": "2026-12-29",
+    "SHFE": "2026-12-29"
   },
-  "current_release": "data-20261223T105038Z-fb95d46016ac",
+  "current_release": "data-20261229T105040Z-a0b5883e5305",
   "exceptions": {
     "assumed_expiry": {
       "CFFEX.IC2701@2026-11-23": "calendar-c81a8f124ba4",
@@ -321,6 +321,7 @@
       "DCE.bz2709@2026-09-28": "calendar-c81a8f124ba4",
       "DCE.bz2710@2026-10-28": "calendar-c81a8f124ba4",
       "DCE.bz2711@2026-11-26": "calendar-c81a8f124ba4",
+      "DCE.bz2712@2026-12-29": "calendar-c81a8f124ba4",
       "DCE.c2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.c2703@2026-03-16": "calendar-c81a8f124ba4",
       "DCE.c2705@2026-05-20": "calendar-c81a8f124ba4",
@@ -344,6 +345,7 @@
       "DCE.eb2709@2026-09-28": "calendar-c81a8f124ba4",
       "DCE.eb2710@2026-10-28": "calendar-c81a8f124ba4",
       "DCE.eb2711@2026-11-26": "calendar-c81a8f124ba4",
+      "DCE.eb2712@2026-12-29": "calendar-c81a8f124ba4",
       "DCE.eg2701@2026-01-28": "calendar-c81a8f124ba4",
       "DCE.eg2702@2026-02-25": "calendar-c81a8f124ba4",
       "DCE.eg2703@2026-03-27": "calendar-c81a8f124ba4",
@@ -355,6 +357,7 @@
       "DCE.eg2709@2026-09-28": "calendar-c81a8f124ba4",
       "DCE.eg2710@2026-10-28": "calendar-c81a8f124ba4",
       "DCE.eg2711@2026-11-26": "calendar-c81a8f124ba4",
+      "DCE.eg2712@2026-12-29": "calendar-c81a8f124ba4",
       "DCE.fb2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.fb2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.fb2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -402,6 +405,7 @@
       "DCE.jd2709@2026-09-28": "calendar-c81a8f124ba4",
       "DCE.jd2710@2026-10-28": "calendar-c81a8f124ba4",
       "DCE.jd2711@2026-11-26": "calendar-c81a8f124ba4",
+      "DCE.jd2712@2026-12-29": "calendar-c81a8f124ba4",
       "DCE.jm2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.jm2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.jm2703@2026-03-16": "calendar-c81a8f124ba4",
@@ -474,6 +478,7 @@
       "DCE.pg2709@2026-09-28": "calendar-c81a8f124ba4",
       "DCE.pg2710@2026-10-28": "calendar-c81a8f124ba4",
       "DCE.pg2711@2026-11-26": "calendar-c81a8f124ba4",
+      "DCE.pg2712@2026-12-29": "calendar-c81a8f124ba4",
       "DCE.pp2701@2026-01-19": "calendar-c81a8f124ba4",
       "DCE.pp2702@2026-02-24": "calendar-c81a8f124ba4",
       "DCE.pp2702F@2026-08-03": "calendar-c81a8f124ba4",
@@ -618,20 +623,22 @@
     "without_observations": []
   },
   "last_attempt": {
-    "slot": "2026-12-29:a1",
-    "started_at": "2026-12-29T10:50:40.028112+00:00",
-    "finished_at": null,
-    "status": "running",
-    "run_url": "https://github.com/zynthium/future-meta/actions/runs/52504651153",
-    "run_id": "52504651153",
-    "target_through": "2026-12-29",
     "attempt_number": 1,
-    "workflow_attempt": "1",
-    "source_commit": "4081711958a1d6625c7c94db7ea6f9ddab70e0c7"
+    "finished_at": "2026-12-29T10:58:44.236841+00:00",
+    "run_id": "52504651153",
+    "run_url": "https://github.com/zynthium/future-meta/actions/runs/52504651153",
+    "slot": "2026-12-29:a1",
+    "source_commit": "4081711958a1d6625c7c94db7ea6f9ddab70e0c7",
+    "started_at": "2026-12-29T10:50:40.028112+00:00",
+    "status": "changed",
+    "target_through": "2026-12-29",
+    "workflow_attempt": "1"
   },
-  "last_success_at": "2026-12-28T10:54:17.392545+00:00",
-  "previous_release": "data-20261221T105037Z-8ab76d721029",
-  "retired_releases": [],
+  "last_success_at": "2026-12-29T10:58:44.236841+00:00",
+  "previous_release": "data-20261223T105038Z-fb95d46016ac",
+  "retired_releases": [
+    "data-20261221T105037Z-8ab76d721029"
+  ],
   "schema": 2,
   "source_versions": {
     "cffex_snapshot": {
@@ -640,11 +647,11 @@
       "url": "http://www.cffex.com.cn/sj/jscs/202612/21/20261221_1.csv"
     },
     "contract_base_info": {
-      "report_date": "2026-12-28",
+      "report_date": "2026-12-29",
       "sources": [
         {
-          "sha256": "c806fafc1bee350910f710378337c49dcfe2918e9950cf75baa540fbb54bdf68",
-          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261228.dat"
+          "sha256": "9472983f979697804259ea88123308a05843119fc4264d2def451ce3ff4732dd",
+          "url": "https://www.shfe.com.cn/data/busiparamdata/future/ContractBaseInfo20261229.dat"
         }
       ]
     },
@@ -793,9 +800,9 @@
         "host": "cffex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 68,
+        "success": 70,
         "failure": 0,
-        "duration_seconds": 27.867552
+        "duration_seconds": 28.675827
       },
       {
         "host": "cffex.com.cn",
@@ -809,9 +816,9 @@
         "host": "czce.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 73,
+        "success": 74,
         "failure": 0,
-        "duration_seconds": 102.335561
+        "duration_seconds": 103.890569
       },
       {
         "host": "czce.com.cn",
@@ -825,9 +832,9 @@
         "host": "dce.com.cn",
         "runner": "macos-15-intel",
         "client": "chrome",
-        "success": 80,
+        "success": 82,
         "failure": 5,
-        "duration_seconds": 849.354554
+        "duration_seconds": 868.092221
       },
       {
         "host": "dce.com.cn",
@@ -857,9 +864,9 @@
         "host": "gfex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 72,
+        "success": 73,
         "failure": 16,
-        "duration_seconds": 289.674875
+        "duration_seconds": 293.111432
       },
       {
         "host": "gfex.com.cn",
@@ -889,9 +896,9 @@
         "host": "ine.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 72,
+        "success": 73,
         "failure": 0,
-        "duration_seconds": 62.886871
+        "duration_seconds": 63.915262
       },
       {
         "host": "ine.cn",
@@ -921,9 +928,9 @@
         "host": "shfe.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 171,
+        "success": 173,
         "failure": 1,
-        "duration_seconds": 143.876568
+        "duration_seconds": 145.742198
       },
       {
         "host": "shfe.com.cn",
