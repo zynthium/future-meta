@@ -4,7 +4,6 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
-      day: 1
     open-pull-requests-limit: 3
     groups:
       actions-patch-minor:
@@ -14,7 +13,6 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
-      day: 1
     open-pull-requests-limit: 3
     groups:
       cargo-patch-minor:

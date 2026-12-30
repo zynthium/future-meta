@@ -1,0 +1,197 @@
+name: dependabot-auto
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependabot-auto-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  dependabot:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch verified Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Skip workflow-file auto-merge for github_actions updates
+        if: steps.metadata.outputs.package-ecosystem != 'cargo'
+        env:
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+        run: |
+          echo "::notice::Skipping automated license sync and auto-merge for package-ecosystem=${ECOSYSTEM}; review and merge manually."
+
+      - name: Check whether optional GitHub App credentials are configured
+        id: app_config
+        if: steps.metadata.outputs.package-ecosystem == 'cargo'
+        env:
+          APP_CLIENT_ID: ${{ vars.DEPENDABOT_APP_CLIENT_ID || secrets.DEPENDABOT_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$APP_CLIENT_ID" && -n "$APP_PRIVATE_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint optional GitHub App installation token
+        id: app_token
+        if: steps.app_config.outputs.configured == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DEPENDABOT_APP_CLIENT_ID || secrets.DEPENDABOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout base repository
+        if: steps.metadata.outputs.package-ecosystem == 'cargo'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify PR touches only Cargo files and checkout PR head
+        id: prepare
+        if: steps.metadata.outputs.package-ecosystem == 'cargo'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/heads/${PR_HEAD_REF}"
+          fetched_sha="$(git rev-parse FETCH_HEAD)"
+          if [[ "$fetched_sha" != "$HEAD_SHA" ]]; then
+            echo "PR head moved (${HEAD_SHA} -> ${fetched_sha}); skipping stale run."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed_files="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          if [[ -z "$changed_files" ]]; then
+            echo "No changed files in PR."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          while IFS= read -r path; do
+            case "$path" in
+              Cargo.toml|Cargo.lock|THIRD_PARTY_LICENSES.txt|crates/*/Cargo.toml) ;;
+              *)
+                echo "Refusing to run license sync on unexpected PR file: $path" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$changed_files"
+          git checkout --detach "$HEAD_SHA"
+          git checkout "$BASE_SHA" -- scripts/generate_third_party_licenses.py
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain for Cargo metadata
+        if: steps.prepare.outputs.proceed == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Setup Python
+        if: steps.prepare.outputs.proceed == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Refresh THIRD_PARTY_LICENSES.txt if out of date
+        id: licenses
+        if: steps.prepare.outputs.proceed == 'true'
+        run: |
+          set -euo pipefail
+          if python scripts/generate_third_party_licenses.py --check; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          else
+            python scripts/generate_third_party_licenses.py --write
+            python scripts/generate_third_party_licenses.py --check
+            if git diff --quiet -- THIRD_PARTY_LICENSES.txt; then
+              echo "updated=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "updated=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Commit updated THIRD_PARTY_LICENSES.txt via GitHub API
+        id: commit_licenses
+        if: steps.licenses.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          USING_APP_TOKEN: ${{ steps.app_config.outputs.configured }}
+        run: |
+          set -euo pipefail
+          blob_sha="$(git rev-parse "${PR_HEAD_SHA}:THIRD_PARTY_LICENSES.txt")"
+          new_sha="$(
+            python - "$PR_HEAD_REF" "$blob_sha" <<'PY' \
+              | gh api -X PUT "repos/${GITHUB_REPOSITORY}/contents/THIRD_PARTY_LICENSES.txt" --input - --jq '.commit.sha'
+          import base64
+          import json
+          import pathlib
+          import sys
+
+          branch, sha = sys.argv[1], sys.argv[2]
+          content = base64.b64encode(pathlib.Path("THIRD_PARTY_LICENSES.txt").read_bytes()).decode("ascii")
+          print(json.dumps({
+              "message": "chore(deps): refresh third-party licenses for dependabot bump",
+              "content": content,
+              "sha": sha,
+              "branch": branch,
+          }))
+          PY
+          )"
+          echo "head_sha=${new_sha}" >> "$GITHUB_OUTPUT"
+          if [[ "$USING_APP_TOKEN" != "true" ]]; then
+            echo "::notice::Committed THIRD_PARTY_LICENSES.txt with GITHUB_TOKEN; GitHub suppresses automatic CI on GITHUB_TOKEN pushes. Configure DEPENDABOT_APP_CLIENT_ID and DEPENDABOT_APP_PRIVATE_KEY to re-trigger CI automatically, or close/reopen the PR to run ci-gate."
+          fi
+
+      - name: Enable auto-merge for minor and patch Cargo updates
+        if: >-
+          steps.prepare.outputs.proceed == 'true' &&
+          (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+           steps.metadata.outputs.update-type == 'version-update:semver-minor')
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          TARGET_SHA: ${{ steps.commit_licenses.outputs.head_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          already_enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+          if [[ "$already_enabled" == "true" ]]; then
+            echo "Auto-merge is already enabled on $PR_URL"
+            exit 0
+          fi
+          if gh pr merge "$PR_URL" --auto --squash; then
+            exit 0
+          fi
+          merge_state="$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus')"
+          if [[ "$merge_state" == "CLEAN" ]]; then
+            gh pr merge "$PR_URL" --squash --match-head-commit "$TARGET_SHA"
+          else
+            echo "Failed to enable auto-merge and PR is not immediately mergeable (mergeStateStatus=${merge_state})" >&2
+            exit 1
+          fi
