@@ -27,7 +27,7 @@ from `Cargo.lock` via `scripts/generate_third_party_licenses.py`.
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | heck | 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck |
-| http | 1.4.1 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
+| http | 1.6.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
 | hybrid-array | 0.4.16 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
@@ -73,8 +73,8 @@ from `Cargo.lock` via `scripts/generate_third_party_licenses.py`.
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | untrusted | 0.9.0 | ISC | https://github.com/briansmith/untrusted |
 | unty | 0.0.4 | MIT OR Apache-2.0 | https://github.com/bincode-org/unty |
-| ureq | 3.6.0 | MIT OR Apache-2.0 | https://github.com/algesten/ureq |
-| ureq-proto | 0.7.2 | MIT OR Apache-2.0 | https://github.com/algesten/ureq-proto |
+| ureq | 3.6.1 | MIT OR Apache-2.0 | https://github.com/algesten/ureq |
+| ureq-proto | 0.7.3 | MIT OR Apache-2.0 | https://github.com/algesten/ureq-proto |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 | https://github.com/algesten/utf8-zero |
 | virtue | 0.0.18 | MIT | https://github.com/bincode-org/virtue |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi |
@@ -2549,7 +2549,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-### http 1.4.1 (LICENSE-APACHE)
+### http 1.6.0 (LICENSE-APACHE)
 
 Apache License
                         Version 2.0, January 2004
@@ -2753,7 +2753,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-### http 1.4.1 (LICENSE-MIT)
+### http 1.6.0 (LICENSE-MIT)
 
 Copyright (c) 2017 http-rs authors
 
@@ -4908,7 +4908,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### ureq 3.6.0 (LICENSE-APACHE), ureq-proto 0.7.2 (LICENSE-APACHE.txt), zeroize 1.8.2 (LICENSE-APACHE)
+### ureq 3.6.1 (LICENSE-APACHE), ureq-proto 0.7.3 (LICENSE-APACHE.txt), zeroize 1.8.2 (LICENSE-APACHE)
 
 Apache License
                            Version 2.0, January 2004
@@ -5112,7 +5112,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-### ureq 3.6.0 (LICENSE-MIT)
+### ureq 3.6.1 (LICENSE-MIT)
 
 MIT License
 
@@ -5136,7 +5136,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### ureq-proto 0.7.2 (LICENSE-MIT.txt)
+### ureq-proto 0.7.3 (LICENSE-MIT.txt)
 
 Copyright 2022 Martin Algesten
 
