@@ -1,17 +1,17 @@
 name: dependabot-auto
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
-    branches: [main]
+  workflow_run:
+    workflows: ["ci"]
+    types: [completed]
 
 permissions:
   contents: write
   pull-requests: write
 
 concurrency:
-  group: dependabot-auto-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: dependabot-auto-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -19,29 +19,169 @@ env:
 jobs:
   dependabot:
     if: >-
-      github.actor == 'dependabot[bot]' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Fetch verified Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          github-token: ${{ github.token }}
+          python-version: "3.12"
 
-      - name: Skip workflow-file auto-merge for github_actions updates
-        if: steps.metadata.outputs.package-ecosystem != 'cargo'
+      - name: Verify Dependabot PR, commit signatures, and update metadata
+        id: inspect
         env:
-          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          echo "::notice::Skipping automated license sync and auto-merge for package-ecosystem=${ECOSYSTEM}; review and merge manually."
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          repo = os.environ["REPO"]
+          owner = os.environ["REPO_OWNER"]
+          head_branch = os.environ["HEAD_BRANCH"]
+          head_sha = os.environ["HEAD_SHA"]
+          out_path = os.environ["GITHUB_OUTPUT"]
+
+          def write_out(data: dict[str, str]) -> None:
+              with open(out_path, "a", encoding="utf-8") as fh:
+                  for key, value in data.items():
+                      fh.write(f"{key}={value}\n")
+
+          def gh_json(endpoint: str):
+              raw = subprocess.check_output(["gh", "api", endpoint], text=True)
+              return json.loads(raw)
+
+          pulls = gh_json(
+              f"repos/{repo}/pulls?state=open&base=main&head={owner}:{head_branch}&per_page=10"
+          )
+          matching = [
+              pr for pr in pulls
+              if pr.get("user", {}).get("login") == "dependabot[bot]"
+              and not pr.get("draft", False)
+              and pr.get("base", {}).get("ref") == "main"
+              and pr.get("head", {}).get("repo", {}).get("full_name") == repo
+              and pr.get("head", {}).get("ref") == head_branch
+          ]
+          if len(matching) != 1:
+              print(f"Found {len(matching)} matching open Dependabot PRs for {head_branch}; skipping.")
+              write_out({"proceed": "false", "auto_merge_eligible": "false"})
+              sys.exit(0)
+
+          pr = matching[0]
+          pr_number = pr["number"]
+          pr_url = pr["html_url"]
+          base_sha = pr["base"]["sha"]
+          pr_head_sha = pr["head"]["sha"]
+          if pr_head_sha != head_sha:
+              print(f"PR #{pr_number} head moved ({head_sha} -> {pr_head_sha}); skipping stale run.")
+              write_out({"proceed": "false", "auto_merge_eligible": "false"})
+              sys.exit(0)
+
+          files = gh_json(f"repos/{repo}/pulls/{pr_number}/files?per_page=100")
+          filenames = [item["filename"] for item in files]
+          if not filenames:
+              print(f"PR #{pr_number} has no changed files; skipping.")
+              write_out({"proceed": "false", "auto_merge_eligible": "false"})
+              sys.exit(0)
+
+          if all(name.startswith(".github/") for name in filenames):
+              print(
+                  f"::notice::Skipping automated license sync and auto-merge for non-Cargo PR #{pr_number}; review and merge manually."
+              )
+              write_out({"proceed": "false", "auto_merge_eligible": "false"})
+              sys.exit(0)
+
+          cargo_file_re = re.compile(
+              r"^(Cargo\.toml|Cargo\.lock|THIRD_PARTY_LICENSES\.txt|crates/[^/]+/Cargo\.toml)$"
+          )
+          unexpected = [name for name in filenames if not cargo_file_re.match(name)]
+          if unexpected:
+              print(
+                  f"Refusing to automate PR #{pr_number} with unexpected files: {unexpected}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          if not any(name in {"Cargo.toml", "Cargo.lock"} or name.endswith("/Cargo.toml") for name in filenames):
+              print(f"PR #{pr_number} does not modify any Cargo manifest or lockfile; skipping.")
+              write_out({"proceed": "false", "auto_merge_eligible": "false"})
+              sys.exit(0)
+
+          commits = gh_json(f"repos/{repo}/pulls/{pr_number}/commits?per_page=100")
+          if not commits or len(commits) > 20:
+              print(f"Unexpected commit count ({len(commits)}) on PR #{pr_number}.", file=sys.stderr)
+              sys.exit(1)
+
+          update_types: list[str] = []
+          has_dependabot_commit = False
+          for item in commits:
+              sha = item["sha"]
+              commit_info = item.get("commit", {})
+              verification = commit_info.get("verification") or {}
+              if not verification.get("verified"):
+                  print(f"Refusing unverified commit {sha} on PR #{pr_number}.", file=sys.stderr)
+                  sys.exit(1)
+              author_login = (item.get("author") or {}).get("login")
+              message = commit_info.get("message") or ""
+              if author_login == "dependabot[bot]":
+                  has_dependabot_commit = True
+                  marker = "\n---\nupdated-dependencies:"
+                  if marker in message:
+                      meta_block = message.split(marker, 1)[1].split("\n...", 1)[0]
+                      for match in re.finditer(r"^\s+update-type:\s*(\S+)\s*$", meta_block, re.M):
+                          update_types.append(match.group(1))
+              elif message.startswith("chore(deps): refresh third-party licenses for dependabot bump"):
+                  detail = gh_json(f"repos/{repo}/commits/{sha}")
+                  touched = [f["filename"] for f in detail.get("files", [])]
+                  if touched != ["THIRD_PARTY_LICENSES.txt"]:
+                      print(
+                          f"License refresh commit {sha} touched unexpected files: {touched}",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+              else:
+                  print(
+                      f"Refusing non-Dependabot commit {sha} (author={author_login}) on PR #{pr_number}.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+          if not has_dependabot_commit:
+              print(f"PR #{pr_number} contains no verified dependabot[bot] commit.", file=sys.stderr)
+              sys.exit(1)
+
+          allowed_auto_merge = {
+              "version-update:semver-patch",
+              "version-update:semver-minor",
+          }
+          auto_merge_eligible = bool(update_types) and all(t in allowed_auto_merge for t in update_types)
+          print(
+              f"Verified Cargo Dependabot PR #{pr_number}: update_types={update_types}, auto_merge_eligible={auto_merge_eligible}"
+          )
+          write_out({
+              "proceed": "true",
+              "pr_number": str(pr_number),
+              "pr_url": pr_url,
+              "base_sha": base_sha,
+              "head_sha": pr_head_sha,
+              "head_ref": head_branch,
+              "auto_merge_eligible": "true" if auto_merge_eligible else "false",
+          })
+          PY
 
       - name: Check whether optional GitHub App credentials are configured
         id: app_config
-        if: steps.metadata.outputs.package-ecosystem == 'cargo'
+        if: steps.inspect.outputs.proceed == 'true'
         env:
           APP_CLIENT_ID: ${{ vars.DEPENDABOT_APP_CLIENT_ID || secrets.DEPENDABOT_APP_CLIENT_ID }}
           APP_PRIVATE_KEY: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
@@ -64,20 +204,19 @@ jobs:
           permission-pull-requests: write
 
       - name: Checkout base repository
-        if: steps.metadata.outputs.package-ecosystem == 'cargo'
+        if: steps.inspect.outputs.proceed == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify PR touches only Cargo files and checkout PR head
+      - name: Checkout verified PR head with trusted license generator
         id: prepare
-        if: steps.metadata.outputs.package-ecosystem == 'cargo'
+        if: steps.inspect.outputs.proceed == 'true'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ steps.inspect.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.inspect.outputs.head_sha }}
+          PR_HEAD_REF: ${{ steps.inspect.outputs.head_ref }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin "refs/heads/${PR_HEAD_REF}"
@@ -103,7 +242,7 @@ jobs:
             esac
           done <<< "$changed_files"
           git checkout --detach "$HEAD_SHA"
-          git checkout "$BASE_SHA" -- scripts/generate_third_party_licenses.py
+          git checkout "$GITHUB_SHA" -- scripts/generate_third_party_licenses.py
           echo "proceed=true" >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust toolchain for Cargo metadata
@@ -111,12 +250,6 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-
-      - name: Setup Python
-        if: steps.prepare.outputs.proceed == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
 
       - name: Refresh THIRD_PARTY_LICENSES.txt if out of date
         id: licenses
@@ -140,8 +273,8 @@ jobs:
         if: steps.licenses.outputs.updated == 'true'
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ steps.inspect.outputs.head_ref }}
+          PR_HEAD_SHA: ${{ steps.inspect.outputs.head_sha }}
           USING_APP_TOKEN: ${{ steps.app_config.outputs.configured }}
         run: |
           set -euo pipefail
@@ -169,17 +302,27 @@ jobs:
             echo "::notice::Committed THIRD_PARTY_LICENSES.txt with GITHUB_TOKEN; GitHub suppresses automatic CI on GITHUB_TOKEN pushes. Configure DEPENDABOT_APP_CLIENT_ID and DEPENDABOT_APP_PRIVATE_KEY to re-trigger CI automatically, or close/reopen the PR to run ci-gate."
           fi
 
-      - name: Enable auto-merge for minor and patch Cargo updates
+      - name: Enable auto-merge or squash-merge for minor and patch Cargo updates
         if: >-
           steps.prepare.outputs.proceed == 'true' &&
-          (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-           steps.metadata.outputs.update-type == 'version-update:semver-minor')
+          steps.inspect.outputs.auto_merge_eligible == 'true' &&
+          (steps.licenses.outputs.updated == 'true' ||
+           github.event.workflow_run.conclusion == 'success')
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          TARGET_SHA: ${{ steps.commit_licenses.outputs.head_sha || github.event.pull_request.head.sha }}
+          PR_URL: ${{ steps.inspect.outputs.pr_url }}
+          TARGET_SHA: ${{ steps.commit_licenses.outputs.head_sha || steps.inspect.outputs.head_sha }}
+          LICENSES_UPDATED: ${{ steps.licenses.outputs.updated }}
+          CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
+          if [[ "$LICENSES_UPDATED" != "true" && "$CI_CONCLUSION" == "success" ]]; then
+            merge_state="$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus')"
+            if [[ "$merge_state" == "CLEAN" ]]; then
+              gh pr merge "$PR_URL" --squash --match-head-commit "$TARGET_SHA"
+              exit 0
+            fi
+          fi
           already_enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
           if [[ "$already_enabled" == "true" ]]; then
             echo "Auto-merge is already enabled on $PR_URL"
@@ -195,3 +338,14 @@ jobs:
             echo "Failed to enable auto-merge and PR is not immediately mergeable (mergeStateStatus=${merge_state})" >&2
             exit 1
           fi
+
+      - name: Report non-license CI failure
+        if: >-
+          steps.prepare.outputs.proceed == 'true' &&
+          steps.licenses.outputs.updated != 'true' &&
+          github.event.workflow_run.conclusion != 'success'
+        env:
+          PR_URL: ${{ steps.inspect.outputs.pr_url }}
+          CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          echo "::notice::THIRD_PARTY_LICENSES.txt is already up to date, but CI ended with conclusion=${CI_CONCLUSION} on ${PR_URL}; skipping auto-merge so the failure can be reviewed."

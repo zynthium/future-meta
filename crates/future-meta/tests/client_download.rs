@@ -1438,13 +1438,13 @@ fn follows_local_302_redirects_and_respects_proxy_env() {
     let proxy_addr = proxy_listener.local_addr().unwrap();
     let payload_proxy = payload.clone();
     let proxy_thread = thread::spawn(move || {
-        // One HTTP CONNECT tunnel per request (manifest, then archive)
+        // Two proxied requests (manifest, then archive): accept either standard
+        // plain-HTTP proxy forwarding (ureq >= 3.6.1) or CONNECT tunnel (ureq <= 3.6.0).
         for step in 0..2 {
             let (mut sock, _) = proxy_listener.accept().unwrap();
             let mut r = BufReader::new(sock.try_clone().unwrap());
-            let mut connect_line = String::new();
-            r.read_line(&mut connect_line).unwrap();
-            assert!(connect_line.starts_with("CONNECT proxy.invalid:80 "));
+            let mut first_line = String::new();
+            r.read_line(&mut first_line).unwrap();
             loop {
                 let mut h = String::new();
                 r.read_line(&mut h).unwrap();
@@ -1452,17 +1452,31 @@ fn follows_local_302_redirects_and_respects_proxy_env() {
                     break;
                 }
             }
-            write!(sock, "HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
-            sock.flush().unwrap();
+            let expected_path = if step == 0 { "/manifest" } else { "/archive" };
+            let expected_abs = format!("GET http://proxy.invalid{expected_path} ");
+            let expected_rel = format!("GET {expected_path} ");
+            if first_line.starts_with("CONNECT proxy.invalid:80 ") {
+                write!(sock, "HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+                sock.flush().unwrap();
 
-            let mut req_line = String::new();
-            r.read_line(&mut req_line).unwrap();
-            loop {
-                let mut h = String::new();
-                r.read_line(&mut h).unwrap();
-                if h == "\r\n" {
-                    break;
+                let mut req_line = String::new();
+                r.read_line(&mut req_line).unwrap();
+                assert!(
+                    req_line.starts_with(&expected_rel),
+                    "unexpected tunnelled request line: {req_line:?}"
+                );
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h == "\r\n" {
+                        break;
+                    }
                 }
+            } else {
+                assert!(
+                    first_line.starts_with(&expected_abs),
+                    "unexpected proxy request line: {first_line:?}"
+                );
             }
             let body = if step == 0 {
                 manifest_json(
