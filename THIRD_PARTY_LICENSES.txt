@@ -94,9 +94,9 @@ from `Cargo.lock` via `scripts/generate_third_party_licenses.py`.
 | zeroize | 1.8.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | zlib-rs | 0.6.9 | Zlib | https://github.com/trifectatechfoundation/zlib-rs |
 | zmij | 1.0.21 | MIT | https://github.com/dtolnay/zmij |
-| zstd | 0.14.5 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
-| zstd-safe | 8.4.0 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
-| zstd-sys | 2.2.0+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | https://github.com/gyscos/zstd-rs |
+| zstd | 0.14.6 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
+| zstd-safe | 8.5.0 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
+| zstd-sys | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | https://github.com/gyscos/zstd-rs |
 
 ## Explicit Crate License & Notice Texts
 
@@ -808,7 +808,7 @@ freely, subject to the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-### zstd-sys 2.2.0+zstd.1.6.0 (BSD-3-Clause AND BSD-2-Clause)
+### zstd-sys 2.2.1+zstd.1.6.0 (BSD-3-Clause AND BSD-2-Clause)
 
 --- LICENSE ---
 BSD 3-Clause License
@@ -5422,7 +5422,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### zstd 0.14.5 (LICENSE), zstd-safe 8.4.0 (LICENSE)
+### zstd 0.14.6 (LICENSE), zstd-safe 8.5.0 (LICENSE)
 
 BSD 3-Clause License
 
