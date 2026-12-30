@@ -636,9 +636,7 @@
   },
   "last_success_at": "2026-12-30T10:57:04.178200+00:00",
   "previous_release": "data-20261229T105040Z-a0b5883e5305",
-  "retired_releases": [
-    "data-20261223T105038Z-fb95d46016ac"
-  ],
+  "retired_releases": [],
   "schema": 2,
   "source_versions": {
     "cffex_snapshot": {
