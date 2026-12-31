@@ -625,14 +625,15 @@
   "last_attempt": {
     "slot": "2026-12-31:a2",
     "started_at": "2026-12-31T11:25:47.376688+00:00",
-    "finished_at": null,
-    "status": "running",
+    "finished_at": "2026-12-31T11:28:32.411126+00:00",
+    "status": "failed",
     "run_url": "https://github.com/zynthium/future-meta/actions/runs/52956032449",
     "run_id": "52956032449",
     "target_through": "2026-12-31",
     "attempt_number": 2,
     "workflow_attempt": "1",
-    "source_commit": "88cadd787a351f937c9a3840fbc2d37b95f74f6b"
+    "source_commit": "88cadd787a351f937c9a3840fbc2d37b95f74f6b",
+    "error": "CalledProcessError: Command '['cargo', 'run', '-q', '-p', 'future-meta-tools', '--', 'update-archive', '--archive', 'data/official-update/baseline.fmeta.zst', '--input', 'data/official-update/batch.json', '--out', 'data/official-update/publication']' returned non-zero exit status 1."
   },
   "last_success_at": "2026-12-30T10:57:04.178200+00:00",
   "previous_release": "data-20261229T105040Z-a0b5883e5305",
@@ -798,9 +799,9 @@
         "host": "cffex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 74,
+        "success": 76,
         "failure": 0,
-        "duration_seconds": 30.741367
+        "duration_seconds": 31.557409
       },
       {
         "host": "cffex.com.cn",
@@ -814,9 +815,9 @@
         "host": "czce.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 76,
+        "success": 77,
         "failure": 0,
-        "duration_seconds": 106.796583
+        "duration_seconds": 108.009419
       },
       {
         "host": "czce.com.cn",
@@ -830,9 +831,9 @@
         "host": "dce.com.cn",
         "runner": "macos-15-intel",
         "client": "chrome",
-        "success": 86,
+        "success": 88,
         "failure": 5,
-        "duration_seconds": 923.415828
+        "duration_seconds": 940.518893
       },
       {
         "host": "dce.com.cn",
@@ -862,9 +863,9 @@
         "host": "gfex.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 73,
+        "success": 74,
         "failure": 18,
-        "duration_seconds": 304.252824
+        "duration_seconds": 305.508804
       },
       {
         "host": "gfex.com.cn",
@@ -894,9 +895,9 @@
         "host": "ine.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 75,
+        "success": 76,
         "failure": 0,
-        "duration_seconds": 65.988914
+        "duration_seconds": 66.97202
       },
       {
         "host": "ine.cn",
@@ -926,9 +927,9 @@
         "host": "shfe.com.cn",
         "runner": "macos-15-intel",
         "client": "requests",
-        "success": 177,
+        "success": 179,
         "failure": 1,
-        "duration_seconds": 149.125367
+        "duration_seconds": 150.37166
       },
       {
         "host": "shfe.com.cn",
