@@ -83,6 +83,9 @@ def audit(args):
         rules = json.loads(args.rules.read_text())
         if rules["schema"] != 1 or not rules.get("sources"):
             raise ValueError("Missing approved official rules")
+        from incremental_inputs import validate_trading_suspensions
+
+        validate_trading_suspensions(rules)
         previous = json.loads(args.previous.read_text()) if args.previous else {}
         if previous and previous.get("status") != "success":
             raise ValueError("Previous rule audit must be successful")

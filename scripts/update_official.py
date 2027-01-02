@@ -2,6 +2,7 @@
 """Official missing-day updates from a client archive and a small Git checkpoint."""
 
 import argparse
+from collections import deque
 import hashlib
 import json
 import os
@@ -37,7 +38,30 @@ def daemon(*args):
         "--",
         *[str(a) for a in args],
     ]
-    subprocess.run(command, cwd=ROOT, check=True)
+    tail = deque(maxlen=20)
+    with subprocess.Popen(
+        command,
+        cwd=ROOT,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ) as proc:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            sys.stderr.write(line)
+            sys.stderr.flush()
+            stripped = line.strip()
+            if stripped:
+                tail.append(stripped[-600:])
+        returncode = proc.wait()
+    if returncode != 0:
+        detail = "; ".join(tail)[-600:]
+        subcmd = str(args[0]) if args else "daemon"
+        message = f"future-meta-tools {subcmd} exited with status {returncode}"
+        if detail:
+            message = f"{message}: {detail}"
+        raise RuntimeError(message)
 
 
 def restore_archive(manifest, work):
@@ -91,6 +115,7 @@ def update(args):
     from incremental_inputs import (
         closed_weekdays_for_range,
         collect_interval,
+        resolve_trading_suspensions,
         trading_dates,
     )
 
@@ -141,6 +166,9 @@ def update(args):
         snapshots, versions, exceptions, expiry_revisions = collect_interval(
             archive, started, rules, days, args.work_dir / "collected"
         )
+        trading_suspensions = resolve_trading_suspensions(
+            archive, rules, days, snapshots, expiry_revisions
+        )
         batch = {
             "baseline_sha256": manifest["sha256"],
             "previous_through": prior,
@@ -149,6 +177,7 @@ def update(args):
             "snapshots": snapshots,
             "without_observations": exceptions.get("without_observations", []),
             "expiry_revisions": expiry_revisions,
+            "trading_suspensions": trading_suspensions,
             "closed_weekdays": closed_weekdays_for_range(
                 int(prior[:4]), int(days[-1][:4])
             ),

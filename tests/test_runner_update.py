@@ -385,6 +385,136 @@ class RunnerUpdateTests(unittest.TestCase):
         publication.assert_called_once()
         commit.assert_not_called()
 
+    def test_finalize_independently_verifies_handoff_trading_suspensions(self):
+        # Case 1: No approved suspension rules -> injected suspension entry with valid session_sha256 is rejected.
+        manifest, started = self.production_handoff()
+        collection = json.loads((self.work / "collection.json").read_text())
+        collection["trading_suspensions"] = [
+            {
+                "symbol": "CZCE.JR701",
+                "listing_date": "2026-01-19",
+                "suspended_from": "2026-11-02",
+                "resumed_from": None,
+            }
+        ]
+        runner.write(self.work / "collection.json", collection)
+        with (
+            patch.object(branch, "read", return_value=("started", manifest, started)),
+            patch.object(branch, "commit") as commit,
+            patch.object(update, "daemon") as daemon,
+            patch.object(update.publish_data, "publish") as publish,
+        ):
+            with self.assertRaisesRegex(ValueError, "trading_suspensions disagrees"):
+                runner.finalize(self.args)
+        daemon.assert_not_called()
+        publish.assert_not_called()
+        self.assertEqual(commit.call_args.args[3]["last_attempt"]["status"], "failed")
+
+        # Case 2: Active approved suspension rule -> missing or extra entry is rejected; exact match publishes.
+        shutil.rmtree(self.work)
+        self.rules.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "trading_suspensions": [
+                        {
+                            "exchange": "CZCE",
+                            "product": "JR",
+                            "full_symbol": "",
+                            "suspended_from": "2026-11-02",
+                            "resumed_from": "",
+                            "notice_no": "郑商发〔2026〕215号",
+                            "source_url": "https://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/12/0fe72853c5e940b9a5267fb876e41211.htm",
+                            "source_sha256": "0b9b060b4abd9b073951c1299f3da6a40c56447f281990d2d866efab1a6f1241",
+                        }
+                    ],
+                }
+            )
+        )
+        manifest, started = self.production_handoff()
+        expected_entry = {
+            "symbol": "CZCE.JR701",
+            "listing_date": "2026-01-19",
+            "suspended_from": "2026-11-02",
+            "resumed_from": None,
+        }
+
+        def fake_daemon(*args):
+            if args[0] == "inspect-archive":
+                runner.write(
+                    Path(args[-1]),
+                    {
+                        "contracts": [
+                            {
+                                "id": 7,
+                                "symbol": "CZCE.JR701",
+                                "listing_date": "2026-01-19",
+                                "expiry_date": "2027-01-15",
+                            }
+                        ]
+                    },
+                )
+                return
+            batch = json.loads((self.work / "batch.json").read_text())
+            self.assertEqual(batch["trading_suspensions"], [expected_entry])
+            runner.write(self.work / "publication" / "update-report.json", {"changed": False})
+
+        # 2a: Dropped suspension entry fails closed before update-archive.
+        with (
+            patch.object(branch, "read", return_value=("started", manifest, started)),
+            patch.object(branch, "commit") as commit,
+            patch.object(update, "daemon", side_effect=fake_daemon),
+            patch.object(update.publish_data, "publish") as publish,
+        ):
+            with self.assertRaisesRegex(ValueError, "trading_suspensions disagrees"):
+                runner.finalize(self.args)
+        publish.assert_not_called()
+        self.assertEqual(commit.call_args.args[3]["last_attempt"]["status"], "failed")
+
+        # 2b: Extra unauthorized suspension entry fails closed before update-archive.
+        collection = json.loads((self.work / "collection.json").read_text())
+        collection["trading_suspensions"] = [
+            expected_entry,
+            {
+                "symbol": "CZCE.SR701",
+                "listing_date": "2026-01-19",
+                "suspended_from": "2026-11-02",
+                "resumed_from": None,
+            },
+        ]
+        runner.write(self.work / "collection.json", collection)
+        with (
+            patch.object(branch, "read", return_value=("started", manifest, started)),
+            patch.object(branch, "commit") as commit,
+            patch.object(update, "daemon", side_effect=fake_daemon),
+            patch.object(update.publish_data, "publish") as publish,
+        ):
+            with self.assertRaisesRegex(ValueError, "trading_suspensions disagrees"):
+                runner.finalize(self.args)
+        publish.assert_not_called()
+        self.assertEqual(commit.call_args.args[3]["last_attempt"]["status"], "failed")
+
+        # 2c: Exact matching suspension list passes independent verification and publishes.
+        collection["trading_suspensions"] = [expected_entry]
+        runner.write(self.work / "collection.json", collection)
+        current = ["started", manifest, started]
+
+        def publish_ok(source, repo, sha, parent, doc, old, finished):
+            current[:] = ["published", manifest, finished]
+            return "published"
+
+        with (
+            patch.object(branch, "read", side_effect=lambda repo: tuple(current)),
+            patch.object(branch, "commit") as commit,
+            patch.object(update, "daemon", side_effect=fake_daemon),
+            patch.object(update.publish_data, "publish", side_effect=publish_ok) as publication,
+            patch.object(update, "cleanup_publication", return_value="published"),
+        ):
+            result = runner.finalize(self.args)
+        self.assertEqual(result["checked_through"], "2026-11-02")
+        publication.assert_called_once()
+        commit.assert_not_called()
+
     def test_prepare_and_finalize_imports_require_no_third_party_packages(self):
         import subprocess
 

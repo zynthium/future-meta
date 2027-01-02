@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from datetime import date, datetime
 
 EXCHANGES = ("CFFEX", "CZCE", "DCE", "GFEX", "INE", "SHFE")
@@ -19,20 +20,101 @@ EXCEPTION_KEY_RE = re.compile(
 )
 
 
+_NON_TRANSIENT_API_MARKERS = (
+    "http 400",
+    "http 401",
+    "http 403",
+    "http 404",
+    "http 409",
+    "http 422",
+    "not a fast forward",
+    "reference does not exist",
+    "bad credentials",
+)
+_TRANSIENT_API_MARKERS = (
+    "unexpected end of json input",
+    "unexpected eof",
+    "invalid json response",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "connection reset",
+    "broken pipe",
+    "i/o timeout",
+    "tls handshake timeout",
+    "context deadline exceeded",
+    "timed out",
+    "temporarily unavailable",
+)
+_GET_RETRY_DELAYS = (1, 3)
+
+
+def _is_transient_api_error(message):
+    lower = str(message).lower()
+    if any(marker in lower for marker in _NON_TRANSIENT_API_MARKERS):
+        return False
+    if any(marker in lower for marker in _TRANSIENT_API_MARKERS):
+        return True
+    return bool(re.search(r"\beof\b", lower))
+
+
 def api(repository, endpoint, method="GET", body=None):
     command = ["gh", "api", "--method", method, f"repos/{repository}/{endpoint}"]
     if body is not None:
         command += ["--input", "-"]
-    result = subprocess.run(
-        command,
-        input=None if body is None else json.dumps(body),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode:
-        raise RuntimeError(f"GitHub {method} {endpoint}: {result.stderr.strip()}")
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    payload = None if body is None else json.dumps(body)
+    max_attempts = (len(_GET_RETRY_DELAYS) + 1) if method.upper() == "GET" else 1
+    for attempt in range(max_attempts):
+        result = subprocess.run(
+            command,
+            input=payload,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            message = f"GitHub {method} {endpoint}: {result.stderr.strip()}"
+            if attempt + 1 < max_attempts and _is_transient_api_error(message):
+                time.sleep(_GET_RETRY_DELAYS[attempt])
+                continue
+            raise RuntimeError(message)
+        if not result.stdout.strip():
+            return None
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            message = f"GitHub {method} {endpoint}: invalid JSON response: {error}"
+            if attempt + 1 < max_attempts:
+                time.sleep(_GET_RETRY_DELAYS[attempt])
+                continue
+            raise RuntimeError(message) from error
+
+
+def update_ref_nonforce(repository, branch_name, parent, sha):
+    """Advance an existing ref non-forcefully with transient readback verification."""
+    endpoint = f"git/refs/heads/{branch_name}"
+    ref_endpoint = f"git/ref/heads/{branch_name}"
+    for retry_used in (False, True):
+        try:
+            api(repository, endpoint, "PATCH", {"sha": sha, "force": False})
+            return
+        except RuntimeError as error:
+            if not _is_transient_api_error(error):
+                raise
+            current = api(repository, ref_endpoint)["object"]["sha"]
+            if current == sha:
+                return
+            if current != parent:
+                raise ValueError(
+                    f"{branch_name} branch changed during ref update ({parent} -> {current}); refusing retry"
+                ) from error
+            if retry_used:
+                raise
+            time.sleep(1)
 
 
 def _validate_exception_key(key):
@@ -178,7 +260,7 @@ def commit(repository, parent, manifest, state, message):
     if parent is None:
         api(repository, "git/refs", "POST", {"ref": "refs/heads/data", "sha": sha})
     else:
-        api(repository, "git/refs/heads/data", "PATCH", {"sha": sha, "force": False})
+        update_ref_nonforce(repository, BRANCH, parent, sha)
     return sha
 
 

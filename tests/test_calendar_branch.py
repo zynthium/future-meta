@@ -174,6 +174,29 @@ class CalendarBranchTests(unittest.TestCase):
             ("git/refs", "POST", {"ref": "refs/heads/calendar", "sha": "root-sha"}),
         )
 
+        # Transient PATCH EOF on calendar branch recovers cleanly via readback.
+        readback_calls = []
+
+        def transient_patch_api(repo, endpoint, method="GET", body=None):
+            readback_calls.append((method, endpoint))
+            if endpoint == "git/ref/heads/calendar":
+                sha_now = "parent-sha" if len(readback_calls) == 1 else "new-commit-sha"
+                return {"object": {"sha": sha_now}}
+            if endpoint == "git/trees":
+                return {"sha": "tree-sha"}
+            if endpoint == "git/commits":
+                return {"sha": "new-commit-sha"}
+            if endpoint == "git/refs/heads/calendar" and method == "PATCH":
+                raise RuntimeError("GitHub PATCH git/refs/heads/calendar: unexpected end of JSON input")
+            raise AssertionError((method, endpoint))
+
+        with patch.object(calendar_branch.data_branch, "api", side_effect=transient_patch_api):
+            self.assertEqual(
+                calendar_branch.commit("repo", "parent-sha", cal, "chore(calendar): recover"),
+                "new-commit-sha",
+            )
+        self.assertEqual(readback_calls[-2:], [("PATCH", "git/refs/heads/calendar"), ("GET", "git/ref/heads/calendar")])
+
     def test_materialize_and_env_override_drive_schedule_and_incremental_inputs(self):
         base = _base_calendar()
         future_year = 2028

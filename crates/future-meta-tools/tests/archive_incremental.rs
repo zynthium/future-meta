@@ -852,3 +852,393 @@ fn schema5_manifest_omits_fee_effective_from_and_preserves_microsecond_generated
         FeeArchive::decode(&std::fs::read(out.join("latest.fmeta.zst")).unwrap()).unwrap();
     assert_eq!(updated.generated_at, ts("2026-11-02T11:00:00.123456Z"));
 }
+
+fn run_output(
+    input: &Value,
+    bytes: &[u8],
+) -> (tempfile::TempDir, std::path::PathBuf, std::process::Output) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("old.fmeta.zst");
+    let batch_path = dir.path().join("batch.json");
+    let out = dir.path().join("out");
+    std::fs::write(&archive, bytes).unwrap();
+    std::fs::write(&batch_path, serde_json::to_vec(input).unwrap()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_future-meta-tools"))
+        .args(["update-archive", "--archive"])
+        .arg(archive)
+        .arg("--input")
+        .arg(batch_path)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    (dir, out, result)
+}
+
+fn suspension_baseline() -> FeeArchive {
+    let mut archive = baseline();
+    let fee = cny(1.0);
+    let cap_date = td("2027-01-16");
+    let cap_instant = ts("2027-01-15T21:00:00+08:00");
+    for (id, symbol) in [(7u32, "CZCE.JR701"), (8u32, "CZCE.WH701")] {
+        archive.contracts.push(
+            Contract::builder(ContractId::new(id), sym(symbol))
+                .listing_date(td("2026-01-19"))
+                .expiry_date(td("2027-01-15"))
+                .build(),
+        );
+        archive.specs.push(
+            ContractSpec::builder(
+                ContractId::new(id),
+                td("2026-01-19"),
+                ts("2026-01-19T00:00:00+08:00"),
+            )
+            .lot_size(20.0)
+            .tick_size(1.0)
+            .trading_date_to(cap_date)
+            .effective_to(cap_instant)
+            .build(),
+        );
+        archive.fees.push(
+            ContractFee::builder(
+                ContractId::new(id),
+                td("2026-10-29"),
+                ts("2026-10-29T00:00:00+08:00"),
+            )
+            .buy_margin_percent(10.0)
+            .sell_margin_percent(10.0)
+            .open_fee(fee.clone())
+            .close_yesterday_fee(fee.clone())
+            .close_today_fee(fee.clone())
+            .trading_status(TradingStatus::Unknown)
+            .trading_date_to(cap_date)
+            .effective_to(cap_instant)
+            .build(),
+        );
+    }
+    archive.canonicalize();
+    archive
+}
+
+fn czce_row(symbol: &str, expiry: &str, open_fee: f64) -> Value {
+    json!({
+        "symbol": symbol,
+        "listing_date": "2026-01-19",
+        "expiry_date": expiry,
+        "lot_size": 20.0,
+        "tick_size": 1.0,
+        "buy_margin_percent": 10.0,
+        "sell_margin_percent": 10.0,
+        "open_fee": {"CnyPerLot": {"amount": open_fee}},
+        "close_yesterday_fee": {"CnyPerLot": {"amount": open_fee}},
+        "close_today_fee": {"CnyPerLot": {"amount": open_fee}},
+        "intraday_open_fee": null,
+        "trading_status": "Unknown",
+        "is_main_contract": false,
+        "source_updated_at": null,
+        "spec_effective_at": null,
+        "spec_trade_date": null
+    })
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn trading_suspension_closes_fee_gap_stays_idempotent_and_resumes_cleanly() {
+    let base_bytes = suspension_baseline().encode().unwrap();
+
+    // 1. Without suspension declaration, missing JR701 + WH701 reports all missing products/contracts.
+    let undeclared = batch(&base_bytes, &["2026-10-30"]);
+    let (_d0, out0, res0) = run_output(&undeclared, &base_bytes);
+    assert!(!res0.status.success());
+    assert!(!out0.exists());
+    let stderr0 = String::from_utf8_lossy(&res0.stderr);
+    assert!(stderr0.contains("2 total"), "unexpected stderr: {stderr0}");
+    assert!(stderr0.contains("CZCE.JR"), "unexpected stderr: {stderr0}");
+    assert!(stderr0.contains("CZCE.WH"), "unexpected stderr: {stderr0}");
+    assert!(
+        stderr0.contains("CZCE.JR701@2026-01-19"),
+        "unexpected stderr: {stderr0}"
+    );
+    assert!(
+        stderr0.contains("CZCE.WH701@2026-01-19"),
+        "unexpected stderr: {stderr0}"
+    );
+
+    // 2. Declared suspension on 2026-10-30 closes fee intervals cleanly without altering expiry_date.
+    let mut day1 = batch(&base_bytes, &["2026-10-30"]);
+    day1["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d1, out1) = run(&day1, &base_bytes, true);
+    let report1: Value =
+        serde_json::from_slice(&std::fs::read(out1.join("update-report.json")).unwrap()).unwrap();
+    assert_eq!(report1["changed"], true);
+    let bytes1 = std::fs::read(out1.join("latest.fmeta.zst")).unwrap();
+    let meta1 = FutureMeta::from_encoded_bytes(&bytes1).unwrap();
+    let jr_handle = meta1.resolve("CZCE.JR701").unwrap();
+    let jr_info = meta1.contract(jr_handle).unwrap();
+    assert_eq!(jr_info.expiry_date, Some(td("2027-01-15")));
+    assert!(meta1.get_on(jr_handle, td("2026-10-29")).is_ok());
+    assert_eq!(
+        meta1
+            .get_on(jr_handle, td("2026-10-30"))
+            .unwrap_err()
+            .code(),
+        future_meta::ErrorCode::NoVersionAt
+    );
+    assert_eq!(
+        meta1
+            .get_at(jr_handle, ts("2026-10-29T21:00:00+08:00"))
+            .unwrap_err()
+            .code(),
+        future_meta::ErrorCode::NoVersionAt
+    );
+    assert!(
+        meta1
+            .all_on(td("2026-10-29"))
+            .unwrap()
+            .iter()
+            .any(|s| s.symbol.as_str() == "CZCE.JR701")
+    );
+    assert!(
+        !meta1
+            .all_on(td("2026-10-30"))
+            .unwrap()
+            .iter()
+            .any(|s| s.symbol.as_str() == "CZCE.JR701" || s.symbol.as_str() == "CZCE.WH701")
+    );
+
+    // 3. Subsequent suspended trading day (2026-11-02) is bit-for-bit idempotent.
+    let mut day2 = batch(&bytes1, &["2026-11-02"]);
+    day2["previous_through"] = json!("2026-10-30");
+    day2["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d2, out2) = run(&day2, &bytes1, true);
+    let report2: Value =
+        serde_json::from_slice(&std::fs::read(out2.join("update-report.json")).unwrap()).unwrap();
+    assert_eq!(report2["changed"], false);
+    assert_eq!(
+        std::fs::read(out2.join("latest.fmeta.zst")).unwrap(),
+        bytes1
+    );
+
+    // 4. Resumption on 2026-11-03: JR701 keeps identical fee + extends expiry via expiry_revisions;
+    //    WH701 changes fee to 2.0. Both must reopen fresh intervals while preserving the gap.
+    let mut day3 = batch(&bytes1, &["2026-11-03"]);
+    day3["previous_through"] = json!("2026-11-02");
+    day3["expiry_revisions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "expiry_date": "2027-01-20"}
+    ]);
+    day3["snapshots"][1]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(czce_row("CZCE.JR701", "2027-01-20", 1.0));
+    day3["snapshots"][1]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(czce_row("CZCE.WH701", "2027-01-15", 2.0));
+    let (_d3, out3) = run(&day3, &bytes1, true);
+    let bytes3 = std::fs::read(out3.join("latest.fmeta.zst")).unwrap();
+    let archive3 = FeeArchive::decode(&bytes3).unwrap();
+    archive3.validate().unwrap();
+    let reencoded = archive3.encode().unwrap();
+    let meta3 = FutureMeta::from_encoded_bytes(&reencoded).unwrap();
+
+    let jr_h = meta3.resolve("CZCE.JR701").unwrap();
+    let wh_h = meta3.resolve("CZCE.WH701").unwrap();
+    let jr_hist = meta3.history(jr_h).unwrap();
+    assert_eq!(jr_hist.len(), 2);
+    assert_eq!(jr_hist[0].trading_date_from, td("2026-10-29"));
+    assert_eq!(jr_hist[0].trading_date_to, Some(td("2026-10-30")));
+    assert_eq!(jr_hist[1].trading_date_from, td("2026-11-03"));
+    assert_eq!(jr_hist[1].trading_date_to, Some(td("2027-01-21")));
+    assert_eq!(jr_hist[1].open_fee, cny(1.0));
+    let wh_hist = meta3.history(wh_h).unwrap();
+    assert_eq!(wh_hist.len(), 2);
+    assert_eq!(wh_hist[1].open_fee, cny(2.0));
+
+    // Verify both instant Cursors and TradingDayCursors traverse active -> gap -> resumed cleanly.
+    let mut inst_cursors = meta3
+        .cursors([Some(jr_h), Some(wh_h)], ts("2026-10-29T09:00:00+08:00"))
+        .unwrap();
+    assert!(inst_cursors.current(0).is_ok());
+    inst_cursors
+        .advance_to(ts("2026-10-29T21:00:00+08:00"))
+        .unwrap();
+    assert_eq!(
+        inst_cursors.current(0).unwrap_err().code(),
+        future_meta::ErrorCode::NoVersionAt
+    );
+    inst_cursors
+        .advance_to(ts("2026-11-02T21:00:00+08:00"))
+        .unwrap();
+    assert!(inst_cursors.current(0).is_ok());
+    assert!(inst_cursors.current(1).is_ok());
+
+    let mut day_cursors = meta3
+        .trading_day_cursors([Some(jr_h), Some(wh_h)], td("2026-10-29"))
+        .unwrap();
+    assert!(day_cursors.current(0).is_ok());
+    day_cursors.advance_to(td("2026-10-30")).unwrap();
+    assert_eq!(
+        day_cursors.current(0).unwrap_err().code(),
+        future_meta::ErrorCode::NoVersionAt
+    );
+    day_cursors.advance_to(td("2026-11-02")).unwrap();
+    assert_eq!(
+        day_cursors.current(0).unwrap_err().code(),
+        future_meta::ErrorCode::NoVersionAt
+    );
+    day_cursors.advance_to(td("2026-11-03")).unwrap();
+    assert!(day_cursors.current(0).is_ok());
+    assert!(day_cursors.current(1).is_ok());
+
+    // 5. Next unchanged day after resumption (2026-11-04) is idempotent.
+    let mut day4 = batch(&bytes3, &["2026-11-04"]);
+    day4["previous_through"] = json!("2026-11-03");
+    day4["snapshots"][1]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(czce_row("CZCE.JR701", "2027-01-20", 1.0));
+    day4["snapshots"][1]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(czce_row("CZCE.WH701", "2027-01-15", 2.0));
+    let (_d4, out4) = run(&day4, &bytes3, true);
+    let report4: Value =
+        serde_json::from_slice(&std::fs::read(out4.join("update-report.json")).unwrap()).unwrap();
+    assert_eq!(report4["changed"], false);
+    assert_eq!(
+        std::fs::read(out4.join("latest.fmeta.zst")).unwrap(),
+        bytes3
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn trading_suspension_edge_cases_and_fail_closed_guards() {
+    let base_bytes = suspension_baseline().encode().unwrap();
+
+    // 1. Observing a contract during declared suspension fails closed.
+    let mut observed_during = batch(&base_bytes, &["2026-10-30"]);
+    observed_during["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    observed_during["snapshots"][1]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(czce_row("CZCE.JR701", "2027-01-15", 1.0));
+    let (_d, _o, res) = run_output(&observed_during, &base_bytes);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("during declared trading suspension"));
+
+    // 2. Retroactive suspension starting on/before previous_through while fee is still open fails closed.
+    let mut retroactive = batch(&base_bytes, &["2026-10-30"]);
+    retroactive["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-29", "resumed_from": null},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d, _o, res) = run_output(&retroactive, &base_bytes);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("refusing historical rewrite"));
+
+    // 3. Holiday/weekend suspended_from strictly between prev_td and obs_td closes cleanly on obs_td.
+    let mut holiday_start = batch(&base_bytes, &["2026-11-02"]);
+    holiday_start["closed_weekdays"] = json!(["2026-10-30"]);
+    holiday_start["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d, out_hol) = run(&holiday_start, &base_bytes, true);
+    let hol_bytes = std::fs::read(out_hol.join("latest.fmeta.zst")).unwrap();
+    let hol_arc = FeeArchive::decode(&hol_bytes).unwrap();
+    let jr_fee = hol_arc
+        .fees
+        .iter()
+        .find(|f| f.contract_id.get() == 7)
+        .unwrap();
+    assert_eq!(jr_fee.trading_date_to, Some(td("2026-11-02")));
+    assert_eq!(jr_fee.effective_to, Some(ts("2026-11-02T00:00:00+08:00")));
+
+    // 4. Already-closed fee whose close date skipped an open trading day inside declared suspension fails closed.
+    let mut gap_mismatch = batch(&hol_bytes, &["2026-11-03"]);
+    gap_mismatch["previous_through"] = json!("2026-11-02");
+    gap_mismatch["closed_weekdays"] = json!(["2026-10-30"]);
+    gap_mismatch["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-29", "resumed_from": null},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d, _o, res) = run_output(&gap_mismatch, &hol_bytes);
+    assert!(!res.status.success());
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("remained open on trading day 2026-10-29")
+    );
+
+    // 5. Same-day listing + suspension without prior fee observations fails closed (#8/#13 protection).
+    let mut feeless = baseline();
+    feeless.contracts.push(
+        Contract::builder(ContractId::new(7), sym("CZCE.JR701"))
+            .listing_date(td("2026-10-30"))
+            .expiry_date(td("2027-01-15"))
+            .build(),
+    );
+    feeless.specs.push(
+        ContractSpec::builder(
+            ContractId::new(7),
+            td("2026-10-30"),
+            ts("2026-10-29T21:00:00+08:00"),
+        )
+        .lot_size(20.0)
+        .tick_size(1.0)
+        .trading_date_to(td("2027-01-16"))
+        .effective_to(ts("2027-01-15T21:00:00+08:00"))
+        .build(),
+    );
+    let feeless_bytes = feeless.encode().unwrap();
+    let mut same_day = batch(&feeless_bytes, &["2026-10-30"]);
+    same_day["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-10-30", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d, _o, res) = run_output(&same_day, &feeless_bytes);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("without prior fee observations"));
+
+    // 6. Missing contract on resumed_from day fails closed; shortening expiry past suspension close fails closed.
+    let mut missing_resume = batch(&hol_bytes, &["2026-11-03"]);
+    missing_resume["previous_through"] = json!("2026-11-02");
+    missing_resume["trading_suspensions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": "2026-11-03"},
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    let (_d, _o, res) = run_output(&missing_resume, &hol_bytes);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("CZCE.JR701"));
+
+    let mut shorten_past_close = batch(&hol_bytes, &["2026-11-03"]);
+    shorten_past_close["previous_through"] = json!("2026-11-02");
+    shorten_past_close["expiry_revisions"] = json!([
+        {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "expiry_date": "2026-10-30"}
+    ]);
+    shorten_past_close["trading_suspensions"] = json!([
+        {"symbol": "CZCE.WH701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}
+    ]);
+    run(&shorten_past_close, &hol_bytes, false);
+
+    // 7. Unknown contract / invalid resumed_from <= suspended_from / overlapping suspensions fail closed.
+    for invalid in [
+        json!([{"symbol": "CZCE.XX701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": null}]),
+        json!([{"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": "2026-10-30"}]),
+        json!([
+            {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-10-30", "resumed_from": "2026-11-10"},
+            {"symbol": "CZCE.JR701", "listing_date": "2026-01-19", "suspended_from": "2026-11-05", "resumed_from": null}
+        ]),
+    ] {
+        let mut bad = batch(&base_bytes, &["2026-10-30"]);
+        bad["trading_suspensions"] = invalid;
+        run(&bad, &base_bytes, false);
+    }
+}

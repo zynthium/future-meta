@@ -33,6 +33,8 @@ struct Batch {
     #[serde(default)]
     expiry_revisions: Vec<ExpiryRevision>,
     #[serde(default)]
+    trading_suspensions: Vec<TradingSuspension>,
+    #[serde(default)]
     closed_weekdays: Vec<String>,
 }
 
@@ -56,6 +58,35 @@ struct ExpiryRevision {
     symbol: String,
     listing_date: String,
     expiry_date: String,
+}
+
+#[derive(Deserialize)]
+struct TradingSuspension {
+    symbol: String,
+    listing_date: String,
+    suspended_from: String,
+    #[serde(default)]
+    resumed_from: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SuspensionInterval {
+    suspended_from: TradingDate,
+    resumed_from: Option<TradingDate>,
+}
+
+impl SuspensionInterval {
+    fn is_active_on(self, day: TradingDate) -> bool {
+        self.suspended_from <= day && self.resumed_from.is_none_or(|resumed| day < resumed)
+    }
+}
+
+struct SnapshotContext<'a> {
+    prev_by_day: &'a HashMap<TradingDate, TradingDate>,
+    previous_through: TradingDate,
+    closed_weekdays: &'a HashSet<TradingDate>,
+    revision_map: &'a HashMap<(ContractSymbol, TradingDate), TradingDate>,
+    suspensions_by_identity: &'a HashMap<(ContractSymbol, TradingDate), Vec<SuspensionInterval>>,
 }
 
 /// Validate a complete interval, append business changes, and stage Schema 5 publication.
@@ -158,17 +189,67 @@ pub fn update(archive: &Path, input: &Path, out: &Path) -> Result<Value> {
         changed |= apply_expiry_revision(&mut payload, cid, new_expiry)?;
     }
 
+    let mut suspensions_by_identity: HashMap<
+        (ContractSymbol, TradingDate),
+        Vec<SuspensionInterval>,
+    > = HashMap::new();
+    for raw in &batch.trading_suspensions {
+        let sym = parse_futures_symbol(&raw.symbol)?;
+        let listing = parse_flexible_trading_date(&raw.listing_date)?;
+        let suspended_from = parse_flexible_trading_date(&raw.suspended_from)?;
+        let resumed_from = raw
+            .resumed_from
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(parse_flexible_trading_date)
+            .transpose()?;
+        ensure!(
+            listing <= suspended_from,
+            "trading suspension `{sym}@{listing}` starts ({suspended_from}) before listing_date"
+        );
+        if let Some(resumed) = resumed_from {
+            ensure!(
+                suspended_from < resumed,
+                "trading suspension `{sym}@{listing}` resumed_from ({resumed}) must be after suspended_from ({suspended_from})"
+            );
+        }
+        let entries = suspensions_by_identity
+            .entry((sym.clone(), listing))
+            .or_default();
+        for existing in entries.iter() {
+            let existing_ends_before = existing
+                .resumed_from
+                .is_some_and(|resumed| resumed <= suspended_from);
+            let new_ends_before =
+                resumed_from.is_some_and(|resumed| resumed <= existing.suspended_from);
+            ensure!(
+                existing_ends_before || new_ends_before,
+                "overlapping trading_suspensions for `{sym}@{listing}`"
+            );
+        }
+        entries.push(SuspensionInterval {
+            suspended_from,
+            resumed_from,
+        });
+    }
+
+    let snapshot_ctx = SnapshotContext {
+        prev_by_day: &prev_by_day,
+        previous_through: previous,
+        closed_weekdays: &closed_weekdays,
+        revision_map: &revision_map,
+        suspensions_by_identity: &suspensions_by_identity,
+    };
     for snapshot in snapshots {
         let obs_td = parse_flexible_trading_date(&snapshot.trade_date)?;
-        changed |= apply_snapshot(
-            &mut payload,
-            snapshot,
-            obs_td,
-            &prev_by_day,
-            previous,
-            &closed_weekdays,
-            &revision_map,
-        )?;
+        changed |= apply_snapshot(&mut payload, snapshot, obs_td, &snapshot_ctx)?;
+    }
+
+    for (sym, listing) in suspensions_by_identity.keys() {
+        ensure!(
+            find_contract_by_identity(&payload, sym, *listing).is_some(),
+            "trading_suspensions unknown contract `{sym}@{listing}`"
+        );
     }
 
     verify_without_observations_invariant(
@@ -1384,17 +1465,30 @@ fn verify_without_observations_invariant(
     Ok(())
 }
 
+fn active_suspension_for(
+    suspensions_by_identity: &HashMap<(ContractSymbol, TradingDate), Vec<SuspensionInterval>>,
+    sym: &ContractSymbol,
+    listing: TradingDate,
+    obs_td: TradingDate,
+) -> Option<SuspensionInterval> {
+    suspensions_by_identity
+        .get(&(sym.clone(), listing))
+        .and_then(|list| {
+            list.iter()
+                .copied()
+                .find(|interval| interval.is_active_on(obs_td))
+        })
+}
+
 #[allow(clippy::too_many_lines)]
 fn apply_snapshot(
     archive: &mut FeeArchive,
     snapshot: &Snapshot,
     obs_td: TradingDate,
-    prev_by_day: &HashMap<TradingDate, TradingDate>,
-    previous_through: TradingDate,
-    closed_weekdays: &HashSet<TradingDate>,
-    revision_map: &HashMap<(ContractSymbol, TradingDate), TradingDate>,
+    ctx: &SnapshotContext<'_>,
 ) -> Result<bool> {
-    let prev_td = *prev_by_day
+    let prev_td = *ctx
+        .prev_by_day
         .get(&obs_td)
         .context("snapshot trade_date missing from batch trading_days")?;
     let mut parsed_rows = Vec::with_capacity(snapshot.rows.len());
@@ -1413,7 +1507,16 @@ fn apply_snapshot(
             snapshot.exchange,
             snapshot.trade_date
         );
-        if let Some(&rev_exp) = revision_map.get(&(sym.clone(), listing)) {
+        if let Some(susp) =
+            active_suspension_for(ctx.suspensions_by_identity, &sym, listing, obs_td)
+        {
+            bail!(
+                "observed contract `{sym}@{listing}` on {} during declared trading suspension (suspended_from={})",
+                snapshot.trade_date,
+                susp.suspended_from
+            );
+        }
+        if let Some(&rev_exp) = ctx.revision_map.get(&(sym.clone(), listing)) {
             ensure!(
                 rev_exp == expiry,
                 "snapshot row expiry `{expiry}` disagrees with expiry_revisions `{rev_exp}` for `{sym}@{listing}`"
@@ -1423,22 +1526,121 @@ fn apply_snapshot(
     }
     ensure!(!parsed_rows.is_empty(), "empty parameter rows");
 
+    let mut missing_contracts: Vec<(ContractSymbol, TradingDate)> = Vec::new();
+    let mut suspended_to_close: Vec<(ContractId, ContractSymbol, TradingDate, SuspensionInterval)> =
+        Vec::new();
     for contract in &archive.contracts {
         if contract.symbol.exchange().to_string() == snapshot.exchange
             && let Some(listing) = contract.listing_date
             && contract.expiry_date.is_some()
             && contract.is_active_on(obs_td)
+            && !seen_identities.contains(&(contract.symbol.clone(), listing))
         {
-            ensure!(
-                seen_identities.contains(&(contract.symbol.clone(), listing)),
-                "missing active contract: {}@{listing} on {}",
-                contract.symbol,
+            if let Some(susp) = active_suspension_for(
+                ctx.suspensions_by_identity,
+                &contract.symbol,
+                listing,
+                obs_td,
+            ) {
+                suspended_to_close.push((contract.id, contract.symbol.clone(), listing, susp));
+            } else {
+                missing_contracts.push((contract.symbol.clone(), listing));
+            }
+        }
+    }
+    if !missing_contracts.is_empty() {
+        missing_contracts.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()).then(a.1.cmp(&b.1)));
+        if missing_contracts.len() == 1 {
+            let (sym, listing) = &missing_contracts[0];
+            bail!(
+                "missing active contract: {sym}@{listing} on {}",
                 snapshot.trade_date
             );
         }
+        let products: BTreeSet<String> = missing_contracts
+            .iter()
+            .map(|(sym, _)| sym.product().to_string())
+            .collect();
+        let preview_limit = 24;
+        let preview: Vec<String> = missing_contracts
+            .iter()
+            .take(preview_limit)
+            .map(|(sym, listing)| format!("{sym}@{listing}"))
+            .collect();
+        let suffix = if missing_contracts.len() > preview_limit {
+            format!(", ... (+{} more)", missing_contracts.len() - preview_limit)
+        } else {
+            String::new()
+        };
+        bail!(
+            "missing active contract(s) on {} ({} total across {}): {}{}",
+            snapshot.trade_date,
+            missing_contracts.len(),
+            products.into_iter().collect::<Vec<_>>().join(", "),
+            preview.join(", "),
+            suffix
+        );
     }
 
     let mut changed = false;
+    let obs_fee_eff_from = effective_from_for_date(obs_td, Some(prev_td), ctx.closed_weekdays)?;
+    for (cid, sym, listing, susp) in suspended_to_close {
+        let latest_idx = archive
+            .fees
+            .iter()
+            .rposition(|v| v.contract_id == cid)
+            .with_context(|| {
+                format!(
+                    "cannot suspend contract `{sym}@{listing}` on {} without prior fee observations",
+                    snapshot.trade_date
+                )
+            })?;
+        let prior = &mut archive.fees[latest_idx];
+        let already_closed = prior.trading_date_to.is_some_and(|dt| dt <= obs_td)
+            && prior.effective_to.is_some_and(|et| et <= obs_fee_eff_from);
+        if already_closed {
+            if let Some(dt) = prior.trading_date_to
+                && dt > susp.suspended_from
+            {
+                let mut cursor = susp.suspended_from;
+                while cursor < dt {
+                    let wd = td_to_time_date(cursor)?.weekday();
+                    let is_weekend = matches!(wd, time::Weekday::Saturday | time::Weekday::Sunday);
+                    let is_closed =
+                        !ctx.closed_weekdays.is_empty() && ctx.closed_weekdays.contains(&cursor);
+                    ensure!(
+                        is_weekend || is_closed,
+                        "prior fee for `{sym}@{listing}` remained open on trading day {cursor} during declared suspension starting {}",
+                        susp.suspended_from
+                    );
+                    cursor = cursor
+                        .next_day()
+                        .ok_or_else(|| anyhow::anyhow!("date boundary out of range"))?;
+                }
+            }
+            continue;
+        }
+        ensure!(
+            prev_td < susp.suspended_from && susp.suspended_from <= obs_td,
+            "trading suspension for `{sym}@{listing}` starts on {} before batch boundary {} (prev={prev_td}) while prior fee is still open; refusing historical rewrite",
+            susp.suspended_from,
+            obs_td
+        );
+        ensure!(
+            prior.trading_date < obs_td && prior.effective_from < obs_fee_eff_from,
+            "trading suspension on {obs_td} would create empty or inverted fee interval for `{sym}@{listing}`"
+        );
+        if let (Some(etd), Some(einst)) = (prior.trading_date_to, prior.effective_to) {
+            ensure!(
+                etd > obs_td && einst > obs_fee_eff_from,
+                "trading suspension boundary ({obs_td}, {obs_fee_eff_from}) conflicts with prior fee end ({etd}, {einst}) for `{sym}@{listing}`"
+            );
+        }
+        prior.trading_date_to = Some(obs_td);
+        prior.effective_to = Some(obs_fee_eff_from);
+        changed = true;
+    }
+
     for (parameter, sym, listing, expiry) in parsed_rows {
         let row = &parameter.row;
         let cap_td = expiry
@@ -1483,8 +1685,8 @@ fn apply_snapshot(
                 parameter.spec_effective_at.as_deref(),
                 parameter.spec_trade_date.as_deref(),
                 obs_td,
-                prev_by_day,
-                closed_weekdays,
+                ctx.prev_by_day,
+                ctx.closed_weekdays,
             )?;
             ensure!(
                 spec_td >= listing && spec_td <= obs_td,
@@ -1492,7 +1694,7 @@ fn apply_snapshot(
             );
             let (td_to, eff_to) = if let Some(index) = spec_index {
                 ensure!(
-                    spec_td > previous_through && spec_td <= obs_td,
+                    spec_td > ctx.previous_through && spec_td <= obs_td,
                     "cannot rewrite historical specification"
                 );
                 let prior = &mut archive.specs[index];
@@ -1526,30 +1728,56 @@ fn apply_snapshot(
         }
 
         let latest = archive.fees.iter().rposition(|v| v.contract_id == id);
-        if latest.is_none_or(|i| !equal_state(&archive.fees[i], row).unwrap_or(false)) {
-            let fee_eff_from = effective_from_for_date(obs_td, Some(prev_td), closed_weekdays)?;
+        let prior_ended_by_obs = latest.is_some_and(|i| {
+            let prior = &archive.fees[i];
+            prior.trading_date_to.is_some_and(|dt| dt <= obs_td)
+                || prior.effective_to.is_some_and(|et| et <= obs_fee_eff_from)
+        });
+        if latest.is_none_or(|i| {
+            prior_ended_by_obs || !equal_state(&archive.fees[i], row).unwrap_or(false)
+        }) {
             let (fee_td_to, fee_eff_to) = if let Some(index) = latest {
-                let prior = &mut archive.fees[index];
-                let cap = transition_cap(
-                    prior.trading_date,
-                    prior.effective_from,
-                    prior.trading_date_to,
-                    prior.effective_to,
-                    obs_td,
-                    fee_eff_from,
-                )?;
-                prior.trading_date_to = Some(obs_td);
-                prior.effective_to = Some(fee_eff_from);
-                cap
+                if prior_ended_by_obs {
+                    let prior = &archive.fees[index];
+                    ensure!(
+                        prior.trading_date < obs_td
+                            && prior.effective_from < obs_fee_eff_from
+                            && prior.trading_date_to.is_some_and(|dt| dt <= obs_td)
+                            && prior.effective_to.is_some_and(|et| et <= obs_fee_eff_from),
+                        "fee resumption boundary ({obs_td}, {obs_fee_eff_from}) conflicts with prior interval ({}..{:?}, {}..{:?}) for `{sym}`",
+                        prior.trading_date,
+                        prior.trading_date_to,
+                        prior.effective_from,
+                        prior.effective_to
+                    );
+                    ensure!(
+                        obs_td < cap_td && obs_fee_eff_from < cap_inst,
+                        "resumed fee starts after contract expiry cap"
+                    );
+                    (Some(cap_td), Some(cap_inst))
+                } else {
+                    let prior = &mut archive.fees[index];
+                    let cap = transition_cap(
+                        prior.trading_date,
+                        prior.effective_from,
+                        prior.trading_date_to,
+                        prior.effective_to,
+                        obs_td,
+                        obs_fee_eff_from,
+                    )?;
+                    prior.trading_date_to = Some(obs_td);
+                    prior.effective_to = Some(obs_fee_eff_from);
+                    cap
+                }
             } else {
                 ensure!(
-                    obs_td < cap_td && fee_eff_from < cap_inst,
+                    obs_td < cap_td && obs_fee_eff_from < cap_inst,
                     "initial fee starts after contract expiry cap"
                 );
                 (Some(cap_td), Some(cap_inst))
             };
             archive.fees.push(
-                ContractFee::builder(id, obs_td, fee_eff_from)
+                ContractFee::builder(id, obs_td, obs_fee_eff_from)
                     .maybe_buy_margin_percent(canonicalize_margin(row.buy_margin_percent))
                     .maybe_sell_margin_percent(canonicalize_margin(row.sell_margin_percent))
                     .open_fee(canonicalize_fee_spec(&row.open_fee)?)

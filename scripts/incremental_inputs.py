@@ -8,9 +8,213 @@ import math
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 import update_schedule
 from update_schedule import CALENDAR
+
+_SUSPENSION_EXCHANGE_DOMAINS = {
+    "CFFEX": ("cffex.com.cn",),
+    "CZCE": ("czce.com.cn",),
+    "DCE": ("dce.com.cn",),
+    "GFEX": ("gfex.com.cn",),
+    "INE": ("ine.cn", "shfe.com.cn", "shfe.cn"),
+    "SHFE": ("shfe.com.cn", "shfe.cn"),
+}
+_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+_PRODUCT_CODE_RE = re.compile(r"^[A-Za-z0-9]+(?:-F)?$")
+
+
+def _exact_iso_date(value, field):
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Invalid trading suspension {field}: {value!r}")
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value:
+        raise ValueError(f"Invalid trading suspension {field}: {value!r}")
+    return value
+
+
+def _validate_official_exchange_url(exchange, url):
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Trading suspension requires source_url")
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    domains = _SUSPENSION_EXCHANGE_DOMAINS[exchange]
+    if (
+        parsed.username
+        or parsed.password
+        or parsed.scheme not in ("http", "https")
+        or not any(
+            parsed.hostname == d or (parsed.hostname or "").endswith("." + d)
+            for d in domains
+        )
+    ):
+        raise ValueError(f"Unapproved official trading suspension URL for {exchange}: {url!r}")
+    return cleaned
+
+
+def validate_trading_suspensions(rules):
+    """Validate approved official contract/product trading suspension rules."""
+    raw = rules.get("trading_suspensions")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("trading_suspensions must be a list")
+
+    from collect_contract_specs import symbol_parts
+
+    validated = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError("trading_suspensions entry must be an object")
+        exchange = entry.get("exchange")
+        if exchange not in _SUSPENSION_EXCHANGE_DOMAINS:
+            raise ValueError(f"Invalid trading suspension exchange: {exchange!r}")
+        product = (entry.get("product") or "").strip()
+        full_symbol = (entry.get("full_symbol") or "").strip()
+        if not product and not full_symbol:
+            raise ValueError("trading_suspensions entry requires product or full_symbol")
+        if full_symbol:
+            if "." not in full_symbol:
+                raise ValueError(f"Invalid trading suspension full_symbol: {full_symbol!r}")
+            sym_exchange, contract = full_symbol.split(".", 1)
+            parts = symbol_parts(sym_exchange, contract)
+            if sym_exchange != exchange or not parts:
+                raise ValueError(f"Invalid trading suspension full_symbol: {full_symbol!r}")
+            if product and product != parts[2]:
+                raise ValueError(
+                    f"Trading suspension product {product!r} disagrees with {full_symbol!r}"
+                )
+            product = parts[2]
+        elif not _PRODUCT_CODE_RE.fullmatch(product):
+            raise ValueError(f"Invalid trading suspension product: {product!r}")
+
+        suspended_from = _exact_iso_date(entry.get("suspended_from"), "suspended_from")
+        raw_resumed = entry.get("resumed_from")
+        if raw_resumed in (None, ""):
+            resumed_from = ""
+        else:
+            resumed_from = _exact_iso_date(raw_resumed, "resumed_from")
+            if resumed_from <= suspended_from:
+                raise ValueError(
+                    f"Trading suspension resumed_from ({resumed_from}) must be after suspended_from ({suspended_from})"
+                )
+
+        notice_no = entry.get("notice_no")
+        if not isinstance(notice_no, str) or not notice_no.strip():
+            raise ValueError("Trading suspension requires non-empty notice_no")
+        source_url = _validate_official_exchange_url(exchange, entry.get("source_url"))
+        source_sha256 = entry.get("source_sha256")
+        if not isinstance(source_sha256, str) or not _SHA256_RE.fullmatch(source_sha256):
+            raise ValueError("Trading suspension requires 64-hex lowercase source_sha256")
+
+        validated.append(
+            {
+                "exchange": exchange,
+                "product": product,
+                "full_symbol": full_symbol,
+                "suspended_from": suspended_from,
+                "resumed_from": resumed_from,
+                "notice_no": notice_no.strip(),
+                "source_url": source_url,
+                "source_sha256": source_sha256,
+            }
+        )
+
+    for idx, left in enumerate(validated):
+        for right in validated[idx + 1 :]:
+            if left["exchange"] != right["exchange"] or left["product"] != right["product"]:
+                continue
+            if (
+                left["full_symbol"]
+                and right["full_symbol"]
+                and left["full_symbol"] != right["full_symbol"]
+            ):
+                continue
+            left_ends_before = bool(left["resumed_from"]) and left["resumed_from"] <= right["suspended_from"]
+            right_ends_before = bool(right["resumed_from"]) and right["resumed_from"] <= left["suspended_from"]
+            if not left_ends_before and not right_ends_before:
+                raise ValueError(
+                    f"Overlapping trading suspension rules for {left['exchange']}.{left['product']}"
+                )
+    return validated
+
+
+def _suspension_matches_symbol(rule, symbol):
+    from collect_contract_specs import symbol_parts
+
+    if "." not in symbol:
+        return False
+    exchange, contract = symbol.split(".", 1)
+    if exchange != rule["exchange"]:
+        return False
+    if rule["full_symbol"]:
+        return rule["full_symbol"] == symbol
+    parts = symbol_parts(exchange, contract)
+    return bool(parts) and parts[2] == rule["product"]
+
+
+def _active_suspension_for(suspensions, symbol, observed):
+    for rule in suspensions:
+        if not _suspension_matches_symbol(rule, symbol):
+            continue
+        if rule["suspended_from"] <= observed and (
+            not rule["resumed_from"] or observed < rule["resumed_from"]
+        ):
+            return rule
+    return None
+
+
+def resolve_trading_suspensions(archive, rules, days, snapshots=(), expiry_revisions=()):
+    """Resolve approved suspension rules onto concrete contract identities active in `days`."""
+    suspensions = validate_trading_suspensions(rules)
+    if not suspensions or not days:
+        return []
+
+    candidates = {}
+    for contract in archive.get("contracts", ()):
+        if not contract.get("listing_date") or not contract.get("expiry_date"):
+            continue
+        key = (contract["symbol"], iso_date(contract["listing_date"]))
+        candidates[key] = iso_date(contract["expiry_date"])
+    for rev in expiry_revisions or ():
+        key = (rev["symbol"], iso_date(rev["listing_date"]))
+        candidates[key] = iso_date(rev["expiry_date"])
+    for snapshot in snapshots or ():
+        for row in snapshot.get("rows", ()):
+            if not row.get("listing_date") or not row.get("expiry_date"):
+                continue
+            key = (row["symbol"], iso_date(row["listing_date"]))
+            candidates[key] = iso_date(row["expiry_date"])
+
+    resolved = []
+    seen = set()
+    for (symbol, listing), expires in sorted(candidates.items()):
+        for rule in suspensions:
+            if not _suspension_matches_symbol(rule, symbol):
+                continue
+            active_in_batch = any(
+                listing <= day <= expires
+                and rule["suspended_from"] <= day
+                and (not rule["resumed_from"] or day < rule["resumed_from"])
+                for day in days
+            )
+            if not active_in_batch:
+                continue
+            dedup_key = (symbol, listing, rule["suspended_from"])
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            resolved.append(
+                {
+                    "symbol": symbol,
+                    "listing_date": listing,
+                    "suspended_from": rule["suspended_from"],
+                    "resumed_from": rule["resumed_from"] or None,
+                }
+            )
+    resolved.sort(key=lambda item: (item["symbol"], item["listing_date"], item["suspended_from"]))
+    return resolved
 
 
 def closed_weekdays_for_range(start_year, end_year, calendar_path=None):
@@ -365,12 +569,20 @@ def normalized_rows(records, archive, rules, lifecycles, exceptions, *, expiry_r
         by_symbol.setdefault(row["symbol"], []).append(row)
     specs_by_id = _specs_by_contract(archive)
     assumed_expiry = exceptions.get("assumed_expiry", {})
+    suspensions = validate_trading_suspensions(rules)
     if seen_revisions is None:
         seen_revisions = {}
     output = []
     for record in records:
         symbol = f"{record['exchange']}.{record['symbol']}"
         observed = record["date"]
+        active_suspension = _active_suspension_for(suspensions, symbol, observed)
+        if active_suspension is not None:
+            raise ValueError(
+                f"Observed contract during approved trading suspension: {symbol} {observed} "
+                f"({active_suspension['notice_no']}; suspended_from={active_suspension['suspended_from']}, "
+                f"resumed_from={active_suspension['resumed_from'] or 'TBD'})"
+            )
         spec = specification(rules, symbol, observed)
         if symbol in lifecycles:
             listing, expires = lifecycles[symbol]
@@ -560,6 +772,7 @@ def collect_interval(archive, state, rules, days, work):
     """Collect every missing daily snapshot, sharing one cache/browser session."""
     import collect_settle_params as collector
 
+    validate_trading_suspensions(rules)
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     store = collector.RawStore(work / "raw", None, False)

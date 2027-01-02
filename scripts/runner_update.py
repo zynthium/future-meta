@@ -244,20 +244,28 @@ def collect(args):
 
                     collected = smoke_collect(args, session)
                 else:
-                    from incremental_inputs import collect_interval
+                    from incremental_inputs import (
+                        collect_interval,
+                        resolve_trading_suspensions,
+                    )
 
                     update.daemon("inspect-archive", "--archive", args.work_dir / "baseline.fmeta.zst",
                                   "--out", args.work_dir / "baseline.json")
                     archive = json.loads((args.work_dir / "baseline.json").read_text())
+                    rules = json.loads(args.rules.read_text())
                     snapshots, versions, exceptions, expiry_revisions = collect_interval(
-                        archive, session["started"], json.loads(args.rules.read_text()),
+                        archive, session["started"], rules,
                         session["days"], args.work_dir / "collected",
+                    )
+                    trading_suspensions = resolve_trading_suspensions(
+                        archive, rules, session["days"], snapshots, expiry_revisions
                     )
                     collected = {
                         "snapshots": snapshots,
                         "source_versions": versions,
                         "exceptions": exceptions,
                         "expiry_revisions": expiry_revisions,
+                        "trading_suspensions": trading_suspensions,
                     }
                 collected["session_sha256"] = session_digest(session)
                 write(args.work_dir / "collection.json", collected)
@@ -300,7 +308,44 @@ def finalize(args):
             from runner_smoke import verify
 
             return verify(args, session, result)
-        from incremental_inputs import closed_weekdays_for_range
+        from incremental_inputs import (
+            closed_weekdays_for_range,
+            resolve_trading_suspensions,
+            validate_trading_suspensions,
+        )
+
+        rules = json.loads(args.rules.read_text())
+        approved_suspensions = validate_trading_suspensions(rules)
+        handed_suspensions = result.get("trading_suspensions", [])
+        if not isinstance(handed_suspensions, list):
+            raise ValueError("Handoff trading_suspensions must be a list")
+        has_active_rule = any(
+            rule["suspended_from"] <= day
+            and (not rule["resumed_from"] or day < rule["resumed_from"])
+            for rule in approved_suspensions
+            for day in session["days"]
+        )
+        if has_active_rule:
+            baseline_json = args.work_dir / "finalize-baseline.json"
+            update.daemon(
+                "inspect-archive",
+                "--archive",
+                args.work_dir / "baseline.fmeta.zst",
+                "--out",
+                baseline_json,
+            )
+            finalize_archive = json.loads(baseline_json.read_text())
+            expected_suspensions = resolve_trading_suspensions(
+                finalize_archive,
+                rules,
+                session["days"],
+                result["snapshots"],
+                result.get("expiry_revisions", []),
+            )
+        else:
+            expected_suspensions = []
+        if handed_suspensions != expected_suspensions:
+            raise ValueError("Handoff trading_suspensions disagrees with approved rules")
 
         batch = {
             "baseline_sha256": session["manifest"]["sha256"],
@@ -309,6 +354,7 @@ def finalize(args):
             "snapshots": result["snapshots"],
             "without_observations": result["exceptions"].get("without_observations", []),
             "expiry_revisions": result.get("expiry_revisions", []),
+            "trading_suspensions": expected_suspensions,
             "closed_weekdays": closed_weekdays_for_range(
                 int(session["previous_through"][:4]), int(session["days"][-1][:4])
             ),
@@ -320,7 +366,7 @@ def finalize(args):
         report = json.loads((source / "update-report.json").read_text())
         from new_product_admission import verify_publication
 
-        verify_publication(args.work_dir, json.loads(args.rules.read_text()),
+        verify_publication(args.work_dir, rules,
                            result["source_versions"], session["days"][-1], update.daemon,
                            previous_versions=session["started"]["source_versions"], snapshots=result["snapshots"])
         state = branch.finish_attempt(session["started"], "changed" if report["changed"] else "unchanged",

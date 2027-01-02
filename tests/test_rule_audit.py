@@ -168,6 +168,40 @@ class RuleAuditTests(unittest.TestCase):
         self.assertEqual(result["deadline_after_second"], "prior")
         self.assertEqual(result["sources_calls"], 2)
 
+    def test_invalid_trading_suspensions_fail_before_contacting_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rules = root / "rules.json"
+            rules.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "sources": [{"url": "https://www.czce.com.cn/a.pdf", "sha256": "a" * 64}],
+                        "trading_suspensions": [
+                            {
+                                "exchange": "CZCE",
+                                "product": "JR",
+                                "suspended_from": "2026-12-31",
+                                "resumed_from": "2026-12-31",
+                                "notice_no": "bad",
+                                "source_url": "https://www.czce.com.cn/a.htm",
+                                "source_sha256": "a" * 64,
+                            }
+                        ],
+                    }
+                )
+            )
+            args = SimpleNamespace(rules=rules, previous=None)
+            gate = {"should_update": True, "evaluated_at": "2026-12-31T18:45:00+08:00"}
+            with (
+                patch.object(audit, "decide", return_value=gate),
+                patch.object(audit, "AUDITS", root / "audits"),
+                patch.object(audit, "check_rule_sources") as check_sources,
+            ):
+                with self.assertRaisesRegex(ValueError, "resumed_from"):
+                    audit.audit(args)
+            check_sources.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

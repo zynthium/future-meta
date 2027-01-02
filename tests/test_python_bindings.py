@@ -210,6 +210,51 @@ class PythonBindingsTests(unittest.TestCase):
         self.error("BEFORE_HISTORY",lambda:self.meta2.all_at("2010-01-01T00:00:00+08:00"))
         self.assertEqual(self.meta2.get_at(h,"2026-12-10T13:00:00Z").lot_size,10)
 
+    def test_suspension_gap_and_resumption_error_mapping(self):
+        # DCE.l2611F (contract_id=30) in V2_BYTES has a real fee gap on 2026-01-07..2026-01-11
+        # (2026-01-06T21:00..2026-01-09T21:00+08:00) followed by resumption on 2026-01-12.
+        h = self.meta2.resolve("DCE.l2611F")
+        self.assertEqual(self.meta2.contract(h).contract_id, 30)
+        self.assertTrue(self.meta2.contract(h).is_active_on("2026-01-08"))
+        self.assertEqual(len(self.meta2.history(h)), 3)
+
+        # Inside gap: get_on and get_at raise NO_VERSION_AT; all_on and all_at exclude contract.
+        err_day = self.error("NO_VERSION_AT", lambda: self.meta2.get_on(h, "2026-01-08"))
+        self.assertEqual(err_day.contract_id, 30)
+        self.assertEqual(err_day.symbol, "DCE.l2611F")
+        err_inst = self.error(
+            "NO_VERSION_AT",
+            lambda: self.meta2.get_at(h, "2026-01-08T10:00:00+08:00"),
+        )
+        self.assertEqual(err_inst.contract_id, 30)
+        self.assertEqual(err_inst.symbol, "DCE.l2611F")
+        self.assertFalse(any(s.symbol == "DCE.l2611F" for s in self.meta2.all_on("2026-01-08")))
+        self.assertFalse(
+            any(s.symbol == "DCE.l2611F" for s in self.meta2.all_at("2026-01-08T10:00:00+08:00"))
+        )
+
+        # Cursors traverse across active -> gap (NO_VERSION_AT) -> resumed cleanly.
+        day_cursor = self.meta2.trading_day_cursors([h], "2026-01-04")
+        self.assertEqual(day_cursor.current(0).open_amount(100, 1), 2.0)
+        self.assertAlmostEqual(day_cursor.current(0).buy_margin_ratio, 0.08)
+        day_cursor.advance_to("2026-01-08")
+        self.assertIs(day_cursor.current_all()[0].code, future_meta.ErrorCode.NO_VERSION_AT)
+        self.error("NO_VERSION_AT", lambda: day_cursor.current(0))
+        day_cursor.advance_to("2026-01-12")
+        self.assertEqual(self.meta2.get_on(h, "2026-01-12").buy_margin_percent, 9.0)
+        self.assertIs(day_cursor.current_all()[0].code, future_meta.ErrorCode.UNSUPPORTED_FEE_RULE)
+
+        inst_cursor = self.meta2.cursors([h], "2026-01-04T09:00:00+08:00")
+        self.assertEqual(inst_cursor.current(0).open_amount(100, 1), 2.0)
+        inst_cursor.advance_to("2026-01-08T10:00:00+08:00")
+        self.assertIs(inst_cursor.current_all()[0].code, future_meta.ErrorCode.NO_VERSION_AT)
+        inst_cursor.advance_to("2026-01-09T21:00:00+08:00")
+        self.assertEqual(
+            self.meta2.get_at(h, "2026-01-09T21:00:00+08:00").buy_margin_percent,
+            9.0,
+        )
+        self.assertIs(inst_cursor.current_all()[0].code, future_meta.ErrorCode.UNSUPPORTED_FEE_RULE)
+
     def test_contract_metadata_and_universe(self):
         h = self.meta.resolve("SHFE.cu2701")
         info = self.meta.contract("SHFE.cu2701")

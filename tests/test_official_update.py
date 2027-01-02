@@ -193,3 +193,44 @@ class PublicationVerificationTests(unittest.TestCase):
             self.assertEqual(commit.call_args.args[2], manifest)
             self.assertEqual(commit.call_args.args[3], state)
             self.assertIsNone(state["last_success_at"])
+
+    def test_daemon_streams_stderr_and_surfaces_tail_in_error(self):
+        import io
+
+        class FakeProc:
+            def __init__(self, lines, code):
+                self.stderr = iter(lines)
+                self._code = code
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def wait(self):
+                return self._code
+
+        buf = io.StringIO()
+        lines = [
+            "Compiling noise...\n",
+            "Error: missing active contract(s) on 2026-12-31 (2 total across CZCE.JR, CZCE.WH): CZCE.JR701@2026-01-19\n",
+        ]
+        with (
+            patch.object(update.subprocess, "Popen", return_value=FakeProc(lines, 1)),
+            patch.object(update.sys, "stderr", buf),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                update.daemon("update-archive", "--archive", "a")
+        self.assertIn("missing active contract(s)", str(ctx.exception))
+        self.assertIn("CZCE.JR701@2026-01-19", buf.getvalue())
+
+        # Overlong stderr tail is bounded cleanly.
+        long_lines = [f"line-{i}-" + ("x" * 100) + "\n" for i in range(30)]
+        with (
+            patch.object(update.subprocess, "Popen", return_value=FakeProc(long_lines, 1)),
+            patch.object(update.sys, "stderr", io.StringIO()),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                update.daemon("update-archive")
+        self.assertLessEqual(len(str(ctx.exception)), 700)

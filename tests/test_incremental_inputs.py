@@ -589,3 +589,171 @@ class Schema5InputAdaptationTests(unittest.TestCase):
         )
         self.assertEqual(exceptions["assumed_expiry"], {})
         self.assertEqual(exceptions["assumptions"], {})
+
+
+class TradingSuspensionTests(unittest.TestCase):
+    def _sample_rule(self, **overrides):
+        rule = {
+            "exchange": "CZCE",
+            "product": "JR",
+            "full_symbol": "",
+            "suspended_from": "2026-12-31",
+            "resumed_from": "",
+            "notice_no": "郑商发〔2026〕215号",
+            "source_url": "https://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/12/0fe72853c5e940b9a5267fb876e41211.htm",
+            "source_sha256": "0b9b060b4abd9b073951c1299f3da6a40c56447f281990d2d866efab1a6f1241",
+        }
+        rule.update(overrides)
+        return rule
+
+    def test_checked_in_official_rules_trading_suspensions_are_valid(self):
+        rules = json.loads(
+            (Path(__file__).resolve().parents[1] / "config/official-rules.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        validated = inputs.validate_trading_suspensions(rules)
+        pairs = {(r["exchange"], r["product"], r["suspended_from"]) for r in validated}
+        self.assertIn(("CZCE", "JR", "2026-12-31"), pairs)
+        self.assertIn(("CZCE", "WH", "2026-12-31"), pairs)
+
+    def test_validate_trading_suspensions_rejects_invalid_and_overlapping_rules(self):
+        for bad in [
+            self._sample_rule(exchange="BAD"),
+            self._sample_rule(product="", full_symbol=""),
+            self._sample_rule(source_url="https://www.shfe.com.cn/notice.htm"),
+            self._sample_rule(source_sha256="not-a-sha"),
+            self._sample_rule(notice_no="   "),
+            self._sample_rule(resumed_from="2026-12-31"),
+            self._sample_rule(resumed_from="2026-12-30"),
+        ]:
+            with self.assertRaises(ValueError):
+                inputs.validate_trading_suspensions({"trading_suspensions": [bad]})
+
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            inputs.validate_trading_suspensions(
+                {
+                    "trading_suspensions": [
+                        self._sample_rule(suspended_from="2026-12-31", resumed_from=""),
+                        self._sample_rule(
+                            full_symbol="CZCE.JR701",
+                            suspended_from="2027-01-04",
+                            resumed_from="",
+                        ),
+                    ]
+                }
+            )
+
+        # Disjoint sequential intervals for the same product are allowed.
+        ok = inputs.validate_trading_suspensions(
+            {
+                "trading_suspensions": [
+                    self._sample_rule(suspended_from="2026-12-31", resumed_from="2027-01-05"),
+                    self._sample_rule(suspended_from="2027-01-10", resumed_from=""),
+                ]
+            }
+        )
+        self.assertEqual(len(ok), 2)
+
+    def test_normalized_rows_rejects_observation_during_suspension_and_allows_after_resumption(self):
+        rules = {
+            "specifications": [
+                {
+                    "exchange": "CZCE",
+                    "product": "JR",
+                    "full_symbol": "",
+                    "valid_from": "2010-01-01",
+                    "valid_to": "",
+                    "lot_size": 20.0,
+                    "tick_size": 1.0,
+                    "valid_from_phase": "date",
+                }
+            ],
+            "trading_suspensions": [
+                self._sample_rule(suspended_from="2026-12-31", resumed_from="2027-01-05")
+            ],
+        }
+        archive = {
+            "contracts": [
+                {
+                    "id": 1,
+                    "symbol": "CZCE.JR701",
+                    "listing_date": "2026-01-19",
+                    "expiry_date": "2027-01-15",
+                }
+            ],
+            "specs": [
+                {
+                    "contract_id": 1,
+                    "lot_size": 20.0,
+                    "tick_size": 1.0,
+                    "trading_date": "2026-01-19",
+                    "trading_date_to": "2027-01-16",
+                }
+            ],
+        }
+        record = {
+            "date": "2026-12-31",
+            "exchange": "CZCE",
+            "symbol": "JR701",
+            "fee_type": "cny_per_lot",
+            "buy_margin_percent": 15.0,
+            "sell_margin_percent": 15.0,
+            "open_fee": 3.0,
+            "close_yesterday_fee": 3.0,
+            "close_today_fee": 3.0,
+        }
+        with self.assertRaisesRegex(ValueError, "during approved trading suspension"):
+            inputs.normalized_rows([record], archive, rules, {}, {})
+
+        resumed = dict(record, date="2027-01-05")
+        rows = inputs.normalized_rows([resumed], archive, rules, {}, {})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["symbol"], "CZCE.JR701")
+
+    def test_resolve_trading_suspensions_scopes_to_active_identities_and_snapshots(self):
+        rules = {
+            "trading_suspensions": [
+                self._sample_rule(product="JR", suspended_from="2026-12-31", resumed_from="2027-01-05"),
+                self._sample_rule(product="WH", suspended_from="2026-12-31", resumed_from=""),
+            ]
+        }
+        archive = {
+            "contracts": [
+                {"id": 1, "symbol": "CZCE.JR611", "listing_date": "2025-11-17", "expiry_date": "2026-11-13"},
+                {"id": 2, "symbol": "CZCE.JR701", "listing_date": "2026-01-19", "expiry_date": "2027-01-15"},
+                {"id": 3, "symbol": "CZCE.SR701", "listing_date": "2026-01-19", "expiry_date": "2027-01-15"},
+            ]
+        }
+        snapshots = [
+            {
+                "exchange": "CZCE",
+                "trade_date": "2026-12-30",
+                "rows": [
+                    {"symbol": "CZCE.WH711", "listing_date": "2026-12-30", "expiry_date": "2027-11-12"}
+                ],
+            }
+        ]
+        resolved = inputs.resolve_trading_suspensions(
+            archive, rules, ["2026-12-30", "2026-12-31"], snapshots
+        )
+        self.assertEqual(
+            resolved,
+            [
+                {
+                    "symbol": "CZCE.JR701",
+                    "listing_date": "2026-01-19",
+                    "suspended_from": "2026-12-31",
+                    "resumed_from": "2027-01-05",
+                },
+                {
+                    "symbol": "CZCE.WH711",
+                    "listing_date": "2026-12-30",
+                    "suspended_from": "2026-12-31",
+                    "resumed_from": None,
+                },
+            ],
+        )
+        # On resumption day alone, JR701 is no longer suspended while WH711 remains suspended.
+        after_resume = inputs.resolve_trading_suspensions(archive, rules, ["2027-01-05"], snapshots)
+        self.assertEqual([item["symbol"] for item in after_resume], ["CZCE.WH711"])

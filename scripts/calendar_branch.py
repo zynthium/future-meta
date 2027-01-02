@@ -187,12 +187,7 @@ def commit(repository, parent, calendar, message):
             {"ref": f"refs/heads/{BRANCH}", "sha": sha},
         )
     else:
-        data_branch.api(
-            repository,
-            f"git/refs/heads/{BRANCH}",
-            "PATCH",
-            {"sha": sha, "force": False},
-        )
+        data_branch.update_ref_nonforce(repository, BRANCH, parent, sha)
     return sha
 
 

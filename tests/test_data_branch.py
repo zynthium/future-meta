@@ -206,3 +206,110 @@ class ActionsIdentityTests(unittest.TestCase):
             branch.commit("repo", "parent", manifest, state, "verify")
         self.assertEqual(bodies[0]["author"]["name"], "github-actions[bot]")
         self.assertEqual(bodies[0]["committer"], bodies[0]["author"])
+
+
+class TransientApiAndRefRecoveryTests(unittest.TestCase):
+    def test_get_api_retries_transient_errors_and_never_retries_4xx_or_post(self):
+        from types import SimpleNamespace
+
+        responses = [
+            SimpleNamespace(returncode=1, stdout="", stderr="unexpected end of JSON input"),
+            SimpleNamespace(returncode=0, stdout='{"ok": true}', stderr=""),
+        ]
+        with (
+            patch.object(branch.subprocess, "run", side_effect=responses) as run_mock,
+            patch.object(branch.time, "sleep") as sleep_mock,
+        ):
+            self.assertEqual(branch.api("repo", "git/ref/heads/data"), {"ok": True})
+        self.assertEqual(run_mock.call_count, 2)
+        sleep_mock.assert_called_once()
+
+        # Non-transient 404 is not retried.
+        with (
+            patch.object(
+                branch.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=1, stdout="", stderr="gh: Not Found (HTTP 404)"),
+            ) as run_mock,
+            patch.object(branch.time, "sleep") as sleep_mock,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
+                branch.api("repo", "git/ref/heads/data")
+        self.assertEqual(run_mock.call_count, 1)
+        sleep_mock.assert_not_called()
+
+        # Non-GET POST is never blindly retried even on transient EOF.
+        with (
+            patch.object(
+                branch.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=1, stdout="", stderr="unexpected end of JSON input"),
+            ) as run_mock,
+            patch.object(branch.time, "sleep") as sleep_mock,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "unexpected end of JSON input"):
+                branch.api("repo", "git/commits", "POST", {"message": "x"})
+        self.assertEqual(run_mock.call_count, 1)
+        sleep_mock.assert_not_called()
+
+    def test_update_ref_nonforce_three_state_readback_and_no_422_retry(self):
+        # 1. Transient PATCH error where remote ref already reached target sha -> succeeds.
+        calls = []
+
+        def landed_api(repo, endpoint, method="GET", body=None):
+            calls.append((method, endpoint))
+            if method == "PATCH":
+                raise RuntimeError("GitHub PATCH git/refs/heads/data: unexpected end of JSON input")
+            return {"object": {"sha": "new-sha"}}
+
+        with patch.object(branch, "api", side_effect=landed_api), patch.object(branch.time, "sleep") as sleep_mock:
+            branch.update_ref_nonforce("repo", "data", "parent-sha", "new-sha")
+        self.assertEqual(calls, [("PATCH", "git/refs/heads/data"), ("GET", "git/ref/heads/data")])
+        sleep_mock.assert_not_called()
+
+        # 2. Transient PATCH error where remote ref still equals parent -> retries once and succeeds.
+        calls = []
+
+        def retry_api(repo, endpoint, method="GET", body=None):
+            calls.append((method, endpoint))
+            if method == "PATCH" and len([c for c in calls if c[0] == "PATCH"]) == 1:
+                raise RuntimeError("GitHub PATCH git/refs/heads/data: HTTP 502 Bad Gateway")
+            if method == "GET":
+                return {"object": {"sha": "parent-sha"}}
+            return {"object": {"sha": "new-sha"}}
+
+        with patch.object(branch, "api", side_effect=retry_api), patch.object(branch.time, "sleep") as sleep_mock:
+            branch.update_ref_nonforce("repo", "data", "parent-sha", "new-sha")
+        self.assertEqual(
+            calls,
+            [
+                ("PATCH", "git/refs/heads/data"),
+                ("GET", "git/ref/heads/data"),
+                ("PATCH", "git/refs/heads/data"),
+            ],
+        )
+        sleep_mock.assert_called_once()
+
+        # 3. Transient PATCH error where remote ref moved to third-party sha -> concurrent conflict, no retry.
+        def conflict_api(repo, endpoint, method="GET", body=None):
+            if method == "PATCH":
+                raise RuntimeError("GitHub PATCH git/refs/heads/data: unexpected end of JSON input")
+            return {"object": {"sha": "other-sha"}}
+
+        with patch.object(branch, "api", side_effect=conflict_api), patch.object(branch.time, "sleep") as sleep_mock:
+            with self.assertRaisesRegex(ValueError, "changed during ref update"):
+                branch.update_ref_nonforce("repo", "data", "parent-sha", "new-sha")
+        sleep_mock.assert_not_called()
+
+        # 4. HTTP 422 non-fast-forward raises immediately without readback or retry.
+        calls = []
+
+        def non_ff_api(repo, endpoint, method="GET", body=None):
+            calls.append((method, endpoint))
+            raise RuntimeError("GitHub PATCH git/refs/heads/data: Update is not a fast forward (HTTP 422)")
+
+        with patch.object(branch, "api", side_effect=non_ff_api), patch.object(branch.time, "sleep") as sleep_mock:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 422"):
+                branch.update_ref_nonforce("repo", "data", "parent-sha", "new-sha")
+        self.assertEqual(calls, [("PATCH", "git/refs/heads/data")])
+        sleep_mock.assert_not_called()

@@ -3147,5 +3147,27 @@
       "source_url": "http://www.dce.com.cn/dce/content/2025/ywggytz/18623631.html",
       "source_sha256": "9594a08240078d3f0f25b4ac653eadbee9e4236f4c1bf35569d7912381474c80"
     }
-  }
+  },
+  "trading_suspensions": [
+    {
+      "exchange": "CZCE",
+      "product": "JR",
+      "full_symbol": "",
+      "suspended_from": "2026-12-31",
+      "resumed_from": "",
+      "notice_no": "郑商发〔2026〕215号",
+      "source_url": "https://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/12/0fe72853c5e940b9a5267fb876e41211.htm",
+      "source_sha256": "0b9b060b4abd9b073951c1299f3da6a40c56447f281990d2d866efab1a6f1241"
+    },
+    {
+      "exchange": "CZCE",
+      "product": "WH",
+      "full_symbol": "",
+      "suspended_from": "2026-12-31",
+      "resumed_from": "",
+      "notice_no": "郑商发〔2026〕215号",
+      "source_url": "https://www.czce.com.cn/cn/gyjys/jysdt/ggytz/webinfo/2026/12/0fe72853c5e940b9a5267fb876e41211.htm",
+      "source_sha256": "0b9b060b4abd9b073951c1299f3da6a40c56447f281990d2d866efab1a6f1241"
+    }
+  ]
 }
